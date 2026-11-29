@@ -26,13 +26,14 @@ import json
 import logging
 import os
 from pathlib import Path
+import random
 import threading
 import urllib.error
 import urllib.request
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
-from typing import Any
+from typing import Any, Callable
 
 from market_brief.channels import http_keepalive
 from market_brief.channels.http_keepalive import answer_callback_once, callback_ack_scope
@@ -103,6 +104,101 @@ def _import_requests():
     except ImportError:
         return None, None
     return requests, HTTPAdapter
+
+
+class TelegramApiError(RuntimeError):
+    """Telegram `ok=false` response. Stays a `RuntimeError` (message text unchanged) so existing
+    `webhook is active` / `conflict` / `409` string handling is untouched; additionally carries
+    Telegram's `parameters.retry_after` (seconds) when present."""
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _coerce_retry_after(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    if num != num or num < 0 or num == float("inf"):  # NaN / negative / inf
+        return None
+    return num
+
+
+def _retry_after_from_payload(data: Any) -> float | None:
+    if not isinstance(data, dict):
+        return None
+    params = data.get("parameters")
+    if not isinstance(params, dict):
+        return None
+    return _coerce_retry_after(params.get("retry_after"))
+
+
+def _read_http_error_body(exc: urllib.error.HTTPError) -> bytes:
+    """Reads the HTTPError body, rewinding seekable streams so later readers still see it."""
+    fp = getattr(exc, "fp", None)
+    if fp is None:
+        return b""
+    try:
+        pos = fp.tell() if hasattr(fp, "tell") else None
+        body = fp.read() or b""
+        if pos is not None and hasattr(fp, "seek"):
+            fp.seek(pos)
+        return body if isinstance(body, bytes) else str(body).encode("utf-8", "replace")
+    except Exception:  # noqa: BLE001 - best effort; never mask the original error
+        return b""
+
+
+def _extract_retry_after(exc: BaseException) -> float | None:
+    """Retry-After seconds from a Telegram failure (pure; never raises).
+
+    Sources, max wins: `TelegramApiError.retry_after` (HTTP 200 `ok=false`), the numeric HTTP
+    `Retry-After` header, and the JSON body `{"parameters": {"retry_after": N}}` of an `HTTPError`."""
+    candidates: list[float] = []
+    attr = _coerce_retry_after(getattr(exc, "retry_after", None))
+    if attr is not None:
+        candidates.append(attr)
+    if isinstance(exc, urllib.error.HTTPError):
+        headers = getattr(exc, "headers", None)
+        if headers is not None:
+            raw = None
+            try:
+                raw = headers.get("Retry-After")
+                if raw is None:
+                    raw = headers.get("retry-after")
+            except Exception:  # noqa: BLE001
+                raw = None
+            hdr = _coerce_retry_after(raw)
+            if hdr is not None:
+                candidates.append(hdr)
+        body = _read_http_error_body(exc)
+        if body:
+            try:
+                parsed = json.loads(body.decode("utf-8", "replace"))
+            except (ValueError, TypeError):
+                parsed = None
+            js = _retry_after_from_payload(parsed)
+            if js is not None:
+                candidates.append(js)
+    return max(candidates) if candidates else None
+
+
+POLL_ERROR_BACKOFF_CAP_SECONDS = 30.0
+
+
+def compute_poll_error_delay(
+    streak: int,
+    retry_after: float | None = None,
+    jitter_fn: Callable[[float, float], float] = random.uniform,
+) -> float:
+    """Exponential poll back-off: 2, 4, 8, 16, 30 (cap) seconds by consecutive error streak, never
+    earlier than Telegram's Retry-After, plus a 0.2~1.5s jitter to de-synchronise bots."""
+    exp = min(max(1, int(streak)) - 1, 4)
+    base = min(POLL_ERROR_BACKOFF_CAP_SECONDS, 2.0 * (2 ** exp))
+    return max(base, float(retry_after or 0.0)) + float(jitter_fn(0.2, 1.5))
 
 
 class TelegramBotTransport:
@@ -204,7 +300,10 @@ class TelegramBotTransport:
         if sess is not None:
             data = self._session_call(sess, url, payload, timeout)
             if not data.get("ok"):
-                raise RuntimeError(f"Telegram API error ({method}): {data.get('description', 'unknown')}")
+                raise TelegramApiError(
+                    f"Telegram API error ({method}): {data.get('description', 'unknown')}",
+                    retry_after=_retry_after_from_payload(data),
+                )
             return data
         if payload is None:
             req = urllib.request.Request(url, method="GET", headers={"User-Agent": "MultiBotPlatform/2.0"})
@@ -227,7 +326,10 @@ class TelegramBotTransport:
         with opener(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         if not data.get("ok"):
-            raise RuntimeError(f"Telegram API error ({method}): {data.get('description', 'unknown')}")
+            raise TelegramApiError(
+                f"Telegram API error ({method}): {data.get('description', 'unknown')}",
+                retry_after=_retry_after_from_payload(data),
+            )
         return data
 
     def get_me(self) -> dict[str, Any]:
@@ -386,6 +488,7 @@ OFFICIAL_BOT_COMMANDS: dict[str, list[dict[str, str]]] = {
         {"command": "hospital", "description": "🏥 달빛어린이병원 찾기"},
         {"command": "weekend", "description": "🎪 주말 체험/나들이"},
         {"command": "dday", "description": "⏰ 선착순 예약 D-Day"},
+        {"command": "food", "description": "🍽️ 이유식·음식 안전 사전"},
         {"command": "child", "description": "📋 아이 프로필 등록/관리"},
         {"command": "help", "description": "❓ 이용 가이드"},
     ],
@@ -3052,6 +3155,10 @@ class DynamicBotManager:
         return None
 
     async def _poll_loop_for_bot(self, bot_id: str) -> None:
+        # Per-bot consecutive poll-error streak -> exponential back-off honouring Telegram Retry-After.
+        # Scope: only exceptions escaping `sync_bot_updates_once` (getUpdates 429/5xx/network);
+        # callback sendMessage 429s absorbed into `failed_update_ids` keep the 1s retry path.
+        err_streak = 0
         while self._running:
             try:
                 loop = asyncio.get_running_loop()
@@ -3059,13 +3166,20 @@ class DynamicBotManager:
                     self._get_poll_pool(),
                     functools.partial(self.sync_bot_updates_once, bot_id, timeout=25, parallel_callbacks=True),
                 )
+                err_streak = 0
                 # failed updates are retried (bounded by MAX_UPDATE_ATTEMPTS) after a short back-off
                 await asyncio.sleep(1.0 if (res or {}).get("failed_update_ids") else 0.05)
             except asyncio.CancelledError:
                 break
             except Exception as exc:
-                logger.warning(f"[DynamicBotManager] Poll warning on {bot_id}: {exc}")
-                await asyncio.sleep(3.0)
+                err_streak += 1
+                retry_after = _extract_retry_after(exc)
+                delay = compute_poll_error_delay(err_streak, retry_after)
+                logger.warning(
+                    f"[DynamicBotManager] Poll warning on {bot_id} (streak={err_streak}, "
+                    f"retry_after={retry_after}, sleep={delay:.1f}s): {exc}"
+                )
+                await asyncio.sleep(delay)
                 continue
 
     async def _kids_timer_loop(self, bot_token: str) -> None:

@@ -208,7 +208,7 @@ def render_main_menu(
         f"{slot_line}"
         f"{active_line}"
         f"{TG_DIVIDER}\n\n"
-        f"💡 <i>전체 봇을 둘러보시려면 아래 버튼을 누르거나, 찾으시는 단어(예: '시황', '여행', '키즈')를 입력하세요!</i>"
+        f"💡 <i>전체 봇을 둘러보시려면 아래 버튼을 누르거나, 찾으시는 단어(예: '시황', '청약', '입시', '여행', '키즈')를 입력하세요!</i>"
     )
 
     keyboard: list[list[dict[str, str]]] = []
@@ -620,7 +620,7 @@ def render_search_results_view(
 
     if not matched_bots:
         lines.append(f"'{clean_q}'와(과) 일치하는 봇을 찾지 못했습니다. 😢\n")
-        lines.append("💡 <i>추천 검색어: '환율', '시황', '여행', '특가', '키즈', '해열제'</i>")
+        lines.append("💡 <i>추천 검색어: '환율', '시황', '청약', '입시', '여행', '키즈'</i>")
     else:
         for i, b in enumerate(matched_bots, 1):
             is_sub = subs.get(b, False)
@@ -793,7 +793,7 @@ def render_help_view() -> tuple[str, dict[str, Any]]:
         f"❓ <b>포털 봇 이용 가이드</b>\n"
         f"{TG_DIVIDER}\n"
         f"<b>Q. 원하는 봇을 가장 빠르게 찾는 방법은?</b>\n"
-        f"A. 채팅창에 '환율', '여행', '키즈' 등 찾으시는 단어를 그냥 입력하시면 0.1초 만에 봇을 찾아드립니다!\n\n"
+        f"A. 채팅창에 '환율', '청약', '입시', '여행', '키즈' 등 찾으시는 단어를 그냥 입력하시면 0.1초 만에 봇을 찾아드립니다!\n\n"
         f"<b>Q. 실수로 해지 버튼을 눌렀는데 바로 해지되나요?</b>\n"
         f"A. 아닙니다! 실수 방지를 위해 [해지 확정] / [취소] 버튼이 펼쳐지며, [취소]를 누르면 안전하게 구독이 유지됩니다.\n\n"
         f"<b>Q. 알림은 어디로 오나요?</b>\n"
