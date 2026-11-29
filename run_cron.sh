@@ -53,6 +53,13 @@ case "$TASK" in
     kids_dday)
         "$APP_DIR/venv/bin/python" kids_bot_runner.py --dispatch-dday >> "$LOG_FILE" 2>&1
         ;;
+    chungyak_collect)
+        "$APP_DIR/venv/bin/python" chungyak_bot_runner.py --collect >> "$LOG_FILE" 2>&1
+        ;;
+    chungyak_dispatch)
+        # 정시 윈도우(08:00 <= now < 08:15) 판정은 chungyak 서비스가 강제 — 윈도우 밖 보상 발송 금지 [PROD-LIVE]
+        "$APP_DIR/venv/bin/python" chungyak_bot_runner.py --dispatch --confirm-live --trigger CRON_TICK >> "$LOG_FILE" 2>&1
+        ;;
     *)
         echo "Unknown task: $TASK" >> "$LOG_FILE"
         exit 1

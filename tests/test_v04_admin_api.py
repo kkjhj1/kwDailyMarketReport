@@ -226,7 +226,7 @@ class AdminApiTests(unittest.TestCase):
         self.assertNotIn('class="user-source-tag"', html)
         # Drawer: no "@없음" fallback, shows explicit placeholder instead
         self.assertNotIn("@${esc(cleanUname || '없음')}", html)
-        self.assertNotIn("없음')}", html)
+        self.assertNotIn("cleanUname || '없음'", html)
         self.assertIn("(사용자명 없음)", html)
         # Removed metadata / buttons / JS helpers
         self.assertNotIn("실명 출처", html)

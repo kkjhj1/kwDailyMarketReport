@@ -260,6 +260,20 @@ ADMIN_USER_CONTEXT_REGISTRY: dict[str, dict[str, Any]] = {
         "db_reader": "MarketBriefDatabase.get_user_bot_context",
         "description": "실버봇 사용자의 부모 대상자별 맞춤 프로필",
     },
+    "chungyak_user_profiles": {
+        "bot_id": "chungyak_bot",
+        "db_file": "chungyak_brief.sqlite3",
+        "admin_api": ["GET /api/platform/users/{user_id}/bot-context"],
+        "db_reader": "MarketBriefDatabase.get_user_bot_context",
+        "description": "청약봇 사용자의 거주지·선호지역·무주택·분양가/면적 맞춤 조건 (read-only sidecar)",
+    },
+    "chungyak_regular_subs": {
+        "bot_id": "chungyak_bot",
+        "db_file": "chungyak_brief.sqlite3",
+        "admin_api": ["GET /api/platform/users/{user_id}/bot-context"],
+        "db_reader": "MarketBriefDatabase.get_user_bot_context",
+        "description": "청약봇 사용자의 정기 다이제스트 구독 ON/OFF·유형·면적 필터 (read-only sidecar)",
+    },
 }
 
 ADMIN_EXEMPT_TABLES: dict[str, str] = {

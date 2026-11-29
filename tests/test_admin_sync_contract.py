@@ -55,6 +55,8 @@ class AdminSyncContractTests(unittest.TestCase):
             "kids_dose_timers",
             "yolo_users",
             "silver_parents",
+            "chungyak_user_profiles",
+            "chungyak_regular_subs",
         }
         self.assertEqual(expected, set(ADMIN_USER_CONTEXT_REGISTRY))
         for table, meta in ADMIN_USER_CONTEXT_REGISTRY.items():

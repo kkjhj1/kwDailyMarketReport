@@ -99,6 +99,32 @@ class CronCompilerTests(unittest.TestCase):
             self.assertEqual(spec.default_times, times)
             self.assertEqual(command_for(task_id, APP_DIR), f"{APP_DIR}/run_cron.sh {task_id}")
 
+    def test_chungyak_task_defaults_and_run_cron_cases(self):
+        expected = {"chungyak_collect": ("07:50",), "chungyak_dispatch": ("08:05",)}
+        for task_id, times in expected.items():
+            spec = TASK_CATALOG[task_id]
+            self.assertEqual(spec.bot_id, "chungyak_bot")
+            self.assertEqual(spec.days_mode, "DAILY")
+            self.assertEqual(spec.default_times, times)
+            self.assertTrue(spec.editable)
+            self.assertEqual(command_for(task_id, APP_DIR), f"{APP_DIR}/run_cron.sh {task_id}")
+        self.assertEqual(sm.compile_cron_exprs(sm.default_config(TASK_CATALOG["chungyak_collect"], enabled=True)), ["50 7 * * *"])
+        self.assertEqual(sm.compile_cron_exprs(sm.default_config(TASK_CATALOG["chungyak_dispatch"], enabled=True)), ["5 8 * * *"])
+        # Dispatch default must sit inside the 08:00 <= now < 08:15 on-time window ([PROD-LIVE]).
+        hh, mm = map(int, TASK_CATALOG["chungyak_dispatch"].default_times[0].split(":"))
+        self.assertTrue(8 * 60 <= hh * 60 + mm < 8 * 60 + 15)
+        keys = list(TASK_CATALOG)
+        self.assertEqual(keys.index("chungyak_collect"), keys.index("kids_dday") + 1)
+        self.assertEqual(keys.index("chungyak_dispatch"), keys.index("chungyak_collect") + 1)
+        self.assertEqual(keys.index("market_auto"), keys.index("chungyak_dispatch") + 1)
+
+        script = (Path(__file__).resolve().parents[1] / "run_cron.sh").read_text(encoding="utf-8")
+        self.assertIn("    chungyak_collect)", script)
+        self.assertIn("chungyak_bot_runner.py --collect >>", script)
+        self.assertIn("    chungyak_dispatch)", script)
+        self.assertIn("chungyak_bot_runner.py --dispatch --confirm-live --trigger CRON_TICK >>", script)
+        self.assertLess(script.index("chungyak_dispatch)"), script.index("    *)"))
+
     def test_next_runs_strictly_future_no_compensation(self):
         runs = next_runs_kst(["30 7,12,18 * * *"], datetime(2026, 11, 11, 12, 30, tzinfo=KST), 3)
         self.assertEqual(
@@ -246,6 +272,16 @@ class MigrationTests(_ManagerCase):
             self.assertEqual(task["default_times"], times)
             self.assertEqual(task["config"]["weekdays"], list(weekdays))
             self.assertEqual(task["config"]["times_kst"], times)
+
+    def test_chungyak_dispatch_save_never_executes(self):
+        tasks = {task["task_id"]: task for task in self.mgr.get_overview()["tasks"]}
+        self.assertEqual(tasks["chungyak_collect"]["default_times"], ["07:50"])
+        self.assertEqual(tasks["chungyak_dispatch"]["default_times"], ["08:05"])
+        with patch.object(sm.subprocess, "run", side_effect=AssertionError("subprocess forbidden")):
+            res = self.mgr.apply("chungyak_dispatch", _payload(["08:05"]), confirm_migration=True)
+        self.assertEqual(res["status"], "APPLIED", res)
+        self.assertFalse(res["executed_now"])
+        self.assertIn(f"5 8 * * * {APP_DIR}/run_cron.sh chungyak_dispatch", self.driver.text.splitlines())
 
     def test_put_requires_confirm_migration(self):
         res = self.mgr.apply("travel_watches", _payload(["08:00", "13:00", "19:00"]))

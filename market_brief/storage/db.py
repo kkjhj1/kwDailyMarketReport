@@ -1510,6 +1510,7 @@ class MarketBriefDatabase:
             },
             "yolo_bot": {"available": False, "profile": None},
             "silver_bot": {"available": False, "parents": []},
+            "chungyak_bot": {"available": False, "profile": None, "regular_sub": None},
         }
 
         def rows_for_user(db: sqlite3.Connection, table: str, preferred_keys: tuple[str, ...]) -> list[dict[str, Any]]:
@@ -1564,9 +1565,12 @@ class MarketBriefDatabase:
                                     for key in (
                                         "preset_kind", "day_pattern", "include_peak", "last_seen_price_krw",
                                         "last_seen_slot", "last_seen_at", "created_at", "updated_at",
+                                        "dep_time_from_min", "dep_time_to_min",
+                                        "ret_arr_from_min", "ret_arr_to_min",
                                     )
                                     if key in travel_cols
                                 },
+                                "time_window_text": self._fmt_travel_time_window(row),
                             }
                         )
                 except sqlite3.Error:
@@ -1676,6 +1680,56 @@ class MarketBriefDatabase:
                 context["silver_bot"] = sidecar_failure({"parents": []})
             finally:
                 silver_conn.close()
+
+        # Chungyak sidecar: strictly read-only (never instantiates the chungyak DB class -> no schema creation).
+        chungyak_conn = self._open_readonly_sidecar(self.CHUNGYAK_DB_FILE) if sidecars_enabled else None
+        if chungyak_conn is not None:
+            try:
+                has_profiles = self._table_exists(chungyak_conn, "chungyak_user_profiles")
+                has_subs = self._table_exists(chungyak_conn, "chungyak_regular_subs")
+                if not (has_profiles and has_subs):
+                    context["chungyak_bot"] = sidecar_failure({"profile": None, "regular_sub": None})
+                else:
+                    profile_rows = rows_for_user(
+                        chungyak_conn, "chungyak_user_profiles", ("chat_id", "telegram_user_id")
+                    )
+                    profile_obj = None
+                    if profile_rows:
+                        p = profile_rows[0]
+                        alert_raw = p.get("custom_alert_enabled", p.get("alert_enabled"))
+                        profile_obj = {
+                            "residence_sido": p.get("residence_sido"),
+                            "residence_sigungu": p.get("residence_sigungu"),
+                            "preferred_regions": self._json_list(p.get("preferred_regions")),
+                            "special_types": self._json_list(p.get("special_types")),
+                            "is_homeless": self._tri_bool(p.get("is_homeless")),
+                            "max_price_eok": self._fmt_decimal_text(p.get("max_price_eok")),
+                            "desired_area_m2": self._fmt_decimal_text(p.get("desired_area_m2")),
+                            "alert_enabled": alert_raw is None or bool(alert_raw),
+                            "updated_at": p.get("updated_at"),
+                        }
+                    sub_rows = rows_for_user(
+                        chungyak_conn, "chungyak_regular_subs", ("chat_id", "telegram_user_id")
+                    )
+                    reg_obj = None
+                    if sub_rows:
+                        s = sub_rows[0]
+                        reg_obj = {
+                            "enabled": bool(s.get("is_enabled")),
+                            "is_enabled": bool(s.get("is_enabled")),
+                            "send_time_kst": s.get("send_time_kst"),
+                            **self._chungyak_regular_prefs(s),
+                            "updated_at": s.get("updated_at"),
+                        }
+                    context["chungyak_bot"] = {
+                        "available": True,
+                        "profile": profile_obj,
+                        "regular_sub": reg_obj,
+                    }
+            except (sqlite3.Error, OSError):
+                context["chungyak_bot"] = sidecar_failure({"profile": None, "regular_sub": None})
+            finally:
+                chungyak_conn.close()
 
         return context
 

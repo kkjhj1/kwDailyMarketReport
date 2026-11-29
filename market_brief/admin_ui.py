@@ -2906,7 +2906,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const travel = ctx.travel_bot || {};
       const travelRows = (travel.watches || []).map(w => `
         <div style="display:flex; justify-content:space-between; gap:8px; align-items:center; flex-wrap:wrap;">
-          <span><b>${botContextValue(w.destination || w.dest_code)}</b> · 목표 ${botContextValue(w.target_price || w.target_price_krw)}원</span>
+          <span><b>${botContextValue(w.destination || w.dest_code)}</b> · 목표 ${botContextValue(w.target_price || w.target_price_krw)}원${w.time_window_text ? ` · ${esc(w.time_window_text)}` : ''}</span>
           <span style="display:flex; gap:5px; align-items:center;">
             <span>${w.is_active ? '🟢 활성' : '⚪ 중지'}</span>
             ${w.is_active ? `<button class="btn btn-sm btn-danger" data-ctx-deactivate-bot="travel_bot" data-ctx-deactivate-watch="${esc(w.watch_id ?? w.id)}" data-ctx-uid="${esc(userId)}">비활성화</button>` : ''}
@@ -2927,6 +2927,20 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const parents = (ctx.silver_bot?.parents || []).map(p =>
         `<div>${botContextValue(p.alias)} · ${botContextValue(p.sido_code)} ${botContextValue(p.sigungu_name, '')}</div>`
       ).join('') || '<div>등록된 부모 프로필이 없습니다.</div>';
+      const chungyak = ctx.chungyak_bot || {};
+      const cyProfile = chungyak.profile;
+      const cyList = (v) => Array.isArray(v) && v.length ? v.map(x => esc(x)).join(', ') : '-';
+      const cyProfileHtml = cyProfile
+        ? `<div>거주: <b>${botContextValue(cyProfile.residence_sido)} ${botContextValue(cyProfile.residence_sigungu, '')}</b></div>`
+          + `<div>선호 지역: ${cyList(cyProfile.preferred_regions)}</div>`
+          + `<div>무주택: ${cyProfile.is_homeless === true ? '예' : cyProfile.is_homeless === false ? '아니오' : '-'}</div>`
+          + `<div>최대 분양가: ${botContextValue(cyProfile.max_price_eok)}억 · 희망 면적: ${botContextValue(cyProfile.desired_area_m2)}㎡</div>`
+          + `<div>맞춤 알림: <b>${cyProfile.alert_enabled === false ? 'OFF' : 'ON'}</b></div>`
+        : '<div>맞춤 조건 설정이 없습니다.</div>';
+      const cySub = chungyak.regular_sub;
+      const cySubHtml = cySub
+        ? `<div>정기 다이제스트: <b>${cySub.enabled ? 'ON' : 'OFF'}</b></div><div style="font-size:12px; color:var(--text-muted);">${esc(chungyakRegularLine(cySub))}</div>`
+        : '<div>정기 다이제스트 미구독</div>';
 
       card.innerHTML = `
         <div class="drawer-card-title">🤖 봇별 맞춤 설정 &amp; 감시 현황</div>
@@ -2937,6 +2951,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           ${section('admission_bot', '🎓 입시봇 설정', admissionRows + unavailable(ctx.admission_bot))}
           ${section('yolo_bot', '🏄 욜로봇 프로필', yolo.archetype ? `<div>아키타입: <b>${botContextValue(yolo.archetype)}</b></div><div>상태: ${botContextValue(yolo.profile_state)}</div>` : '<div>프로필 설정이 없습니다.</div>' + unavailable(ctx.yolo_bot))}
           ${section('silver_bot', '👵 실버봇 부모 프로필', parents + unavailable(ctx.silver_bot))}
+          ${section('chungyak_bot', '🏠 청약봇 설정', cyProfileHtml + cySubHtml + unavailable(ctx.chungyak_bot))}
         </div>`;
     }
 
