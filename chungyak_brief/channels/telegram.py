@@ -19,7 +19,7 @@ from typing import Any, Optional
 import urllib.error
 import urllib.request
 
-from chungyak_brief.models import ChungyakNotice, EligibilityResult, decimal_text
+from chungyak_brief.models import ChungyakNotice, EligibilityResult, StrategyState, decimal_text
 from market_brief.channels.http_keepalive import answer_callback_once, open_request
 
 logger = logging.getLogger(__name__)
@@ -83,11 +83,65 @@ def _md(d: Optional[date]) -> str:
     return d.strftime("%m.%d") if d else "미정"
 
 
+MAX_LINK_URL_CHARS = 200
+
+
 def _safe_link(url: str) -> Optional[str]:
+    """https-only; over-long URLs (> MAX_LINK_URL_CHARS) are omitted rather than cut (a cut URL is broken)."""
     u = (url or "").strip()
-    if not u.lower().startswith("https://"):
+    if not u.lower().startswith("https://") or len(u) > MAX_LINK_URL_CHARS:
         return None
     return u
+
+
+def _compose_notice_block(
+    notice: ChungyakNotice,
+    result: Optional[EligibilityResult],
+    amended: bool,
+    *,
+    with_cmpet: bool = True,
+    with_money: bool = True,
+    with_link: bool = True,
+    reason_clip: int = 28,
+    unknown_clip: int = 16,
+) -> str:
+    tag = " · ✏️ 정정" if (amended or notice.revision > 1) else ""
+    lines = [f"🏢 <b>{esc(_clip(notice.house_name, 40))}</b> <i>{esc(notice.notice_type.label)}</i>{tag}"]
+    loc = " ".join(x for x in (notice.region_sido, notice.region_sigungu) if x) or "지역 미상"
+    hh = f" · <b>{esc(notice.supply_households)}</b>세대" if notice.supply_households else ""
+    lines.append(f"📍 {esc(_clip(loc, 24))}{hh}")
+    lines.append(f"🗓 접수 <b>{_md(notice.receipt_start)}~{_md(notice.receipt_end)}</b> · 발표 {_md(notice.winner_date)}")
+    if with_money:
+        price = decimal_text(notice.min_price_eok)
+        area = decimal_text(notice.min_area_m2)
+        money = []
+        if price:
+            money.append(f"최저 <b>{esc(price)}억</b>")
+        if area:
+            money.append(f"{esc(area)}㎡~")
+        if money:
+            lines.append("💰 " + " · ".join(money))
+    if with_cmpet and notice.cmpet_summary:
+        lines.append(f"📊 경쟁률 <b>{esc(_clip(notice.cmpet_summary, 28))}</b>")
+    if result is not None:
+        why = " · ".join(_clip(r, reason_clip) for r in result.reasons[:2])
+        lines.append(f"{esc(result.status.badge)}" + (f" · {esc(why)}" if why else ""))
+        strategy = result.strategy
+        if strategy is not None and strategy.state != StrategyState.NOT_APPLICABLE:
+            hint = " · <i>확인 필요</i>" if strategy.state == StrategyState.POSSIBLE else ""
+            lines.append(f"🎯 추천 <b>{esc(_clip(strategy.label, 28))}</b>{hint}")
+        if result.unknowns:
+            lines.append("❔ 미확인: " + esc(", ".join(_clip(u, unknown_clip) for u in result.unknowns[:3])))
+    link = _safe_link(notice.homepage_url) if with_link else None
+    if link:
+        lines.append(f'🔗 <a href="{esc(link)}">청약홈 공고 보기</a>')
+    return "\n".join(lines)
+
+
+def _plain_compact(block: str, limit: int = 300) -> str:
+    """Last-resort compaction: tag-free, escaped, clipped text (always within [TG-01])."""
+    visible = html.unescape(_TAG_RE.sub("", block))
+    return esc(_clip(visible, limit))
 
 
 def render_notice_block(
@@ -96,33 +150,21 @@ def render_notice_block(
     *,
     amended: bool = False,
 ) -> str:
-    """Fixed slim per-notice block (1행 1정보). Bounded size regardless of upstream text length."""
-    tag = " · ✏️ 정정" if (amended or notice.revision > 1) else ""
-    lines = [f"🏢 <b>{esc(_clip(notice.house_name, 40))}</b> <i>{esc(notice.notice_type.label)}</i>{tag}"]
-    loc = " ".join(x for x in (notice.region_sido, notice.region_sigungu) if x) or "지역 미상"
-    hh = f" · <b>{esc(notice.supply_households)}</b>세대" if notice.supply_households else ""
-    lines.append(f"📍 {esc(_clip(loc, 24))}{hh}")
-    lines.append(f"🗓 접수 <b>{_md(notice.receipt_start)}~{_md(notice.receipt_end)}</b> · 발표 {_md(notice.winner_date)}")
-    price = decimal_text(notice.min_price_eok)
-    area = decimal_text(notice.min_area_m2)
-    money = []
-    if price:
-        money.append(f"최저 <b>{esc(price)}억</b>")
-    if area:
-        money.append(f"{esc(area)}㎡~")
-    if money:
-        lines.append("💰 " + " · ".join(money))
-    if notice.cmpet_summary:
-        lines.append(f"📊 경쟁률 <b>{esc(_clip(notice.cmpet_summary, 28))}</b>")
-    if result is not None:
-        why = " · ".join(_clip(r, 28) for r in result.reasons[:2])
-        lines.append(f"{esc(result.status.badge)}" + (f" · {esc(why)}" if why else ""))
-        if result.unknowns:
-            lines.append("❔ 미확인: " + esc(", ".join(_clip(u, 16) for u in result.unknowns[:3])))
-    link = _safe_link(notice.homepage_url)
-    if link:
-        lines.append(f'🔗 <a href="{esc(link)}">청약홈 공고 보기</a>')
-    return "\n".join(lines)
+    """Fixed slim per-notice block (1행 1정보). [TG-01] single-block guarantee: the result ALWAYS satisfies
+    `within_limits()`; optional parts are dropped in order (경쟁률 -> 가격/면적 -> 링크 -> 사유 축약)."""
+    steps: tuple[dict[str, Any], ...] = (
+        {},
+        {"with_cmpet": False},
+        {"with_cmpet": False, "with_money": False},
+        {"with_cmpet": False, "with_money": False, "with_link": False},
+        {"with_cmpet": False, "with_money": False, "with_link": False, "reason_clip": 12, "unknown_clip": 8},
+    )
+    block = ""
+    for opts in steps:
+        block = _compose_notice_block(notice, result, amended, **opts)
+        if within_limits(block):
+            return block
+    return _plain_compact(block)
 
 
 def split_blocks(
@@ -134,15 +176,34 @@ def split_blocks(
     max_html: int = MAX_HTML_CHARS,
 ) -> list[tuple[str, list[int]]]:
     """Packs blocks into messages under [TG-01] limits. Returns [(html, [block indexes])].
-    Blocks are never cut; every block index appears in exactly one message."""
+    Blocks are never cut between messages; every block index appears in exactly one message. A single block
+    that cannot fit even alone is compacted (trailing whole lines dropped, then tag-free clipped text) instead
+    of ever producing an oversized message."""
     sep = "\n\n"
     out: list[tuple[str, list[int]]] = []
     cur: list[int] = []
+    blocks = list(blocks)
 
     def compose(idxs: list[int], part: int) -> str:
         head = header if part == 0 else f"{header} <i>(이어서)</i>"
         body = sep.join(blocks[i] for i in idxs)
         return sep.join(x for x in (head, body, footer) if x)
+
+    def fits(text: str) -> bool:
+        v, h = measure_message(text)
+        return v <= max_visible and h <= max_html
+
+    for i, block in enumerate(blocks):
+        if fits(compose([i], 1)):
+            continue
+        lines = block.split("\n")
+        while len(lines) > 1:
+            lines.pop()
+            blocks[i] = "\n".join(lines)
+            if fits(compose([i], 1)):
+                break
+        if not fits(compose([i], 1)):
+            blocks[i] = _plain_compact(block, 120)
 
     for i in range(len(blocks)):
         trial = cur + [i]

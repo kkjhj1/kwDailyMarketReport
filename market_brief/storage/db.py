@@ -1847,13 +1847,41 @@ class MarketBriefDatabase:
             raise ValueError("month must be YYYY-MM")
         return raw
 
-    def list_chungyak_calendar_events(self, month: str | None = None) -> dict[str, Any]:
+    _CHUNGYAK_CAL_LIMIT = 500
+
+    @classmethod
+    def normalize_calendar_filters(
+        cls, region: str | None = "", notice_type: str | None = "", event_type: str | None = ""
+    ) -> tuple[str, str, str]:
+        """Validates optional calendar filters. Empty -> no filter. Raises ValueError when malformed."""
+        region_raw = (region or "").strip()
+        if len(region_raw) > 20 or any(ch in region_raw for ch in "<>\"'%;\\"):
+            raise ValueError("region is invalid")
+        ntype = (notice_type or "").strip().upper()
+        if ntype and ntype not in cls._CHUNGYAK_NOTICE_TYPE_LABELS:
+            raise ValueError("notice_type is invalid")
+        etype = (event_type or "").strip().lower()
+        if etype and etype not in cls._CHUNGYAK_CAL_EVENT_COLS:
+            raise ValueError("event_type is invalid")
+        return region_raw, ntype, etype
+
+    def list_chungyak_calendar_events(
+        self,
+        month: str | None = None,
+        region: str = "",
+        notice_type: str = "",
+        event_type: str = "",
+    ) -> dict[str, Any]:
         """Read-only chungyak sidecar calendar for one month (never instantiates the chungyak DB class).
 
-        Returns {"month", "items", "events_by_date"}; missing file/table -> empty items. Competition columns are
-        selected only when present (pre-migration sidecars -> None). Decimal TEXT stays exact strings.
+        Returns {"month", "items", "events_by_date", "regions", "notices", "truncated", "filters"}; a missing
+        file/table returns the legacy empty shape {"month", "items": [], "events_by_date": {}}. Optional filters
+        (`region` = region_sido, `notice_type`, `event_type` = receipt_start/receipt_end/winner_date) are bound
+        SQL parameters only. Competition columns are selected only when present (pre-migration sidecars -> None).
+        Decimal TEXT stays exact strings.
         """
         month_str = self.normalize_calendar_month(month)
+        region_f, type_f, event_f = self.normalize_calendar_filters(region, notice_type, event_type)
         year, mon = int(month_str[:4]), int(month_str[5:])
         first = f"{month_str}-01"
         nxt = f"{year + 1:04d}-01-01" if mon == 12 else f"{year:04d}-{mon + 1:02d}-01"
@@ -1869,26 +1897,49 @@ class MarketBriefDatabase:
             cols += [c for c in self._CHUNGYAK_CAL_OPTIONAL_COLS if c in present]
             if "notice_key" not in cols:
                 return empty
-            in_month = " OR ".join(f"({c} >= ? AND {c} < ?)" for c in self._CHUNGYAK_CAL_EVENT_COLS if c in present)
-            if not in_month:
+            event_cols = [c for c in self._CHUNGYAK_CAL_EVENT_COLS if c in present and (not event_f or c == event_f)]
+            if not event_cols:
                 return empty
-            params: list[Any] = []
-            for c in self._CHUNGYAK_CAL_EVENT_COLS:
-                if c in present:
-                    params.extend([first, nxt])
+            in_month = " OR ".join(f"({c} >= ? AND {c} < ?)" for c in event_cols)
+            month_params: list[Any] = []
+            for _c in event_cols:
+                month_params.extend([first, nxt])
             sample_filter = " AND is_sample = 0" if "is_sample" in present else ""
+            # Region dropdown options: every region in the month (before region/type filters are applied).
+            regions: list[str] = []
+            if "region_sido" in present:
+                region_sql = (
+                    f"SELECT DISTINCT region_sido FROM chungyak_notices WHERE ({in_month}){sample_filter} "
+                    "AND region_sido IS NOT NULL AND region_sido != '' ORDER BY region_sido LIMIT 50"
+                )
+                regions = [str(r[0]) for r in conn.execute(region_sql, tuple(month_params)).fetchall()]
+            extra = ""
+            params = list(month_params)
+            if region_f:
+                if "region_sido" not in present:
+                    return {**empty, "regions": [], "notices": [], "truncated": False,
+                            "filters": {"region": region_f, "notice_type": type_f, "event_type": event_f}}
+                extra += " AND region_sido = ?"
+                params.append(region_f)
+            if type_f:
+                extra += " AND notice_type = ?"
+                params.append(type_f)
             order_col = "receipt_start" if "receipt_start" in present else "notice_key"
             sql = (
-                f"SELECT {', '.join(cols)} FROM chungyak_notices WHERE ({in_month}){sample_filter} "
-                f"ORDER BY COALESCE({order_col}, '9999-12-31'), notice_key LIMIT 500"
+                f"SELECT {', '.join(cols)} FROM chungyak_notices WHERE ({in_month}){sample_filter}{extra} "
+                f"ORDER BY COALESCE({order_col}, '9999-12-31'), notice_key LIMIT ?"
             )
+            params.append(self._CHUNGYAK_CAL_LIMIT + 1)
             rows = [dict(r) for r in conn.execute(sql, tuple(params)).fetchall()]
         except sqlite3.Error:
             return empty
         finally:
             conn.close()
+        truncated = len(rows) > self._CHUNGYAK_CAL_LIMIT
+        rows = rows[: self._CHUNGYAK_CAL_LIMIT]
 
         items: list[dict[str, Any]] = []
+        notices: list[dict[str, Any]] = []
         events_by_date: dict[str, list[dict[str, Any]]] = {}
         for r in rows:
             url = str(r.get("homepage_url") or "").strip()
@@ -1912,10 +1963,28 @@ class MarketBriefDatabase:
                 "homepage_url": url if url.lower().startswith("https://") else None,
             }
             items.append(item)
-            for kind in self._CHUNGYAK_CAL_EVENT_COLS:
+            kinds: list[str] = []
+            for kind in event_cols:
                 day = str(r.get(kind) or "")[:10]
                 if first <= day < nxt:
+                    kinds.append(kind)
                     events_by_date.setdefault(day, []).append({"type": kind, "notice_key": item["notice_key"]})
+            name = str(item["house_name"] or "")
+            short = str(summary) if summary else ""
+            notices.append({
+                "notice_key": item["notice_key"],
+                "house_name": name if len(name) <= 60 else name[:59] + "…",
+                "notice_type": ntype,
+                "notice_type_label": item["notice_type_label"],
+                "region_sido": item["region_sido"],
+                "receipt_start": item["receipt_start"],
+                "receipt_end": item["receipt_end"],
+                "winner_date": item["winner_date"],
+                "min_price_eok": item["min_price_eok"],
+                "cmpet_summary": (short if len(short) <= 32 else short[:31] + "…") or None,
+                "homepage_url": item["homepage_url"],
+                "events": kinds,
+            })
         order = {k: i for i, k in enumerate(self._CHUNGYAK_CAL_EVENT_COLS)}
         for evs in events_by_date.values():
             evs.sort(key=lambda e: order[e["type"]])
@@ -1923,6 +1992,10 @@ class MarketBriefDatabase:
             "month": month_str,
             "items": items,
             "events_by_date": {d: events_by_date[d] for d in sorted(events_by_date)},
+            "regions": regions,
+            "notices": notices,
+            "truncated": truncated,
+            "filters": {"region": region_f, "notice_type": type_f, "event_type": event_f},
         }
 
     def list_chungyak_user_profiles(self, limit: int = 100) -> list[dict[str, Any]]:

@@ -17,6 +17,10 @@ from chungyak_brief.models import (
     ChungyakNotice,
     EligibilityResult,
     EligibilityStatus,
+    NoticeType,
+    SPECIAL_SUPPLY_TYPES,
+    StrategyRecommendation,
+    StrategyState,
     UserProfile,
     decimal_text,
 )
@@ -210,6 +214,26 @@ class EligibilityEngine:
             reasons.append("특별공급: " + "·".join(special_matches))
 
         # ---- verdict
+        result = self._verdict(
+            profile, hard, unknown, reasons, general_fail, general_unknown, priority, required_deposit,
+            special_matches,
+        )
+        result.strategy = self.recommend_strategy(notice, profile, result)
+        return result
+
+    def _verdict(
+        self,
+        profile: UserProfile,
+        hard: list[str],
+        unknown: list[str],
+        reasons: list[str],
+        general_fail: list[str],
+        general_unknown: list[str],
+        priority: str,
+        required_deposit: Optional[int],
+        special_matches: list[str],
+    ) -> EligibilityResult:
+        special_ok = bool(special_matches)
         if hard:
             return EligibilityResult(
                 status=EligibilityStatus.INELIGIBLE,
@@ -244,6 +268,125 @@ class EligibilityEngine:
             required_deposit_manwon=required_deposit,
             special_matches=special_matches,
         )
+
+    # ------------------------------------------------------------------ strategy (유리한 청약방식)
+    def special_labels(self) -> dict[str, str]:
+        return {code: str(meta.get("label") or code) for code, meta in self.rules["special_supply"].items()}
+
+    def recommend_strategy(
+        self,
+        notice: ChungyakNotice,
+        profile: UserProfile,
+        result: Optional[EligibilityResult] = None,
+    ) -> StrategyRecommendation:
+        """Rule-based track recommendation. [DATA-01]: no numeric scores, and unknown (None) answers are never
+        replaced by defaults — they keep the state at POSSIBLE / UNKNOWN instead of MATCHED.
+        Never recommends a 85㎡ 초과 추첨제 track (no lottery-ratio field exists)."""
+        if result is None:
+            result = self.evaluate(notice, profile)
+        unknowns = tuple(result.unknowns[:3])
+        if result.status == EligibilityStatus.INELIGIBLE:
+            return StrategyRecommendation(
+                track="NONE",
+                state=StrategyState.NOT_APPLICABLE,
+                label="자격 요건 미충족",
+                reasons=tuple(result.reasons[:2]),
+            )
+        eligible = result.status == EligibilityStatus.ELIGIBLE
+
+        # 1) 무순위(사후접수) 공고
+        if notice.notice_type == NoticeType.MOOSUNWI:
+            return StrategyRecommendation(
+                track="MOOSUNWI",
+                state=StrategyState.MATCHED,
+                label="무순위(줍줍) 신청",
+                reasons=("무순위 공고 · 우선 검토",),
+                unknowns=unknowns,
+            )
+
+        # 2) 특별공급: 본인 신고 유형 ∩ 공고 유형 (무주택 필수 유형은 is_homeless=False 이면 제외)
+        labels = self.special_labels()
+        sp_rules = self.rules["special_supply"]
+        common = set(profile.special_types or []) & set(notice.special_supply_types or [])
+        ordered = [c for c in SPECIAL_SUPPLY_TYPES if c in common] + sorted(common - set(SPECIAL_SUPPLY_TYPES))
+        for code in ordered:
+            meta = sp_rules.get(code)
+            if not meta:
+                continue
+            needs_homeless = bool(meta.get("requires_homeless"))
+            if needs_homeless and profile.is_homeless is False:
+                continue
+            confirmed = (not needs_homeless) or profile.is_homeless is True
+            sp_unknowns = unknowns if confirmed else tuple(dict.fromkeys(("무주택 여부",) + unknowns))[:3]
+            name = labels.get(code, code)
+            return StrategyRecommendation(
+                track=f"SPECIAL:{code}",
+                state=StrategyState.MATCHED if (eligible and confirmed) else StrategyState.POSSIBLE,
+                label=f"{name} 특공 우선",
+                reasons=(f"특별공급 {name} 해당 신고",),
+                unknowns=sp_unknowns,
+            )
+
+        # 3/4) 일반공급 1순위 경로 — 엔진이 거주기간까지 반영한 우선순위(result.residence_priority)를 사용한다.
+        # 빈 프로필(모든 답변 None)은 어떤 일반공급 경로도 추천하지 않는다 -> UNKNOWN fallback.
+        priority = "UNKNOWN" if profile.is_empty() else (
+            result.residence_priority or self.residence_priority(notice, profile)
+        )
+        if priority == "LOCAL":
+            return StrategyRecommendation(
+                track="GENERAL_LOCAL",
+                state=StrategyState.MATCHED if (eligible and profile.residence_sido) else StrategyState.POSSIBLE,
+                label="1순위 해당지역(시·도 기준)",
+                reasons=("거주 시·도 = 공급 지역",),
+                unknowns=unknowns,
+            )
+        if priority in ("AREA", "NATIONWIDE", "METRO", "NATIONAL"):
+            nationwide = priority in ("NATIONWIDE", "NATIONAL")
+            return StrategyRecommendation(
+                track="GENERAL_OTHER",
+                state=StrategyState.MATCHED if eligible else StrategyState.POSSIBLE,
+                label="1순위 기타지역(광역/전국)",
+                reasons=("전국 신청 가능",) if nationwide else ("기타지역(광역권)",),
+                unknowns=unknowns,
+            )
+
+        # Fallback: 조건 미입력/미상 -> 추천 보류 (가짜 확신 금지)
+        missing: list[str] = []
+        if profile.is_empty():
+            missing.append("프로필 미입력")
+        if not profile.residence_sido:
+            missing.append("거주지")
+        if not notice.region_sido:
+            missing.append("공고 지역 미상")
+        if notice.special_supply_types and profile.special_types is None:
+            missing.append("특별공급 유형")
+        for u in result.unknowns:
+            if u not in missing:
+                missing.append(u)
+        return StrategyRecommendation(
+            track="UNKNOWN",
+            state=StrategyState.UNKNOWN,
+            label="조건 입력 시 추천",
+            unknowns=tuple(missing[:3]),
+        )
+
+
+_DEFAULT_ENGINE: Optional[EligibilityEngine] = None
+
+
+def recommend_strategy(
+    notice: ChungyakNotice,
+    profile: UserProfile,
+    result: Optional[EligibilityResult] = None,
+    engine: Optional[EligibilityEngine] = None,
+) -> StrategyRecommendation:
+    """Module-level wrapper around `EligibilityEngine.recommend_strategy` (default rules)."""
+    global _DEFAULT_ENGINE
+    if engine is None:
+        if _DEFAULT_ENGINE is None:
+            _DEFAULT_ENGINE = EligibilityEngine()
+        engine = _DEFAULT_ENGINE
+    return engine.recommend_strategy(notice, profile, result)
 
 
 def should_notify(result: EligibilityResult, profile: UserProfile) -> bool:

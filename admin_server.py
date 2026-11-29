@@ -1617,12 +1617,16 @@ def create_admin_app(
     # Public mobile calendar (linked from the chungyak bot's /cal): public notice fields only, zero PII,
     # read-only sidecar. Missing DB / table -> 200 + {"items": []}.
     @app.get("/api/chungyak/calendar")
-    def get_chungyak_calendar_api(month: str = ""):
+    def get_chungyak_calendar_api(month: str = "", region: str = "", notice_type: str = "", event_type: str = ""):
         try:
             month_norm = MarketBriefDatabase.normalize_calendar_month(month)
         except ValueError:
             raise HTTPException(status_code=400, detail="month는 YYYY-MM 형식이어야 합니다.")
-        return db.list_chungyak_calendar_events(month_norm)
+        try:
+            region_f, type_f, event_f = MarketBriefDatabase.normalize_calendar_filters(region, notice_type, event_type)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="region/notice_type/event_type 필터 값이 올바르지 않습니다.")
+        return db.list_chungyak_calendar_events(month_norm, region=region_f, notice_type=type_f, event_type=event_f)
 
     @app.get("/chungyak/calendar", response_class=HTMLResponse)
     def get_chungyak_calendar_page(month: str = ""):
