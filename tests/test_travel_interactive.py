@@ -2034,5 +2034,73 @@ def test_awaiting_watch_time_state_isolation_input_and_cancel(tw_handler):
     assert h.get_chat_state("c1", "u1") == STATE_IDLE
 
 
+_V2_STORED = dict(watch_mode="FLEX", horizon_months=6, weekday_option="WEEKEND", notify_mode="DROP",
+                  dep_time_from_min=540, dep_time_to_min=720, ret_arr_from_min=1080, ret_arr_to_min=1320)
+
+
+def _v2_of(w):
+    return {k: w[k] for k in _V2_STORED}
+
+
+def test_low_target_warning_and_one_tap_raise_preserves_v2_options(tw_handler):
+    h, db = tw_handler
+    refs = h.watch_reference_prices("FUK")
+    assert refs["FLOOR"] > 150_000 and refs["DEAL"] > 150_000
+    # stored V2 watch (no live draft: it was dropped on save) with a target far below FLOOR
+    w = db.upsert_travel_watch("c1", "FUK", 150_000, preset_kind="CUSTOM", **_V2_STORED)
+    text, markup = h.build_watch_saved_card(w, title="✅ 특가 알림이 설정되었습니다")
+    assert "⚠️ 설정한 목표가(15만 원)가 시세(" in text and "알림이 거의 오지 않을 수 있어요" in text
+    assert f"바닥가 {refs['FLOOR'] // 10_000}만 원" in text
+    assert [b["callback_data"] for b in markup["inline_keyboard"][0]] == ["trv:w:p:FUK:F", "trv:w:k:FUK:1"]
+    for cb in _cbs(markup):
+        assert len(cb.encode("utf-8")) <= 64, cb
+
+    # 🪙 raise to FLOOR -> target updated, every stored V2 option kept
+    _tw_cb(h, "trv:w:p:FUK:F")
+    w = db.get_travel_watch("c1", "FUK")
+    assert w["target_price_krw"] == refs["FLOOR"] and _v2_of(w) == _V2_STORED
+    text, markup = _last(h)
+    assert "⚠️ 설정한 목표가" not in text and "trv:w:p:FUK:F" not in _cbs(markup)
+
+    # 🎯 raise to DEAL (seeds a draft from the stored watch) -> options kept as well
+    db.upsert_travel_watch("c1", "FUK", 150_000, preset_kind="CUSTOM")
+    _tw_cb(h, "trv:w:k:FUK:1")
+    w = db.get_travel_watch("c1", "FUK")
+    assert w["target_price_krw"] == refs["DEAL"] and _v2_of(w) == _V2_STORED
+    assert "⚠️ 설정한 목표가" not in _last(h)[0]
+
+    # NRT below FLOOR too
+    w = db.upsert_travel_watch("c1", "NRT", 150_000, preset_kind="CUSTOM")
+    _text, markup = h.build_watch_saved_card(w, title="t")
+    assert {"trv:w:p:NRT:F", "trv:w:k:NRT:1"} <= set(_cbs(markup))
+
+
+def test_watch_list_low_target_indicator(tw_handler):
+    h, db = tw_handler
+    refs = h.watch_reference_prices("NRT")
+    db.upsert_travel_watch("c1", "FUK", 150_000, preset_kind="CUSTOM")                  # < FLOOR
+    kix = db.upsert_travel_watch("c1", "KIX", 300_000, preset_kind="CUSTOM")          # >= FLOOR ...
+    db.update_watch_observation(kix["watch_id"], 500_000, "s1")                         # ... but < 70% of seen
+    db.upsert_travel_watch("c1", "NRT", 150_000, preset_kind="CUSTOM", notify_mode="DAILY")  # DAILY: no warn
+    db.upsert_travel_watch("c1", "CTS", 900_000, preset_kind="CUSTOM")                  # normal target
+    text, _markup = h.build_watch_list_card("c1")
+    by_label = {line.split(" · ")[0].split(". ", 1)[1]: line for line in text.splitlines() if ". " in line[:4]}
+    assert "⚠️ 목표가 낮음" in by_label[h.label_for("FUK")]
+    assert "⚠️ 목표가 낮음" in by_label[h.label_for("KIX")]
+    assert "⚠️ 목표가 낮음" not in by_label[h.label_for("NRT")]
+    assert "⚠️ 목표가 낮음" not in by_label[h.label_for("CTS")]
+    assert text.count("⚠️ 목표가 낮음") == 2
+
+    # helper boundaries: DAILY never, exactly-FLOOR / exactly-70% are not low, missing seen is ignored
+    assert h._low_target_reason({"dest_code": "NRT", "target_price_krw": 1, "notify_mode": "daily"}) is None
+    assert h._low_target_reason({"dest_code": "NRT", "target_price_krw": refs["FLOOR"]}) is None
+    assert h._low_target_reason(
+        {"dest_code": "NRT", "target_price_krw": 350_000, "last_seen_price_krw": 500_000}) is None
+    assert h._low_target_reason(
+        {"dest_code": "NRT", "target_price_krw": 349_000, "last_seen_price_krw": 500_000}) == "최근 관측 50만 원"
+    assert h._low_target_reason(
+        {"dest_code": "NRT", "target_price_krw": 350_000, "last_seen_price_krw": 0}) is None
+
+
 if __name__ == "__main__":
     unittest.main()

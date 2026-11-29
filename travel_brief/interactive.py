@@ -2542,6 +2542,24 @@ class TravelInteractiveHandler:
                 out[k] = v
         return out
 
+    def _low_target_reason(self, watch: dict[str, Any]) -> Optional[str]:
+        """Reference context when a DROP watch's target is unrealistically low (below the city FLOOR, or
+        below 70% of the last observed price), else None. DAILY briefs are sent regardless of the target.
+        Only real FLOOR / last-seen values are cited (never guessed)."""
+        if str(watch.get("notify_mode") or "DROP").upper() == "DAILY":
+            return None
+        target = int(watch["target_price_krw"])
+        refs = self.watch_reference_prices(watch["dest_code"])
+        floor = refs.get("FLOOR")
+        seen = watch.get("last_seen_price_krw")
+        seen_val = int(seen) if seen is not None and int(seen) > 0 else None
+        parts: list[str] = []
+        if floor is not None and target < floor:
+            parts.append(f"바닥가 {_man_label(int(floor))}")
+        if seen_val is not None and target < int(seen_val * 0.70):
+            parts.append(f"최근 관측 {_man_label(seen_val)}")
+        return " · ".join(parts) or None
+
     def _watch_options_line(self, watch: dict[str, Any]) -> str:
         day = WATCH_DAY_LABELS.get(watch.get("day_pattern") or "ANY", "전체 요일")
         peak = "연휴 포함" if watch.get("include_peak") else "연휴 제외"
@@ -2658,6 +2676,22 @@ class TravelInteractiveHandler:
         if is_country_watch_code(code):
             lines.append("🌏 국가 전체: 여러 공항 중 가장 싼 실시간 요금으로 알려드려요.")
         rows: list[list[dict[str, Any]]] = []
+        low_ctx = self._low_target_reason(watch)
+        if low_ctx:
+            target = int(watch["target_price_krw"])
+            lines.append(
+                f"⚠️ 설정한 목표가({_man_label(target)})가 시세({low_ctx})보다 매우 낮아 알림이 거의 오지 않을 수 있어요."
+            )
+            refs = self.watch_reference_prices(code)
+            raise_row: list[dict[str, Any]] = []
+            if "FLOOR" in refs and refs["FLOOR"] > target:
+                raise_row.append({"text": f"🪙 바닥 {_man_label(refs['FLOOR'])}으로 올리기",
+                                  "callback_data": f"trv:w:p:{code}:F"})
+            if "DEAL" in refs and refs["DEAL"] > target:
+                raise_row.append({"text": f"🎯 실속 {_man_label(refs['DEAL'])}으로 올리기",
+                                  "callback_data": f"trv:w:k:{code}:1"})
+            if raise_row:
+                rows.append(raise_row)
         if not fixed:
             rows.append([{"text": f"🗓️ 요일: {day} (변경)", "callback_data": f"trv:w:t:{code}:day"}])
             rows.append([{"text": f"🎉 연휴·성수기: {peak} (변경)", "callback_data": f"trv:w:t:{code}:pk"}])
@@ -2699,9 +2733,10 @@ class TravelInteractiveHandler:
             label = self.label_for(w["dest_code"])
             seen = w.get("last_seen_price_krw")
             seen_txt = f" · 최근 {_man_label(int(seen))}" if seen else ""
+            low_txt = " · ⚠️ 목표가 낮음" if self._low_target_reason(w) else ""
             lines.append(
                 f"{i}. {html.escape(label)} · {_man_label(int(w['target_price_krw']))} 이하 · "
-                f"{self._watch_options_line(w)}{seen_txt}"
+                f"{self._watch_options_line(w)}{seen_txt}{low_txt}"
             )
             settings_sub = "s" if is_country_watch_code(w["dest_code"]) else "m"
             rows.append([
