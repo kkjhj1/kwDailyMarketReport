@@ -1667,7 +1667,12 @@ class TravelInteractiveHandler:
         "tf": "",
         "tt": "",
         "tc": "⌨️ 시간을 채팅창에 입력해 주세요 (예: 9-12)",
+        # 7-day low-target nudge controls (`trv:w:ny|nm|nu:<CODE>`, exactly 4 parts)
+        "ny": "📰 매일 아침 브리핑으로 전환합니다.",
+        "nm": "🔕 목표가 미도달 안내를 끕니다.",
+        "nu": "🔔 목표가 미도달 안내를 다시 켭니다.",
     }
+    _NUDGE_WATCH_SUBS = frozenset({"ny", "nm", "nu"})
     # `trv:w:q|tc:<CODE>:<D|R>` and `trv:w:tp|tf|tt:<CODE>:<D|R>:<VAL>` (parsed by `_parse_time_watch`).
     _TIME_WATCH_SUBS = frozenset({"q", "tp", "tf", "tt", "tc"})
     # Sub-actions with their own strict argument layout (parsed by `_parse_nav_watch`).
@@ -1767,6 +1772,9 @@ class TravelInteractiveHandler:
                 self._answer(cq_id, "지원하지 않는 알림 메뉴입니다.")
                 return
         elif sub not in self._CHAT_LEVEL_WATCH_SUBS:
+            if sub in self._NUDGE_WATCH_SUBS and len(parts) != 4:
+                self._answer(cq_id, "지원하지 않는 알림 메뉴입니다.")
+                return
             raw = parts[3] if len(parts) > 3 else ""
             norm = self.normalize_watch_scope(raw)
             if not norm:
@@ -2248,6 +2256,9 @@ class TravelInteractiveHandler:
             elif sub == "k":
                 text, markup = self._confirm_draft_watch(chat_id, uid, code, arg)
                 self._render_watch_card(chat_id, message_id, text, markup)
+            elif sub in self._NUDGE_WATCH_SUBS:
+                text, markup = self._apply_nudge_action(chat_id, uid, code, sub)
+                self._render_watch_card(chat_id, message_id, text, markup)
             elif sub == "wb":
                 before = self._is_dormant(chat_id)
                 prefs = self.db.set_weekly_brief_enabled(chat_id)
@@ -2289,6 +2300,30 @@ class TravelInteractiveHandler:
                 "⚠️ 알림 설정 처리 중 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
                 {"inline_keyboard": [[{"text": "📋 내 알림 목록", "callback_data": "trv:w:l"}]]},
             )
+
+    def _apply_nudge_action(self, chat_id: str, user_id: str, code: str, sub: str) -> tuple[str, dict[str, Any]]:
+        """`ny`: DROP -> DAILY (all other stored options preserved); `nm` / `nu`: mute / unmute the low-target
+        nudge only (the DROP watch stays active). No active watch -> manage card with a notice."""
+        if sub == "ny":
+            watch = self.db.set_watch_notify_mode(chat_id, code, "DAILY")
+        else:
+            watch = self.db.set_watch_nudge_muted(chat_id, code, sub == "nm")
+        if watch is None:
+            return self.build_watch_manage_card(
+                chat_id, code, notice="ℹ️ 활성화된 알림이 없어 설정 화면으로 이동했어요."
+            )
+        if sub == "ny":
+            self._drop_draft(chat_id, user_id, code)  # a stale draft would still show the old notify mode
+            return self.build_watch_saved_card(watch, title="📰 매일 아침 브리핑으로 전환했어요")
+        if sub == "nm":
+            return self.build_watch_saved_card(
+                watch, title="🔕 목표가 미도달 안내를 껐어요 (목표가 도달 알림은 그대로 받아요)"
+            )
+        draft = self._get_draft(chat_id, user_id, code)
+        draft.show_advanced = True
+        return self.build_watch_setup_card(
+            chat_id, user_id, code, notice="🔔 목표가 미도달 안내를 다시 받아요."
+        )
 
     def _prefs_result_card(self, chat_id: str, track: str, notice: str) -> tuple[str, dict[str, Any]]:
         """Legacy toggles (`trv:w:wb[:s]` / `trv:w:wp[:s]` from older messages) land on the card that owns the
@@ -2522,25 +2557,11 @@ class TravelInteractiveHandler:
     def watch_reference_prices(self, code: str) -> dict[str, int]:
         """FLOOR (바닥가) / DEAL (실속 특가) / BASELINE (평균가) for a curated or fallback city.
         Country scopes use the cheapest member-city benchmark per key (the watch alerts on the cheapest
-        member airport). Values outside the allowed watch range are omitted (manual input only)."""
-        if is_country_watch_code(code):
-            agg: dict[str, int] = {}
-            for member in self.catalog.watch_target_codes(code):
-                for k, v in self.watch_reference_prices(member).items():
-                    agg[k] = min(v, agg.get(k, v))
-            return agg
-        res = self.catalog.get(code)
-        meta = res.meta if res else None
-        if meta is None:
-            return {}
-        baseline = int(meta.flight_baseline_krw or 0)
-        floor = int(meta.flight_min_floor_krw or 0) or (round(int(baseline * 0.80), -3) if baseline > 0 else 0)
-        deal = int(meta.flight_deal_threshold_krw or 0)
-        out: dict[str, int] = {}
-        for k, v in (("FLOOR", floor), ("DEAL", deal), ("BASELINE", baseline)):
-            if WATCH_PRICE_MIN_KRW <= v <= WATCH_PRICE_MAX_KRW:
-                out[k] = v
-        return out
+        member airport). Values outside the allowed watch range are omitted (manual input only).
+        Delegates to `watch_engine.watch_reference_prices` (SSOT shared with the 7-day low-target nudge)."""
+        from travel_brief.watch_engine import watch_reference_prices as _ref_prices
+
+        return _ref_prices(self.catalog, code)
 
     def _low_target_reason(self, watch: dict[str, Any]) -> Optional[str]:
         """Reference context when a DROP watch's target is unrealistically low (below the city FLOOR, or
@@ -2673,6 +2694,8 @@ class TravelInteractiveHandler:
             lines.append("⏰ 목표가 이하이거나 직전 알림보다 1만 원 이상 더 내리면 알려드려요.")
         else:
             lines.append("⏰ 실시간 관측 최저가가 목표가 이하가 되면 알려드려요 (같은 일정은 7일에 1번).")
+        if not daily and int(watch.get("nudge_muted") or 0):
+            lines.append("🔕 목표가 미도달 안내: 꺼짐 (⚙️ 세부 조건에서 다시 켤 수 있어요)")
         if is_country_watch_code(code):
             lines.append("🌏 국가 전체: 여러 공항 중 가장 싼 실시간 요금으로 알려드려요.")
         rows: list[list[dict[str, Any]]] = []
@@ -2906,6 +2929,8 @@ class TravelInteractiveHandler:
                  "callback_data": f"trv:w:q:{code}:{d}"}
                 for d in WATCH_TIME_DIRECTIONS
             ])
+            if active and int(watch.get("nudge_muted") or 0):
+                rows.append([{"text": "🔔 미도달 안내 다시 받기", "callback_data": f"trv:w:nu:{code}"}])
         # Compact 2-column save / input rows (mobile: fewer rows, same callbacks).
         save_row: list[dict[str, Any]] = []
         if "DEAL" in refs:

@@ -4334,6 +4334,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const k = String(item.delivery_kind || '').toUpperCase();
       if (item.bot_id === 'travel_bot') {
         if (k === 'DAILY') return '<span class="hist-badge info">일일 특가</span>';
+        if (k === 'NUDGE') return '<span class="hist-badge info">미도달 안내(NUDGE)</span>';
         return '<span class="hist-badge warn">특가 하락</span>';
       }
       return '<span class="hist-badge bad">변동성 감시</span>';
@@ -4390,6 +4391,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         if (w.watch_mode) parts.push(w.watch_mode);
         if (w.notify_mode) parts.push(w.notify_mode);
         if (w.time_window_text) parts.push(`⏱ ${w.time_window_text}`);
+        if (Number(w.nudge_muted) === 1) parts.push('🔕 안내끔(muted)');
         return parts.join(' · ');
       }
       const parts = [`${w.condition_type || '-'} ${w.direction || ''} ${w.threshold_value || '-'} ${w.threshold_unit || ''}`.trim()];

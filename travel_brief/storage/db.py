@@ -106,7 +106,16 @@ WATCH_MODES = ("FLEX", "FIXED")
 WATCH_HORIZONS = (1, 3, 6, 12)
 WATCH_WEEKDAY_OPTIONS = ("WEEKEND", "WEEKDAY", "ANY", "OFFICE")
 WATCH_NOTIFY_MODES = ("DROP", "DAILY")
-WATCH_DELIVERY_KINDS = ("DAILY", "DROP")
+WATCH_DELIVERY_KINDS = ("DAILY", "DROP", "NUDGE")
+# Ledger kinds the DROP cooldown / re-drop floor / same-slot rule may see. NUDGE rows are NEVER included:
+# a "target not reached" reminder must not block, re-anchor or otherwise influence a real price alert.
+WATCH_PRICE_ALERT_KINDS = ("DAILY", "DROP")
+# 7-day low-target nudge (DROP watches whose target is unrealistically low).
+WATCH_NUDGE_COOLDOWN_DAYS = 7
+WATCH_NUDGE_MAX_COUNT = 3
+WATCH_NUDGE_MIN_AGE_DAYS = 7
+# Opt-out flag for the nudge only (the DROP watch itself stays active).
+_WATCH_NUDGE_COLUMNS: tuple[tuple[str, str], ...] = (("nudge_muted", "INTEGER NOT NULL DEFAULT 0"),)
 # Pre-upgrade rows were 6-month weekend-only watches: backfilled once so they keep that exact scope.
 LEGACY_WATCH_BACKFILL = {"horizon_months": 6, "weekday_option": "WEEKEND"}
 _WATCH_V2_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -258,6 +267,11 @@ def make_watch_delivery_key(
 def make_watch_daily_key(watch_id: int, kst_date: str) -> str:
     """One DAILY briefing per watch per KST date (no price: a price change never re-opens the day)."""
     return f"travel-watch:v2:{int(watch_id)}:DAILY:{kst_date}"
+
+
+def make_watch_nudge_key(watch_id: int, kst_date: str) -> str:
+    """At most one low-target nudge per watch per KST date (cooldown / cap are enforced on top)."""
+    return f"travel-watch:v2:{int(watch_id)}:NUDGE:{kst_date}"
 
 
 def make_watch_drop_key_v2(watch_id: int, dep_date: str, ret_date: str, price_krw: int, fingerprint: str = "") -> str:
@@ -622,6 +636,8 @@ class TravelBriefDatabase:
             )
         # Time-window columns: nullable, no backfill (NULL == no filter keeps every existing scope).
         added_watch += _add_missing_columns(conn, "travel_price_watches", _WATCH_TIME_COLUMNS)
+        # Nudge opt-out: default 0 (not muted) for every existing row.
+        added_watch += _add_missing_columns(conn, "travel_price_watches", _WATCH_NUDGE_COLUMNS)
         added_delivery = _add_missing_columns(conn, "travel_watch_deliveries", _DELIVERY_V2_COLUMNS)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_travel_watch_deliveries_kind "
@@ -1540,23 +1556,176 @@ class TravelBriefDatabase:
             return self._expire_stale_in_tx(db, now_iso or _utc_str())
 
     @staticmethod
-    def _blocking_rows_in_tx(conn: sqlite3.Connection, watch_id: int, since_str: str) -> list[dict[str, Any]]:
-        placeholders = ",".join("?" for _ in WATCH_BLOCKING_STATUSES)
+    def _blocking_rows_in_tx(
+        conn: sqlite3.Connection, watch_id: int, since_str: str, *, kinds: tuple[str, ...] = WATCH_PRICE_ALERT_KINDS
+    ) -> list[dict[str, Any]]:
+        """Recent SENT/UNKNOWN (+ any IN_FLIGHT) rows of the given ledger kinds. The default excludes NUDGE so a
+        reminder never feeds the DROP cooldown, the re-drop floor or the same-slot rule. Legacy rows without a
+        `delivery_kind` value are treated as DROP."""
+        bad = [k for k in kinds if k not in WATCH_DELIVERY_KINDS]
+        if bad or not kinds:
+            raise ValueError(f"invalid delivery kinds: {kinds}")
+        status_ph = ",".join("?" for _ in WATCH_BLOCKING_STATUSES)
+        kind_ph = ",".join("?" for _ in kinds)
         rows = conn.execute(
-            f"""SELECT dep_date, ret_date, price_krw, status FROM travel_watch_deliveries
-                WHERE watch_id = ? AND status IN ({placeholders})
+            f"""SELECT dep_date, ret_date, price_krw, status, COALESCE(delivery_kind, 'DROP') AS delivery_kind
+                FROM travel_watch_deliveries
+                WHERE watch_id = ? AND status IN ({status_ph})
+                  AND COALESCE(delivery_kind, 'DROP') IN ({kind_ph})
                   AND (created_at >= ? OR status = 'IN_FLIGHT')""",
-            (int(watch_id), *WATCH_BLOCKING_STATUSES, since_str),
+            (int(watch_id), *WATCH_BLOCKING_STATUSES, *kinds, since_str),
         ).fetchall()
         return [dict(r) for r in rows]
 
     def recent_blocking_watch_deliveries(
-        self, watch_id: int, days: int = WATCH_COOLDOWN_DAYS, now: Optional[datetime] = None
+        self, watch_id: int, days: int = WATCH_COOLDOWN_DAYS, now: Optional[datetime] = None,
+        *, kinds: tuple[str, ...] = WATCH_PRICE_ALERT_KINDS,
     ) -> list[dict[str, Any]]:
         """Read-only view of the rows `claim_watch_delivery` evaluates (used for dry-run previews)."""
         since = _utc_str((now or datetime.now(timezone.utc)) - timedelta(days=days))
         with self._connect() as db:
-            return self._blocking_rows_in_tx(db, watch_id, since)
+            return self._blocking_rows_in_tx(db, watch_id, since, kinds=kinds)
+
+    # ------------------------------------------------------------------
+    # 7-day low-target nudge (isolated NUDGE ledger kind)
+    # ------------------------------------------------------------------
+    def _set_active_watch_fields(
+        self, chat_id: str, dest_code: str, sets: dict[str, Any], touch_updated_at: bool
+    ) -> Optional[dict[str, Any]]:
+        cid = str(chat_id).strip()
+        code = (dest_code or "").strip().upper()
+        with self._immediate_tx() as db:
+            row = db.execute(
+                "SELECT watch_id FROM travel_price_watches WHERE chat_id = ? AND dest_code = ? AND is_active = 1",
+                (cid, code),
+            ).fetchone()
+            if row is None:
+                return None
+            values = dict(sets)
+            if touch_updated_at:
+                values["updated_at"] = _utc_str()
+            assignments = ", ".join(f"{k} = ?" for k in values)
+            db.execute(
+                f"UPDATE travel_price_watches SET {assignments} WHERE watch_id = ?",
+                (*values.values(), row["watch_id"]),
+            )
+            return dict(db.execute(
+                "SELECT * FROM travel_price_watches WHERE watch_id = ?", (row["watch_id"],)
+            ).fetchone())
+
+    def set_watch_nudge_muted(self, chat_id: str, dest_code: str, muted: bool) -> Optional[dict[str, Any]]:
+        """Opt-out/in of the low-target nudge only. Active watches only (None otherwise). Target price, V2 options
+        and `updated_at` are untouched, so the nudge age / cap window is not reset by a mute toggle."""
+        return self._set_active_watch_fields(
+            chat_id, dest_code, {"nudge_muted": 1 if muted else 0}, touch_updated_at=False
+        )
+
+    def set_watch_notify_mode(self, chat_id: str, dest_code: str, notify_mode: str) -> Optional[dict[str, Any]]:
+        """Atomically switches `notify_mode` (DROP <-> DAILY) of an active watch, preserving every other stored
+        option (target, preset, schedule, time windows, anchor). Bumps `updated_at` like any settings change."""
+        mode = (notify_mode or "").strip().upper()
+        if mode not in WATCH_NOTIFY_MODES:
+            raise ValueError(f"invalid notify_mode: {notify_mode}")
+        return self._set_active_watch_fields(chat_id, dest_code, {"notify_mode": mode}, touch_updated_at=True)
+
+    @staticmethod
+    def _nudge_count_in_tx(conn: sqlite3.Connection, watch_id: int, since_str: str) -> int:
+        return int(conn.execute(
+            """SELECT COUNT(*) FROM travel_watch_deliveries
+               WHERE watch_id = ? AND delivery_kind = 'NUDGE' AND status IN ('SENT', 'UNKNOWN')
+                 AND created_at >= ?""",
+            (int(watch_id), since_str),
+        ).fetchone()[0])
+
+    def count_watch_nudge_deliveries(self, watch_id: int) -> int:
+        """NUDGE rows (SENT/UNKNOWN) created since the watch's last settings change (`updated_at`): raising /
+        changing the target resets the 3-nudge cap. Missing watch -> 0."""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT updated_at FROM travel_price_watches WHERE watch_id = ?", (int(watch_id),)
+            ).fetchone()
+            if row is None:
+                return 0
+            return self._nudge_count_in_tx(db, watch_id, row["updated_at"] or "")
+
+    @classmethod
+    def _nudge_block_reason_in_tx(
+        cls,
+        conn: sqlite3.Connection,
+        watch_id: int,
+        now_dt: datetime,
+        *,
+        cooldown_days: int,
+        max_nudges: int,
+        min_age_days: int,
+    ) -> Optional[str]:
+        """Shared (claim + dry-run preview) eligibility rules evaluated against the stored watch + ledger."""
+        w = conn.execute("SELECT * FROM travel_price_watches WHERE watch_id = ?", (int(watch_id),)).fetchone()
+        if w is None or not w["is_active"]:
+            return "inactive"
+        keys = w.keys()
+        if "nudge_muted" in keys and int(w["nudge_muted"] or 0):
+            return "nudge_muted"
+        if str(w["notify_mode"] or "DROP").upper() != "DROP":
+            return "not_drop"
+        updated = w["updated_at"] or ""
+        if not updated or updated > _utc_str(now_dt - timedelta(days=min_age_days)):
+            return "too_recent"
+        since = _utc_str(now_dt - timedelta(days=cooldown_days))
+        if cls._blocking_rows_in_tx(conn, watch_id, since, kinds=("DROP", "NUDGE")):
+            return "nudge_cooldown"
+        if cls._nudge_count_in_tx(conn, watch_id, updated) >= int(max_nudges):
+            return "nudge_cap"
+        return None
+
+    def watch_nudge_block_reason(
+        self,
+        watch_id: int,
+        now: Optional[datetime] = None,
+        cooldown_days: int = WATCH_NUDGE_COOLDOWN_DAYS,
+        max_nudges: int = WATCH_NUDGE_MAX_COUNT,
+        min_age_days: int = WATCH_NUDGE_MIN_AGE_DAYS,
+    ) -> Optional[str]:
+        """Read-only preview of `claim_watch_nudge_delivery` (dry-run): None when a nudge could be claimed."""
+        now_dt = now or datetime.now(timezone.utc)
+        with self._connect() as db:
+            existing = db.execute(
+                "SELECT status FROM travel_watch_deliveries WHERE delivery_key = ?",
+                (make_watch_nudge_key(watch_id, kst_date_of(now_dt)),),
+            ).fetchone()
+            if existing is not None and existing["status"] != "FAILED":
+                return f"duplicate_{existing['status'].lower()}"
+            return self._nudge_block_reason_in_tx(
+                db, watch_id, now_dt, cooldown_days=cooldown_days, max_nudges=max_nudges, min_age_days=min_age_days
+            )
+
+    def claim_watch_nudge_delivery(
+        self,
+        watch_id: int,
+        chat_id: str,
+        dest_code: str,
+        dep_date: str,
+        ret_date: str,
+        price_krw: int,
+        lease_owner: str,
+        lease_ttl_seconds: int = 300,
+        now: Optional[datetime] = None,
+        cooldown_days: int = WATCH_NUDGE_COOLDOWN_DAYS,
+        max_nudges: int = WATCH_NUDGE_MAX_COUNT,
+        min_age_days: int = WATCH_NUDGE_MIN_AGE_DAYS,
+    ) -> WatchClaim:
+        """Atomically claims an IN_FLIGHT lease for one low-target nudge (`travel-watch:v2:{id}:NUDGE:{kst}`).
+        Inside one `BEGIN IMMEDIATE`: stale leases quarantined; duplicate key rejected (only FAILED re-claimable);
+        the watch must be active, DROP, not `nudge_muted`, unchanged for `min_age_days`; no DROP/NUDGE
+        SENT/UNKNOWN/IN_FLIGHT within `cooldown_days`; fewer than `max_nudges` NUDGE SENT/UNKNOWN since
+        `updated_at`. NUDGE rows never feed DROP / DAILY rules (see `_blocking_rows_in_tx`)."""
+        now_dt = now or datetime.now(timezone.utc)
+        return self._claim_delivery(
+            make_watch_nudge_key(watch_id, kst_date_of(now_dt)),
+            watch_id, chat_id, dest_code, dep_date, ret_date, int(price_krw), lease_owner, lease_ttl_seconds,
+            now_dt, kind="NUDGE", cooldown_days=cooldown_days,
+            max_nudges=max_nudges, min_age_days=min_age_days,
+        )
 
     def is_watch_delivery_blocked(self, delivery_key: str) -> Optional[str]:
         row = self.get_watch_delivery(delivery_key)
@@ -1652,6 +1821,8 @@ class TravelBriefDatabase:
         cooldown_days: int = WATCH_COOLDOWN_DAYS,
         min_drop_krw: int = WATCH_MIN_REDROP_KRW,
         allow_same_slot_drop: bool = False,
+        max_nudges: int = WATCH_NUDGE_MAX_COUNT,
+        min_age_days: int = WATCH_NUDGE_MIN_AGE_DAYS,
     ) -> WatchClaim:
         if kind not in WATCH_DELIVERY_KINDS:
             raise ValueError(f"invalid delivery kind: {kind}")
@@ -1671,6 +1842,13 @@ class TravelBriefDatabase:
                 recent = self._blocking_rows_in_tx(db, watch_id, since_str)
                 blocked = watch_cooldown_block_reason(
                     recent, dep_date, ret_date, price, min_drop_krw, allow_same_slot_drop=allow_same_slot_drop
+                )
+                if blocked:
+                    return WatchClaim(False, blocked, key)
+            elif kind == "NUDGE":
+                blocked = self._nudge_block_reason_in_tx(
+                    db, watch_id, now_dt, cooldown_days=cooldown_days, max_nudges=max_nudges,
+                    min_age_days=min_age_days,
                 )
                 if blocked:
                     return WatchClaim(False, blocked, key)

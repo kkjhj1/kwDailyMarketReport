@@ -2102,5 +2102,68 @@ def test_watch_list_low_target_indicator(tw_handler):
         {"dest_code": "NRT", "target_price_krw": 350_000, "last_seen_price_krw": 0}) is None
 
 
+# ----------------------------------------------------------------------
+# 7-day low-target nudge controls: trv:w:ny / nm / nu
+# ----------------------------------------------------------------------
+_NUDGE_KEEP = ("target_price_krw", "preset_kind", "day_pattern", "include_peak", "watch_mode", "horizon_months",
+               "weekday_option", "fixed_dep_date", "fixed_ret_date", "initial_price_krw", "dep_time_from_min",
+               "dep_time_to_min", "ret_arr_from_min", "ret_arr_to_min", "is_active")
+
+
+def test_nudge_callbacks_switch_daily_and_mute_preserve_options(tw_handler):
+    h, db = tw_handler
+    w0 = db.upsert_travel_watch("c1", "FUK", 150_000, preset_kind="CUSTOM", **_V2_STORED)
+    db.set_watch_initial_price_if_null(w0["watch_id"], 250_000)
+    w0 = db.get_travel_watch("c1", "FUK")
+    assert w0["nudge_muted"] == 0
+
+    # 🔕 mute: only nudge_muted changes (updated_at too stays, so the nudge window is not reset)
+    _tw_cb(h, "trv:w:nm:FUK")
+    assert "목표가 미도달 안내" in h.tg.answer_callback.call_args[1]["text"]
+    w = db.get_travel_watch("c1", "FUK")
+    assert w["nudge_muted"] == 1 and w["notify_mode"] == "DROP" and w["updated_at"] == w0["updated_at"]
+    assert all(w[k] == w0[k] for k in _NUDGE_KEEP)
+    text, _markup = _last(h)
+    assert "미도달 안내를 껐어요" in text and "미도달 안내: 꺼짐" in text
+
+    # setup card (advanced) offers 🔔 unmute only while muted
+    h._get_draft("c1", "u1", "FUK").show_advanced = True
+    _text, markup = h.build_watch_setup_card("c1", "u1", "FUK")
+    assert "trv:w:nu:FUK" in _cbs(markup)
+    _tw_cb(h, "trv:w:nu:FUK")
+    w = db.get_travel_watch("c1", "FUK")
+    assert w["nudge_muted"] == 0 and all(w[k] == w0[k] for k in _NUDGE_KEEP)
+    text, markup = _last(h)
+    assert "다시 받아요" in text and "trv:w:nu:FUK" not in _cbs(markup)
+
+    # 📰 switch to DAILY: every other stored option preserved
+    _tw_cb(h, "trv:w:ny:FUK")
+    w = db.get_travel_watch("c1", "FUK")
+    assert w["notify_mode"] == "DAILY" and all(w[k] == w0[k] for k in _NUDGE_KEEP)
+    text, markup = _last(h)
+    assert "매일 아침 브리핑으로 전환" in text
+    for cb in _cbs(markup):
+        assert len(cb.encode("utf-8")) <= 64, cb
+
+
+def test_nudge_callbacks_strict_allowlist_and_inactive_watch(tw_handler):
+    h, db = tw_handler
+    for bad in ("trv:w:ny:FUK:1", "trv:w:nm", "trv:w:nu:FUK:x", "trv:w:nm:ALL", "trv:w:ny:ZZZ", "trv:w:nx:FUK"):
+        _tw_cb(h, bad)
+        assert "지원하지 않는" in h.tg.answer_callback.call_args[1]["text"], bad
+    assert h.edits == [] and db.get_travel_watch("c1", "FUK") is None
+    for k in ("ny", "nm", "nu"):
+        assert k in h._WATCH_TOASTS and k in h._NUDGE_WATCH_SUBS
+        assert len(f"trv:w:{k}:@JP".encode("utf-8")) <= 64
+    # no active watch -> no row is created, manage card with a notice
+    _tw_cb(h, "trv:w:nm:FUK")
+    assert db.get_travel_watch("c1", "FUK") is None
+    assert "활성화된 알림이 없어" in _last(h)[0]
+    assert db.set_watch_notify_mode("c1", "FUK", "DAILY") is None
+    db.upsert_travel_watch("c1", "FUK", 150_000)
+    with pytest.raises(ValueError):
+        db.set_watch_notify_mode("c1", "FUK", "WEEKLY")
+
+
 if __name__ == "__main__":
     unittest.main()

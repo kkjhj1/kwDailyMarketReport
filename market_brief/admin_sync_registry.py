@@ -120,13 +120,13 @@ ADMIN_SYNC_REGISTRY: dict[str, dict[str, Any]] = {
             "GET /api/travel/status",
         ],
         "db_reader": "MarketBriefDatabase.list_all_watches",
-        "description": "여행봇 목적지 특가 감시 — 이력 센터 > 맞춤 발송 이력 > 맞춤 감시 현황",
+        "description": "여행봇 목적지 특가 감시(nudge_muted 미도달 안내 끔 포함) — 이력 센터 > 맞춤 발송 이력 > 맞춤 감시 현황",
     },
     "travel_watch_deliveries": {
         "bot_id": "travel_bot",
         "admin_api": ["GET /api/platform/custom-deliveries", "GET /api/travel/status"],
         "db_reader": "MarketBriefDatabase.list_custom_watch_deliveries",
-        "description": "여행봇 특가(DROP/DAILY) 발송 원장 — 이력 센터 > 맞춤 발송 이력",
+        "description": "여행봇 특가(DROP/DAILY/NUDGE 미도달 안내) 발송 원장 — 이력 센터 > 맞춤 발송 이력",
     },
     "travel_user_prefs": {
         "bot_id": "travel_bot",

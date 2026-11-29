@@ -45,6 +45,10 @@ from travel_brief.models import BudgetBreakdown, FlightDeal, SSEFlightCandidate,
 from travel_brief.storage.db import (
     TravelBriefDatabase,
     WATCH_MIN_REDROP_KRW,
+    WATCH_NUDGE_COOLDOWN_DAYS,
+    WATCH_NUDGE_MAX_COUNT,
+    WATCH_NUDGE_MIN_AGE_DAYS,
+    _utc_str,
     validate_time_pair,
     make_watch_daily_key,
     make_watch_delivery_key,
@@ -65,6 +69,16 @@ DAILY_WINDOW_START_HOUR = 6
 DAILY_WINDOW_END_HOUR = 10
 DAILY_PRICE_CEILING_KRW = 5_000_000  # DAILY briefs need the verified best fare even above the target
 CARD_MAX_VISIBLE = 1800
+# 7-day low-target nudge ([DATA-01]: verified LIVE_SSE+FRESH best fare only; KST [09:00, 18:00) only, never
+# compensated outside the window). The NUDGE ledger kind is isolated from DROP / DAILY rules.
+NUDGE_INTERVAL_DAYS = WATCH_NUDGE_COOLDOWN_DAYS
+NUDGE_MAX_COUNT = WATCH_NUDGE_MAX_COUNT
+NUDGE_MIN_AGE_DAYS = WATCH_NUDGE_MIN_AGE_DAYS
+NUDGE_WINDOW_START_HOUR = 9
+NUDGE_WINDOW_END_HOUR = 18  # exclusive
+NUDGE_LOW_TARGET_RATIO_PCT = 70  # target < 70% of the verified best fare == unrealistically low
+WATCH_REF_PRICE_MIN_KRW = 50_000
+WATCH_REF_PRICE_MAX_KRW = 5_000_000
 DAY_PATTERN_LABELS = {"ANY": "전체 요일", "FRI_MON": "금~월", "THU_SUN": "목~일"}
 _DOW = ["월", "화", "수", "목", "금", "토", "일"]
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -259,6 +273,7 @@ class WatchTickResult:
     daily_skipped_window_count: int = 0
     daily_no_data_count: int = 0
     time_partial_suppressed_count: int = 0
+    nudge_count: int = 0
     sent_count: int = 0
     unknown_count: int = 0
     failed_count: int = 0
@@ -391,6 +406,48 @@ def is_peak_deal(deal: FlightDeal) -> bool:
 
 def is_daily_window(kst_now: datetime) -> bool:
     return DAILY_WINDOW_START_HOUR <= kst_now.hour <= DAILY_WINDOW_END_HOUR
+
+
+def is_nudge_window(kst_now: datetime) -> bool:
+    """KST [09:00, 18:00): the 12:30 tick nudges; 07:30 / 18:30 never do (no compensation)."""
+    return NUDGE_WINDOW_START_HOUR <= kst_now.hour < NUDGE_WINDOW_END_HOUR
+
+
+def watch_reference_prices(catalog: Any, code: str) -> dict[str, int]:
+    """FLOOR (바닥가) / DEAL (실속 특가) / BASELINE (평균가) for a curated or fallback city (SSOT for the bot UI
+    and the nudge). Country scopes use the cheapest member-city benchmark per key. Values outside the allowed
+    watch range are omitted."""
+    if is_country_watch_code(code):
+        agg: dict[str, int] = {}
+        for member in catalog.watch_target_codes(code):
+            for k, v in watch_reference_prices(catalog, member).items():
+                agg[k] = min(v, agg.get(k, v))
+        return agg
+    res = catalog.get(code)
+    meta = res.meta if res else None
+    if meta is None:
+        return {}
+    baseline = int(meta.flight_baseline_krw or 0)
+    floor = int(meta.flight_min_floor_krw or 0) or (round(int(baseline * 0.80), -3) if baseline > 0 else 0)
+    deal = int(meta.flight_deal_threshold_krw or 0)
+    out: dict[str, int] = {}
+    for k, v in (("FLOOR", floor), ("DEAL", deal), ("BASELINE", baseline)):
+        if WATCH_REF_PRICE_MIN_KRW <= v <= WATCH_REF_PRICE_MAX_KRW:
+            out[k] = v
+    return out
+
+
+def is_low_target(target: int, best_price: int, refs: dict[str, int]) -> bool:
+    """Target below the city FLOOR, or below 70% of the verified best fare (integer math, no float drift)."""
+    floor = refs.get("FLOOR")
+    if floor is not None and int(target) < int(floor):
+        return True
+    return int(target) * 100 < int(best_price) * NUDGE_LOW_TARGET_RATIO_PCT
+
+
+def _watch_age_ok(watch: dict[str, Any], now_utc: datetime, min_age_days: int = NUDGE_MIN_AGE_DAYS) -> bool:
+    updated = str(watch.get("updated_at") or "")
+    return bool(updated) and updated <= _utc_str(now_utc - timedelta(days=min_age_days))
 
 
 def _date_label(value: str) -> str:
@@ -708,21 +765,26 @@ class WatchCheckEngine:
                     pool = [d for c in codes for d in fixed_fresh.get((c, dep_iso, ret_iso), [])]
                     main = [d for d in pool if d.departure_date == dep_iso and d.return_date == ret_iso]
                     neighbors = [d for d in pool if not (d.departure_date == dep_iso and d.return_date == ret_iso)]
+                    # Nudge-only coverage flag: a member airport without a fetch result means `best` is not proven.
+                    fixed_partial = any((c, dep_iso, ret_iso) not in fixed_fresh for c in codes)
                     if not timed:
-                        self._process_watch(w, main, result, kst_now, neighbors=neighbors)
+                        self._process_watch(w, main, result, kst_now, neighbors=neighbors, partial=fixed_partial)
                         continue
                     sel_main, reference, complete = self._select_time_window(w, main)
                     sel_nb, _ref_nb, _complete_nb = self._select_time_window(w, neighbors)
                     if not complete:
                         result.time_partial_suppressed_count += 1
                         continue
-                    self._process_watch(w, sel_main, result, kst_now, neighbors=sel_nb, reference=reference)
+                    self._process_watch(w, sel_main, result, kst_now, neighbors=sel_nb, reference=reference,
+                                        partial=fixed_partial)
                 else:
                     pool = [d for c in codes for d in flex_fresh.get(c, [])]
+                    flex_incomplete = any(c in flex_partial or c not in flex_fresh for c in codes)
                     if not timed:
-                        self._process_watch(w, self._filter_flex(w, pool, today), result, kst_now)
+                        self._process_watch(w, self._filter_flex(w, pool, today), result, kst_now,
+                                            partial=flex_incomplete)
                         continue
-                    if any(c in flex_partial or c not in flex_fresh for c in codes):
+                    if flex_incomplete:
                         # [DATA-01] fail-closed: an incomplete slot sweep can neither prove nor rule out a fare.
                         result.time_partial_suppressed_count += 1
                         continue
@@ -731,7 +793,7 @@ class WatchCheckEngine:
                     if not complete:
                         result.time_partial_suppressed_count += 1
                         continue
-                    self._process_watch(w, selected, result, kst_now, reference=reference)
+                    self._process_watch(w, selected, result, kst_now, reference=reference, partial=False)
             except Exception as exc:
                 logger.error("[WATCH] watch %s failed: %s", w.get("watch_id"), exc, exc_info=True)
 
@@ -804,6 +866,7 @@ class WatchCheckEngine:
         kst_now: datetime,
         neighbors: Optional[list[FlightDeal]] = None,
         reference: Optional[FlightDeal] = None,
+        partial: bool = False,
     ) -> None:
         matching = sorted(deals, key=lambda d: (d.price_krw, d.departure_date, d.destination_code))
         notify = _notify_mode(watch)
@@ -843,6 +906,8 @@ class WatchCheckEngine:
             if d.price_krw <= target or (floor is not None and d.price_krw <= floor - WATCH_MIN_REDROP_KRW)
         ]
         if not candidates:
+            if notify == "DROP" and int(best.price_krw) > target:
+                self._try_nudge(watch, best, result, kst_now, partial)
             return
         result.triggered_count += 1
         allow_same_slot = mode == "FIXED"
@@ -922,6 +987,54 @@ class WatchCheckEngine:
         )
         markup = build_watch_alert_keyboard(watch["dest_code"], best, include_list=True)
         self._send_and_finalize(watch, best, claim, text, markup, result, kind="DAILY")
+        return True
+
+    def _nudge_eligible(self, watch: dict[str, Any], best: FlightDeal, kst_now: datetime, partial: bool) -> bool:
+        """[DATA-01] in-memory pre-checks (the DB claim re-validates mute / mode / age / cooldown / cap)."""
+        if not int(watch.get("is_active", 1) or 0) or _notify_mode(watch) != "DROP":
+            return False
+        if bool(int(watch.get("nudge_muted") or 0)):
+            return False
+        if not is_nudge_window(kst_now) or partial:
+            return False
+        if classify_quote(best) != "SSE_FRESH":
+            return False
+        target = int(watch["target_price_krw"])
+        if int(best.price_krw) <= target:
+            return False
+        refs = watch_reference_prices(self.catalog, str(watch["dest_code"]).upper())
+        if not is_low_target(target, int(best.price_krw), refs):
+            return False
+        return _watch_age_ok(watch, self.now_fn())
+
+    def _try_nudge(
+        self, watch: dict[str, Any], best: FlightDeal, result: WatchTickResult, kst_now: datetime, partial: bool
+    ) -> bool:
+        if not self._nudge_eligible(watch, best, kst_now, partial):
+            return False
+        if self.dry_run:
+            if self.db.watch_nudge_block_reason(watch["watch_id"], now=self.now_fn()):
+                return False
+            result.nudge_count += 1
+            result.events.append(self._event(watch, best, "DRY_RUN", kind="NUDGE"))
+            return True
+        claim = self.db.claim_watch_nudge_delivery(
+            watch_id=watch["watch_id"],
+            chat_id=watch["chat_id"],
+            dest_code=watch["dest_code"],
+            dep_date=best.departure_date,
+            ret_date=best.return_date,
+            price_krw=best.price_krw,
+            lease_owner=self.lease_owner,
+            lease_ttl_seconds=DELIVERY_LEASE_TTL_SECONDS,
+            now=self.now_fn(),
+        )
+        if not claim.claimed:
+            return False
+        result.nudge_count += 1
+        refs = watch_reference_prices(self.catalog, str(watch["dest_code"]).upper())
+        text, markup = build_watch_nudge_card(watch, best, self.catalog.get(best.destination_code), refs)
+        self._send_and_finalize(watch, best, claim, text, markup, result, kind="NUDGE")
         return True
 
     def _send_and_finalize(self, watch, deal, claim, text, markup, result: WatchTickResult, kind: str) -> None:
@@ -1144,3 +1257,51 @@ def build_watch_alert_keyboard(dest_code: str, deal: FlightDeal, include_list: b
             {"text": "🔕 알림 끄기", "callback_data": f"trv:w:x:{code}"},
         ])
     return {"inline_keyboard": rows}
+
+
+def _man(krw: int) -> str:
+    man = int(krw) / 10_000
+    return f"{man:,.0f}만 원" if man == int(man) else f"{man:,.1f}만 원"
+
+
+def build_watch_nudge_card(
+    watch: dict[str, Any], best_deal: FlightDeal, res: Any, refs: Optional[dict[str, int]] = None
+) -> tuple[str, dict[str, Any]]:
+    """7-day low-target nudge: the target has not been reached for 7+ days and looks unrealistically low.
+    Cites only the verified LIVE_SSE best fare and the catalog FLOOR (never guessed). HTML-escaped, [TG-01]
+    sized; every callback <= 64 bytes."""
+    refs = refs or {}
+    code = str(watch["dest_code"]).upper()
+    airport = (best_deal.destination_code or code).upper()
+    label = getattr(res, "display_name", None) or airport
+    target = int(watch["target_price_krw"])
+    price = int(best_deal.price_krw)
+    floor = refs.get("FLOOR")
+    deal_ref = refs.get("DEAL")
+    lines = [
+        f"💡 <b>[목표가 미도달 안내] {html.escape(label)} · ICN→{html.escape(airport)}</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        f"🎯 내 목표가 {target:,}원 이하 — 7일 넘게 도달하지 않았어요.",
+        f"💰 실시간 최저가: <b>{price:,}원</b> "
+        f"({html.escape(_short_date(best_deal.departure_date))}~{html.escape(_short_date(best_deal.return_date))},"
+        " 네이버 실시간 왕복·1인)",
+    ]
+    if floor:
+        lines.append(f"🪙 이 노선 바닥가(참고): {int(floor):,}원")
+    lines.append("👉 목표가를 조금 올리거나 매일 아침 브리핑으로 바꾸면 놓치지 않고 받아볼 수 있어요.")
+    lines.append("ℹ️ 이 안내는 최대 3번, 7일 간격으로만 보내드려요. 기존 하락 알림은 그대로 유지돼요.")
+    text = "\n".join(lines)
+    if _visible_len(text) > CARD_MAX_VISIBLE:  # defensive [TG-01]; the card is far below the limit
+        text = "\n".join(lines[:4])
+
+    rows: list[list[dict[str, Any]]] = []
+    raise_row: list[dict[str, Any]] = []
+    if floor and int(floor) > target:
+        raise_row.append({"text": f"🪙 바닥 {_man(int(floor))}으로 올리기", "callback_data": f"trv:w:p:{code}:F"})
+    if deal_ref and int(deal_ref) > target:
+        raise_row.append({"text": f"🎯 실속 {_man(int(deal_ref))}으로 올리기", "callback_data": f"trv:w:k:{code}:1"})
+    if raise_row:
+        rows.append(raise_row)
+    rows.append([{"text": "📰 매일 아침으로 전환", "callback_data": f"trv:w:ny:{code}"}])
+    rows.append([{"text": "🔕 이 안내 그만 받기", "callback_data": f"trv:w:nm:{code}"}])
+    return text, {"inline_keyboard": rows}

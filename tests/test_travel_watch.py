@@ -2768,3 +2768,236 @@ def test_fingerprint_keys_unique_and_legacy_bit_identical():
         "watch:1:c:FUK:2027-01-14:2027-01-17:200000"
     assert make_watch_delivery_key(1, "c", "FUK", "2027-01-14", "2027-01-17", 200_000, "7C|09:00|18:00").endswith(
         ":fp=7C|09:00|18:00")
+
+
+# ----------------------------------------------------------------------
+# 7-day low-target nudge (NUDGE ledger kind, isolated from DROP / DAILY)
+# ----------------------------------------------------------------------
+from travel_brief.storage.db import make_watch_nudge_key  # noqa: E402
+from travel_brief.watch_engine import (  # noqa: E402
+    NUDGE_MAX_COUNT,
+    build_watch_nudge_card,
+    is_low_target,
+    is_nudge_window,
+    watch_reference_prices,
+)
+
+_OLD = "2026-11-01 00:00:00"
+
+
+def _set_updated_at(db, wid, ts):
+    with db._connect() as conn:
+        conn.execute("UPDATE travel_price_watches SET updated_at = ? WHERE watch_id = ?", (ts, wid))
+
+
+def _nudge_watch(db, chat="n1", code="FUK", target=150_000, aged=True, **kw):
+    seed_recipient(db, chat)
+    w = db.upsert_travel_watch(chat, code, target, **kw)
+    if aged:
+        _set_updated_at(db, w["watch_id"], _OLD)
+    return w["watch_id"]
+
+
+def _tick(db, clock, deals=None, sender=None, dry_run=False, fetcher=None):
+    sender = sender if sender is not None else Recorder()
+    fetch = fetcher or fetcher_from(deals if deals is not None else {"FUK": [mk_live(price=250_000)]})
+    eng = WatchCheckEngine(db, fetch, sender=None if dry_run else sender, now_fn=clock, dry_run=dry_run)
+    return eng.run_once(), sender
+
+
+def _kinds(db, wid):
+    return [(r["delivery_kind"], r["status"]) for r in ledger_rows(db, wid)]
+
+
+def test_nudge_window_and_low_target_helpers():
+    assert not is_nudge_window(datetime(2026, 12, 1, 8, 59, tzinfo=KST))
+    assert is_nudge_window(datetime(2026, 12, 1, 9, 0, tzinfo=KST))
+    assert is_nudge_window(datetime(2026, 12, 1, 12, 30, tzinfo=KST))
+    assert is_nudge_window(datetime(2026, 12, 1, 17, 59, tzinfo=KST))
+    assert not is_nudge_window(datetime(2026, 12, 1, 18, 0, tzinfo=KST))
+    assert not is_nudge_window(datetime(2026, 12, 1, 18, 30, tzinfo=KST))
+    # < FLOOR, or target < 70% of the verified best fare (exactly 70% is NOT low)
+    assert is_low_target(200_000, 210_000, {"FLOOR": 210_000})
+    assert not is_low_target(210_000, 290_000, {"FLOOR": 210_000})
+    assert is_low_target(139_999, 200_000, {})
+    assert not is_low_target(140_000, 200_000, {})
+    # engine reference prices are the same SSOT the bot UI shows
+    h = TravelInteractiveHandler(bot_token="dummy")
+    try:
+        for code in ("FUK", "NRT", "@JP"):
+            assert watch_reference_prices(h.catalog, code) == h.watch_reference_prices(code)
+    finally:
+        h.shutdown()
+
+
+def test_nudge_trigger_conditions_window_age_and_verified_fare(mem_db):
+    wid = _nudge_watch(mem_db)
+    # outside KST [09:00, 18:00): never nudged (no compensation at 07:30 / 18:30)
+    for clock in (kst_clock(2026, 12, 10, 7, 30), kst_clock(2026, 12, 10, 18, 30)):
+        res, snd = _tick(mem_db, clock)
+        assert (res.nudge_count, res.sent_count, snd.calls) == (0, 0, [])
+    # only LIVE_PG / STALE quotes -> no verified best -> no nudge ([DATA-01])
+    res, snd = _tick(mem_db, kst_clock(2026, 12, 10, 12, 30),
+                     deals={"FUK": [mk_live(price=250_000, source="LIVE_PG"),
+                                    mk_live(price=240_000, freshness="STALE")]})
+    assert (res.nudge_count, snd.calls) == (0, [])
+    assert ledger_rows(mem_db, wid) == []
+
+    # all conditions met -> exactly one NUDGE
+    res, snd = _tick(mem_db, kst_clock(2026, 12, 10, 12, 30))
+    assert (res.nudge_count, res.sent_count, res.triggered_count) == (1, 1, 0)
+    assert res.summary()["nudge_count"] == 1
+    assert res.events[-1]["kind"] == "NUDGE" and res.events[-1]["status"] == "SENT"
+    chat_id, text, markup = snd.calls[0]
+    assert chat_id == "n1" and "[목표가 미도달 안내]" in text and "250,000원" in text and "150,000원" in text
+    cbs = all_callbacks(markup)
+    assert cbs == ["trv:w:p:FUK:F", "trv:w:k:FUK:1", "trv:w:ny:FUK", "trv:w:nm:FUK"]
+    assert all(len(cb.encode("utf-8")) <= 64 for cb in cbs)
+    row = mem_db.get_watch_delivery(make_watch_nudge_key(wid, "2026-12-10"))
+    assert (row["delivery_kind"], row["status"], row["price_krw"]) == ("NUDGE", "SENT", 250_000)
+    assert row["delivery_key"] == f"travel-watch:v2:{wid}:NUDGE:2026-12-10"
+
+
+def test_nudge_skips_recent_watch_daily_muted_and_realistic_target(mem_db):
+    clock = kst_clock(2026, 12, 10, 12, 30)
+    recent = _nudge_watch(mem_db, chat="r1", aged=False)
+    _set_updated_at(mem_db, recent, "2026-12-05 00:00:00")              # < 7 days old
+    daily = _nudge_watch(mem_db, chat="d1", notify_mode="DAILY")
+    muted = _nudge_watch(mem_db, chat="m1")
+    assert mem_db.set_watch_nudge_muted("m1", "FUK", True)["nudge_muted"] == 1
+    fair = _nudge_watch(mem_db, chat="f1", target=215_000)              # >= FLOOR and >= 70% of 250k
+    res, snd = _tick(mem_db, clock)
+    assert (res.nudge_count, snd.calls) == (0, [])
+    for wid in (recent, daily, muted, fair):
+        assert all(k != "NUDGE" for k, _s in _kinds(mem_db, wid))
+    # the DB claim re-validates on its own (defence in depth)
+    now = clock()
+    for wid, chat, reason in ((recent, "r1", "too_recent"), (daily, "d1", "not_drop"), (muted, "m1", "nudge_muted")):
+        c = mem_db.claim_watch_nudge_delivery(wid, chat, "FUK", "2027-01-14", "2027-01-17", 250_000, "T", now=now)
+        assert (c.claimed, c.reason) == (False, reason)
+    # unmute -> the next in-window tick nudges (updated_at / target untouched by the mute toggle)
+    w = mem_db.set_watch_nudge_muted("m1", "FUK", False)
+    assert (w["nudge_muted"], w["updated_at"], w["target_price_krw"]) == (0, _OLD, 150_000)
+    res, snd = _tick(mem_db, kst_clock(2026, 12, 10, 13, 0))
+    assert [c[0] for c in snd.calls] == ["m1"] and res.nudge_count == 1
+
+
+def test_nudge_partial_coverage_suppressed(mem_db):
+    _nudge_watch(mem_db)
+
+    def raw_fetcher(partial_flag):
+        def fetch(code, custom, max_target, spec=None):
+            out = WatchDeals([mk_live(price=250_000)] if code == "FUK" else [])
+            out.partial_coverage = partial_flag
+            return out
+
+        fetch.accepts_spec = True
+        return fetch
+
+    res, snd = _tick(mem_db, kst_clock(2026, 12, 10, 12, 30), fetcher=raw_fetcher(True))
+    assert (res.nudge_count, snd.calls) == (0, [])
+    res, snd = _tick(mem_db, kst_clock(2026, 12, 10, 12, 30), fetcher=raw_fetcher(False))
+    assert res.nudge_count == 1 and len(snd.calls) == 1
+
+
+def test_nudge_seven_day_cooldown_max_three_and_reset_on_settings_change(mem_db):
+    wid = _nudge_watch(mem_db)
+    schedule = [
+        (kst_clock(2026, 12, 10, 12, 30), 1),
+        (kst_clock(2026, 12, 11, 12, 30), 0),   # 7-day cooldown
+        (kst_clock(2026, 12, 17, 9, 0), 0),     # still < 7 days after the 12-10 12:30 nudge
+        (kst_clock(2026, 12, 17, 13, 0), 1),
+        (kst_clock(2026, 12, 24, 14, 0), 1),
+        (kst_clock(2026, 12, 31, 15, 0), 0),    # cap: 3 nudges since updated_at
+    ]
+    for clock, expected in schedule:
+        res, snd = _tick(mem_db, clock)
+        assert (res.nudge_count, len(snd.calls)) == (expected, expected), clock()
+    assert mem_db.count_watch_nudge_deliveries(wid) == NUDGE_MAX_COUNT
+    c = mem_db.claim_watch_nudge_delivery(wid, "n1", "FUK", "2027-01-14", "2027-01-17", 250_000, "T",
+                                          now=kst_clock(2027, 1, 20, 12, 0)())
+    assert (c.claimed, c.reason) == (False, "nudge_cap")
+    # a settings change (e.g. a new target) moves updated_at -> the cap window restarts
+    _set_updated_at(mem_db, wid, "2026-12-31 00:00:00")
+    assert mem_db.count_watch_nudge_deliveries(wid) == 0
+    res, _snd = _tick(mem_db, kst_clock(2027, 1, 8, 12, 30))
+    assert res.nudge_count == 1
+    # a raise via upsert re-stamps updated_at (wall clock) -> the cap window restarts there
+    w = mem_db.upsert_travel_watch("n1", "FUK", 160_000)
+    assert w["updated_at"] != "2026-12-31 00:00:00" and w["target_price_krw"] == 160_000
+
+
+def test_nudge_ledger_isolation_never_affects_drop_or_daily(mem_db):
+    now = kst_clock(2026, 12, 10, 12, 30)
+    # FLEX: a NUDGE on the very same slot never causes slot_cooldown / insufficient_drop for a real DROP
+    wid = _nudge_watch(mem_db)
+    _tick(mem_db, now)
+    assert _kinds(mem_db, wid) == [("NUDGE", "SENT")]
+    assert mem_db.recent_blocking_watch_deliveries(wid, now=now()) == []
+    assert len(mem_db.recent_blocking_watch_deliveries(wid, now=now(), kinds=("DROP", "NUDGE"))) == 1
+    res, snd = _tick(mem_db, kst_clock(2026, 12, 10, 13, 0), deals={"FUK": [mk_live(price=149_000)]})
+    assert res.sent_count == 1 and "[목표가 도달]" in snd.calls[0][1]
+    assert [k for k, _s in _kinds(mem_db, wid)] == ["NUDGE", "DROP"]
+    # ... while a recent DROP (no NUDGE yet) blocks a nudge (DROP/NUDGE cooldown)
+    dc = _nudge_watch(mem_db, chat="dc")
+    assert mem_db.claim_watch_delivery(dc, "dc", "FUK", "2027-01-14", "2027-01-17", 149_000, "T",
+                                       now=kst_clock(2026, 12, 12, 12, 30)()).claimed
+    c = mem_db.claim_watch_nudge_delivery(dc, "dc", "FUK", "2027-01-14", "2027-01-17", 250_000, "T",
+                                          now=kst_clock(2026, 12, 15, 12, 0)())
+    assert (c.claimed, c.reason) == (False, "nudge_cooldown")
+
+    # FIXED: a NUDGE price must never become the re-drop floor (`allow_same_slot_drop` path)
+    fx = _nudge_watch(mem_db, chat="fx", watch_mode="FIXED", fixed_dep_date="2027-01-14",
+                      fixed_ret_date="2027-01-17")
+    fixed = fixed_fetcher_from({("FUK", "2027-01-14", "2027-01-17"): [mk_live(price=250_000)]})
+    snd = Recorder()
+    WatchCheckEngine(mem_db, fetcher_from({}), sender=snd, now_fn=now, fixed_quote_fetcher=fixed).run_once()
+    assert _kinds(mem_db, fx) == [("NUDGE", "SENT")]
+    cheaper = fixed_fetcher_from({("FUK", "2027-01-14", "2027-01-17"): [mk_live(price=235_000)]})
+    res = WatchCheckEngine(mem_db, fetcher_from({}), sender=snd, now_fn=kst_clock(2026, 12, 11, 12, 30),
+                           fixed_quote_fetcher=cheaper).run_once()
+    assert (res.triggered_count, res.sent_count) == (0, 0)  # 235k > target and no DROP floor from the NUDGE
+    assert _kinds(mem_db, fx) == [("NUDGE", "SENT")]
+    drop = mem_db.claim_watch_delivery(fx, "fx", "FUK", "2027-01-14", "2027-01-17", 140_000, "T",
+                                       now=kst_clock(2026, 12, 11, 12, 30)(), allow_same_slot_drop=True,
+                                       key_version=2)
+    assert drop.claimed
+
+    # DAILY cap is keyed per KST day and never sees NUDGE rows
+    dw = _nudge_watch(mem_db, chat="dy")
+    n = mem_db.claim_watch_nudge_delivery(dw, "dy", "FUK", "2027-01-14", "2027-01-17", 250_000, "T", now=now())
+    assert n.claimed
+    d = mem_db.claim_watch_daily_delivery(dw, "dy", "FUK", "2026-12-10", "2027-01-14", "2027-01-17", 250_000, "T",
+                                          now=now())
+    assert d.claimed
+
+
+def test_nudge_dry_run_is_read_only_and_unknown_counts_toward_cap(mem_db):
+    wid = _nudge_watch(mem_db)
+    res, _snd = _tick(mem_db, kst_clock(2026, 12, 10, 12, 30), dry_run=True)
+    assert res.nudge_count == 1 and res.events[-1]["kind"] == "NUDGE" and res.events[-1]["status"] == "DRY_RUN"
+    assert ledger_rows(mem_db, wid) == []
+    # an ambiguous send is quarantined as UNKNOWN: blocks the cooldown and counts toward the cap
+    res, _boom = _tick(mem_db, kst_clock(2026, 12, 10, 12, 30), sender=Recorder(status=TimeoutError("timeout")))
+    assert (res.nudge_count, res.unknown_count) == (1, 1)
+    assert _kinds(mem_db, wid) == [("NUDGE", "UNKNOWN")]
+    assert mem_db.count_watch_nudge_deliveries(wid) == 1
+    res, _snd = _tick(mem_db, kst_clock(2026, 12, 12, 12, 30), dry_run=True)
+    assert res.nudge_count == 0
+
+
+def test_nudge_card_escaped_short_and_callbacks_fit():
+    from travel_brief.watch_engine import CARD_MAX_VISIBLE, _visible_len
+
+    watch = {"dest_code": "FUK", "target_price_krw": 150_000}
+    res = MagicMock(display_name="<b>후쿠오카</b>&")
+    text, markup = build_watch_nudge_card(watch, mk_live(price=250_000), res, {"FLOOR": 210_000, "DEAL": 225_000})
+    assert "&lt;b&gt;후쿠오카&lt;/b&gt;&amp;" in text and "<b>후쿠오카" not in text
+    assert "210,000원" in text and _visible_len(text) <= CARD_MAX_VISIBLE
+    assert all_callbacks(markup) == ["trv:w:p:FUK:F", "trv:w:k:FUK:1", "trv:w:ny:FUK", "trv:w:nm:FUK"]
+    # no raise buttons when the references are not above the target; country scope still fits 64B
+    _t, mk = build_watch_nudge_card({"dest_code": "@JP", "target_price_krw": 300_000}, mk_live(price=500_000),
+                                    None, {"FLOOR": 210_000, "DEAL": 225_000})
+    assert all_callbacks(mk) == ["trv:w:ny:@JP", "trv:w:nm:@JP"]
+    _t, mk = build_watch_nudge_card(watch, mk_live(price=250_000), None, {})
+    assert "바닥가" not in _t and all_callbacks(mk) == ["trv:w:ny:FUK", "trv:w:nm:FUK"]

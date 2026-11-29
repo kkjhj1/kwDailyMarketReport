@@ -232,6 +232,66 @@ class AdminSyncContractTests(unittest.TestCase):
         ui = (Path(__file__).resolve().parent.parent / "market_brief" / "admin_ui.py").read_text(encoding="utf-8")
         self.assertIn("w.time_window_text", ui)
 
+    def test_admin_surfaces_travel_nudge_kind_and_muted_flag_with_legacy_fallback(self):
+        import sqlite3
+        import tempfile
+        from datetime import datetime, timezone
+
+        from market_brief.storage.db import MarketBriefDatabase
+        from travel_brief.storage.db import TravelBriefDatabase
+
+        for table, token in (("travel_watch_deliveries", "NUDGE"), ("travel_price_watches", "nudge_muted")):
+            with self.subTest(table=table):
+                self.assertIn(token, ADMIN_SYNC_REGISTRY[table]["description"])
+        ui = (ROOT / "market_brief/admin_ui.py").read_text(encoding="utf-8")
+        self.assertIn("k === 'NUDGE'", ui)
+        self.assertIn("w.nudge_muted", ui)
+        self.assertIn("${esc(watchConditionText(w))}", ui)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "n.sqlite3")
+            tdb = TravelBriefDatabase(db_path=path)
+            tdb.add_recipient("c1", name="u", topic="TRAVEL")
+            w = tdb.upsert_travel_watch("c1", "FUK", 150_000)
+            tdb.upsert_travel_watch("c2", "NRT", 300_000)
+            tdb.set_watch_nudge_muted("c1", "FUK", True)
+            with tdb._connect() as conn:
+                conn.execute("UPDATE travel_price_watches SET updated_at = '2026-01-01 00:00:00'")
+            claim = tdb.claim_watch_nudge_delivery(
+                w["watch_id"], "c1", "FUK", "2027-01-14", "2027-01-17", 250_000, "T",
+                now=datetime(2026, 12, 10, 3, 30, tzinfo=timezone.utc),
+            )
+            self.assertEqual(claim.reason, "nudge_muted")
+            tdb.set_watch_nudge_muted("c1", "FUK", False)
+            claim = tdb.claim_watch_nudge_delivery(
+                w["watch_id"], "c1", "FUK", "2027-01-14", "2027-01-17", 250_000, "T",
+                now=datetime(2026, 12, 10, 3, 30, tzinfo=timezone.utc),
+            )
+            self.assertTrue(claim.claimed)
+            tdb.finalize_watch_delivery(claim.delivery_key, claim.lease_token, "SENT", 1)
+            tdb.set_watch_nudge_muted("c1", "FUK", True)
+
+            mdb = MarketBriefDatabase(path)
+            items = {x["target"]: x for x in mdb.list_all_watches("travel_bot")["items"]
+                     if x["bot_id"] == "travel_bot"}
+            self.assertEqual((items["FUK"]["nudge_muted"], items["NRT"]["nudge_muted"]), (1, 0))
+            rows, _has_more = mdb.list_custom_watch_deliveries(bot_id="travel_bot")
+            self.assertEqual([(r["delivery_kind"], r["status"]) for r in rows], [("NUDGE", "SENT")])
+
+            # pre-migration schema: no nudge_muted column -> 0, never an error
+            old = str(Path(tmp) / "old.sqlite3")
+            conn = sqlite3.connect(old)
+            conn.execute("""CREATE TABLE travel_price_watches (
+                watch_id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, dest_code TEXT NOT NULL,
+                target_price_krw INTEGER NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
+                last_seen_price_krw INTEGER, last_seen_at TEXT, created_at TEXT, updated_at TEXT)""")
+            conn.execute("INSERT INTO travel_price_watches (chat_id, dest_code, target_price_krw) VALUES ('c', 'KIX', 1)")
+            conn.commit()
+            conn.close()
+            rows = [x for x in MarketBriefDatabase(old).list_all_watches("travel_bot")["items"]
+                    if x["bot_id"] == "travel_bot"]
+            self.assertEqual([r["nudge_muted"] for r in rows], [0])
+
 
 if __name__ == "__main__":
     unittest.main()
