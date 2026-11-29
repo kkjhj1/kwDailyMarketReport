@@ -125,6 +125,18 @@ class CronCompilerTests(unittest.TestCase):
         self.assertIn("chungyak_bot_runner.py --dispatch --confirm-live --trigger CRON_TICK >>", script)
         self.assertLess(script.index("chungyak_dispatch)"), script.index("    *)"))
 
+    def test_admission_policy_task_registered_and_run_cron_case(self):
+        spec = TASK_CATALOG["admission_policy"]
+        self.assertEqual(spec.bot_id, "admission_bot")
+        self.assertTrue(spec.editable)
+        self.assertEqual(command_for("admission_policy", APP_DIR), f"{APP_DIR}/run_cron.sh admission_policy")
+        keys = list(TASK_CATALOG)
+        self.assertEqual(keys.index("admission_policy"), keys.index("admission_weekly") + 1)
+        script = (Path(__file__).resolve().parents[1] / "run_cron.sh").read_text(encoding="utf-8")
+        case = script[script.index("    admission_policy)"):script.index("    kids_milestone)")]
+        # Collection precedes dispatch; dispatch is the audited per-user stream.
+        self.assertLess(case.index("--collect"), case.index("--dispatch-personalized --stream policy --confirm-live"))
+
     def test_next_runs_strictly_future_no_compensation(self):
         runs = next_runs_kst(["30 7,12,18 * * *"], datetime(2026, 11, 11, 12, 30, tzinfo=KST), 3)
         self.assertEqual(
@@ -367,6 +379,8 @@ class MigrationTests(_ManagerCase):
         self.assertTrue(self.driver.text.startswith(MANAGED_START))
         # Tasks never registered stay OFF (no silent activation)
         self.assertIn(f"# [DISABLED] 30 8 * * * {APP_DIR}/run_cron.sh admission_collect", self.driver.text)
+        # New live-dispatch task is registered but OFF until an admin explicitly enables it ([PROD-LIVE]).
+        self.assertIn(f"# [DISABLED] 0 12 * * * {APP_DIR}/run_cron.sh admission_policy", self.driver.text)
 
     def test_migration_conflict_refuses_overwrite(self):
         cases = {

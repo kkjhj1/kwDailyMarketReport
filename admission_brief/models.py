@@ -253,6 +253,7 @@ class AdmissionEvent:
     category: EventCategory = EventCategory.BRIEFING  # 행사 메뉴 분류 (박람회/설명회/세미나)
     expires_at: Optional[datetime] = None   # 노출 만료 시각 (None이면 event_date_str 기준)
     created_at: datetime = field(default_factory=datetime.now)
+    dday_eligible: bool = True              # False면 event_date_str이 게시일 → D-Day 알림 제외
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -277,6 +278,7 @@ class AdmissionEvent:
             "urgency": self.urgency,
             "category": self.category.value,
             "expires_at": self.expires_at.isoformat() if self.expires_at else None,
+            "dday_eligible": self.dday_eligible,
             "created_at": self.created_at.isoformat(),
         }
 

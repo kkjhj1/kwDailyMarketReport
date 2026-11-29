@@ -179,6 +179,18 @@ class SafeTelegramDispatcher:
 
         return stats
 
+    @staticmethod
+    def _remember_message(db: AdmissionDatabase, chat_id: str, message_id: Any, push: PersonalizedPush) -> None:
+        """Best-effort message->items mapping for multi-ACK; never fails a confirmed send."""
+        if isinstance(message_id, bool) or not isinstance(message_id, (str, int)):
+            return
+        if not str(message_id).strip() or not push.item_ids:
+            return
+        try:
+            db.save_push_message(chat_id, message_id, push.item_ids, push.stream)
+        except Exception as exc:  # pragma: no cover - defensive; delivery already confirmed
+            logger.warning("save_push_message failed for %s: %s", chat_id, exc)
+
     def dispatch_personalized(
         self,
         pushes: list[PersonalizedPush],
@@ -217,7 +229,7 @@ class SafeTelegramDispatcher:
             attempt = 0
             while attempt <= self.max_429_retries:
                 try:
-                    channel.send(
+                    message_id = channel.send(
                         chat_id,
                         push.briefing,
                         reply_markup=push.reply_markup,
@@ -229,6 +241,7 @@ class SafeTelegramDispatcher:
                         break
                     for item_id in push.item_ids:
                         db.record_content_sent(chat_id, item_id, push.item_kind, push.stream)
+                    self._remember_message(db, chat_id, message_id, push)
                     stats["success"] += 1
                     stats["sent"] += 1
                     break

@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Any, Iterable, Optional
 from zoneinfo import ZoneInfo
 
 from admission_brief.models import (
@@ -220,6 +220,11 @@ class AdmissionDatabase:
                 cursor.execute("ALTER TABLE admission_events ADD COLUMN expires_at TEXT")
             except sqlite3.OperationalError:
                 pass
+            try:
+                # Additive: 0 when event_date_str is a post/publication date (no D-Day alerts).
+                cursor.execute("ALTER TABLE admission_events ADD COLUMN dday_eligible INTEGER NOT NULL DEFAULT 1")
+            except sqlite3.OperationalError:
+                pass
 
             # 3. Dispatch log table (prevents duplicated alerts)
             cursor.execute(
@@ -261,6 +266,19 @@ class AdmissionDatabase:
                     stream TEXT NOT NULL,
                     sent_at TEXT NOT NULL,
                     PRIMARY KEY(chat_id, item_id, stream)
+                )
+                """
+            )
+            # Telegram message -> item ids mapping for multi-item ACK keyboards.
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS admission_push_messages (
+                    chat_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL,
+                    item_ids_json TEXT NOT NULL,
+                    stream TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY(chat_id, message_id)
                 )
                 """
             )
@@ -741,6 +759,7 @@ class AdmissionDatabase:
             urgency=r["urgency"] if "urgency" in keys else "NORMAL",
             category=EventCategory(r["category"]) if "category" in keys and r["category"] else EventCategory.BRIEFING,
             expires_at=datetime.fromisoformat(r["expires_at"]) if "expires_at" in keys and r["expires_at"] else None,
+            dday_eligible=bool(r["dday_eligible"]) if "dday_eligible" in keys and r["dday_eligible"] is not None else True,
             created_at=datetime.fromisoformat(r["created_at"]),
         )
 
@@ -755,8 +774,8 @@ class AdmissionDatabase:
                     event_type, event_date_str, booking_opens_at, is_first_come, booking_url,
                     summary_3lines_json, so_what, action_todos_json, pdf_attachment_path,
                     credibility_score, source_name, source_url, urgency, category, expires_at,
-                    status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SCHEDULED', ?)
+                    dday_eligible, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SCHEDULED', ?)
                 ON CONFLICT(event_id) DO UPDATE SET
                     title = excluded.title,
                     organizer = excluded.organizer,
@@ -777,7 +796,8 @@ class AdmissionDatabase:
                     source_url = excluded.source_url,
                     urgency = excluded.urgency,
                     category = excluded.category,
-                    expires_at = excluded.expires_at
+                    expires_at = excluded.expires_at,
+                    dday_eligible = excluded.dday_eligible
                 """,
                 (
                     event.event_id,
@@ -801,6 +821,7 @@ class AdmissionDatabase:
                     event.urgency,
                     event.category.value,
                     event.expires_at.isoformat() if event.expires_at else None,
+                    1 if getattr(event, "dday_eligible", True) else 0,
                     event.created_at.isoformat(),
                 ),
             )
@@ -1090,6 +1111,61 @@ class AdmissionDatabase:
             return cursor.rowcount > 0
 
     record_content_sent_history = record_content_sent
+
+    def save_push_message(
+        self,
+        chat_id: str,
+        message_id: Any,
+        item_ids: Iterable[str],
+        stream: str,
+        created_at: Optional[datetime] = None,
+    ) -> bool:
+        """Remember which items a delivered Telegram message carries (for multi-ACK)."""
+        if message_id is None or str(message_id).strip() == "":
+            return False
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO admission_push_messages (chat_id, message_id, item_ids_json, stream, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(chat_id, message_id) DO UPDATE SET
+                    item_ids_json = excluded.item_ids_json,
+                    stream = excluded.stream
+                """,
+                (
+                    str(chat_id), str(message_id),
+                    json.dumps([str(i) for i in item_ids], ensure_ascii=False),
+                    str(stream), (created_at or datetime.now(KST)).isoformat(),
+                ),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def get_push_message(self, chat_id: str, message_id: Any) -> Optional[dict[str, Any]]:
+        """``{"item_ids": [...], "stream": str}`` for a delivered message, or None."""
+        if message_id is None:
+            return None
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT item_ids_json, stream FROM admission_push_messages WHERE chat_id = ? AND message_id = ?",
+                (str(chat_id), str(message_id)),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            items = json.loads(row[0] or "[]")
+        except (TypeError, ValueError):
+            items = []
+        return {
+            "item_ids": [str(i) for i in items] if isinstance(items, list) else [],
+            "stream": str(row[1] or ""),
+        }
+
+    def get_push_message_items(self, chat_id: str, message_id: Any) -> list[str]:
+        """Item ids carried by a delivered message; empty when unknown."""
+        record = self.get_push_message(chat_id, message_id)
+        return list(record["item_ids"]) if record else []
 
     def get_content_sent_at(self, chat_id: str, item_id: str, stream: str) -> Optional[datetime]:
         """Latest successful send time for (chat, item, stream), KST-aware; None if never sent."""

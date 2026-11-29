@@ -131,8 +131,9 @@ def test_glossary_menu_keyboard_layout_and_bytes():
             assert cb.startswith("adm:gl:")
 
     last_row = rows[-1]
-    assert len(last_row) == 1
-    assert last_row[0]["callback_data"] == "adm:menu"
+    assert len(last_row) == 2
+    assert last_row[0]["callback_data"] == "adm:knowledge"
+    assert last_row[1]["callback_data"] == "adm:main"
 
 
 def test_glossary_detail_keyboard():
@@ -140,7 +141,7 @@ def test_glossary_detail_keyboard():
     entry = get_glossary_entry("NAPCHI")
     kb = build_glossary_detail_keyboard(entry)
     rows = kb["inline_keyboard"]
-    assert len(rows) == 2
+    assert len(rows) == 3
 
     share_btn = rows[0][0]
     assert share_btn["text"] == "📲 카톡 공유용 요약"
@@ -149,7 +150,8 @@ def test_glossary_detail_keyboard():
 
     nav_row = rows[1]
     assert nav_row[0]["callback_data"] == "adm:gl:menu"
-    assert nav_row[1]["callback_data"] == "adm:menu"
+    assert nav_row[1]["callback_data"] == "adm:knowledge"
+    assert rows[2][0]["callback_data"] == "adm:main"
 
 
 def test_glossary_html_rendering_and_limits():

@@ -11,6 +11,7 @@ from __future__ import annotations
 import html as html_lib
 import logging
 import re
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -50,6 +51,25 @@ MOE_TITLE_KEYWORDS = (
     "수능", "대입", "고입", "고교학점제", "학생부", "장학",
     "교육과정", "입학", "진학", "방학", "기초학력", "설명회",
 )
+# Off-topic official posts (weather, misconduct, staffing, legislation …) for parents.
+OFFICIAL_NEGATIVE_KEYWORDS = (
+    "기상", "지진", "부정행위", "임용", "평가위원", "강사 인력풀",
+    "수당지급", "입법예고", "합격 취소", "대안교육기관 등록",
+)
+
+
+def _normalize_title(title: str) -> str:
+    """NFKC + whitespace-free form used for keyword matching."""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", title or ""))
+
+
+_NEGATIVE_NORMALIZED = tuple(_normalize_title(kw) for kw in OFFICIAL_NEGATIVE_KEYWORDS)
+
+
+def is_excluded_official_title(title: str) -> bool:
+    """True when an official post title hits a parent-irrelevant negative keyword."""
+    normalized = _normalize_title(title)
+    return any(kw in normalized for kw in _NEGATIVE_NORMALIZED)
 
 _ROW_RE = re.compile(r"<tr\b[^>]*>(.*?)</tr\s*>", re.IGNORECASE | re.DOTALL)
 _LI_RE = re.compile(r"<li\b[^>]*>(.*?)</li\s*>", re.IGNORECASE | re.DOTALL)
@@ -268,6 +288,8 @@ class AdmissionCollector:
                 break
             if not doc_no or not title:
                 continue
+            if is_excluded_official_title(title):
+                continue
 
             post_date = None
             if len(doc_no) >= 8 and doc_no[:8].isdigit():
@@ -338,6 +360,8 @@ class AdmissionCollector:
             # Title-only keyword filter (department columns often contain "교육").
             if not any(kw in title for kw in MOE_TITLE_KEYWORDS):
                 continue
+            if is_excluded_official_title(title):
+                continue
 
             post_date = None
             for cell in _TD_RE.findall(row):
@@ -394,6 +418,7 @@ class AdmissionCollector:
         event_type: BriefingType,
     ) -> AdmissionEvent:
         date_str = post_date.strftime("%Y-%m-%d")
+        topic = self.curator.summarize_official_notice(title, organizer, date_str)
         return AdmissionEvent(
             event_id=event_id,
             title=title,
@@ -404,19 +429,17 @@ class AdmissionCollector:
             event_type=event_type,
             event_date_str=date_str,
             booking_url=detail_url,
-            summary_3lines=[
-                f"{organizer} 공식 게시물 ({date_str} 게시)",
-                "세부 일정·대상·신청 방법은 원문 공지에서 확인",
-                "공식 출처 원문 링크로 바로 이동 가능",
-            ],
-            so_what="정부·교육청 공식 발표이므로 일정과 신청 조건은 원문을 기준으로 확인하세요.",
-            action_todos=["원문 공지에서 일정·신청 기간 확인", "해당 시 캘린더에 일정 등록"],
+            summary_3lines=list(topic["summary_3lines"]),
+            so_what=str(topic["so_what"]),
+            action_todos=list(topic["action_todos"]),
             credibility_score=100,
             source_name=source_name,
             source_url=detail_url,
             urgency="NORMAL",
             category=category,
             expires_at=expires_at,
+            # event_date_str is the publication date, not a future event date.
+            dday_eligible=False,
         )
 
     # ------------------------------------------------------------------

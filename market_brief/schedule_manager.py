@@ -142,6 +142,15 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         days_mode="CUSTOM",
         weekdays=(0,),
     ),
+    "admission_policy": TaskSpec(
+        task_id="admission_policy",
+        bot_id="admission_bot",
+        label="입시 정책·공식 공지 맞춤 알림",
+        description="수집 후 교육부·교육청 정책 공지를 자녀 학년별로 주 1회 묶어 발송합니다.",
+        priority=4,
+        default_times=("12:00",),
+        days_mode="DAILY",
+    ),
     "kids_milestone": TaskSpec(
         task_id="kids_milestone",
         bot_id="kids_bot",

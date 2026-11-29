@@ -532,6 +532,29 @@ class TelegramChannel:
             logger.warning("edit_message_text failed: %s", e)
             return False
 
+    def edit_message_reply_markup(
+        self,
+        chat_id: str,
+        message_id: int,
+        reply_markup: Optional[dict[str, Any]] = None,
+    ) -> bool:
+        """Replaces only the inline keyboard of an existing message.
+
+        "message is not modified" is success (the keyboard is already correct);
+        deleted/expired messages return False so the caller can fall back.
+        """
+        body: dict[str, Any] = {"chat_id": str(chat_id).strip(), "message_id": message_id}
+        if reply_markup is not None:
+            body["reply_markup"] = reply_markup
+        try:
+            res = self._api_call("editMessageReplyMarkup", body)
+            return bool(res.get("ok"))
+        except Exception as e:
+            if "message is not modified" in str(e):
+                return True
+            logger.warning("edit_message_reply_markup failed: %s", e)
+            return False
+
     def answer_callback_query(self, callback_query_id: str, text: str = "") -> bool:
         """Acknowledges callback query from inline button."""
         body: dict[str, Any] = {

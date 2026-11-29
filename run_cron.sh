@@ -44,6 +44,11 @@ case "$TASK" in
     admission_dday)
         "$APP_DIR/venv/bin/python" admission_bot_runner.py --dispatch-personalized --stream dday --confirm-live >> "$LOG_FILE" 2>&1
         ;;
+    admission_policy)
+        # 공식 정책 공지 맞춤 발송: 수집 선행 → 주 1회 사용자별 claim(briefing_id) — 보상 재발송 금지 [PROD-LIVE]
+        "$APP_DIR/venv/bin/python" admission_bot_runner.py --collect >> "$LOG_FILE" 2>&1
+        "$APP_DIR/venv/bin/python" admission_bot_runner.py --dispatch-personalized --stream policy --confirm-live >> "$LOG_FILE" 2>&1
+        ;;
     kids_milestone)
         "$APP_DIR/venv/bin/python" kids_bot_runner.py --dispatch-milestone >> "$LOG_FILE" 2>&1
         ;;

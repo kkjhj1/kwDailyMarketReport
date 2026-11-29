@@ -131,20 +131,76 @@ def _fresh_dday_event(
     return last is None or _kst(last).date() < today
 
 
-def _ack_markup(item_ids: Iterable[str], *, include_menu: bool = False) -> Optional[dict[str, Any]]:
+ACKED_LABEL = "✅ 확인됨"
+ACK_TITLE_MAX = 16
+CHILD_ITEM_LINES_MAX = 6
+CHILD_ITEM_LINE_MAX = 90
+
+
+def is_ackable_id(item_id: str) -> bool:
+    """Catalog ids are already validated as <=24 ASCII.  Event ids can be
+    legacy/untrusted, so long/unsafe IDs deliberately get the safe menu action."""
+    item_id = str(item_id or "")
+    return bool(item_id) and item_id.isascii() and len(item_id) <= 24 and all(
+        ch.isalnum() or ch == "-" for ch in item_id
+    )
+
+
+def _short_title(title: Any) -> str:
+    text = " ".join(str(title or "").split())
+    return text if len(text) <= ACK_TITLE_MAX else text[: ACK_TITLE_MAX - 1] + "…"
+
+
+def build_ack_keyboard(
+    item_ids: Iterable[str],
+    *,
+    acked: Iterable[str] = (),
+    titles: Optional[dict[str, str]] = None,
+    include_menu: bool = False,
+) -> Optional[dict[str, Any]]:
+    """ACK keyboard; acked items show ``✅ 확인됨`` and un-acked keep the ACK action.
+
+    Button text is plain (Telegram does not parse HTML in buttons); child labels
+    and titles are never placed inside ``callback_data``.
+    """
     rows: list[list[dict[str, str]]] = []
-    # Catalog ids are already validated as <=24 ASCII.  Event ids can be
-    # legacy/untrusted, so long IDs deliberately get the safe menu action.
-    ackable = [
-        item_id for item_id in item_ids
-        if item_id.isascii() and len(item_id) <= 24 and all(ch.isalnum() or ch == "-" for ch in item_id)
-    ]
+    ackable = [item_id for item_id in item_ids if is_ackable_id(item_id)]
+    acked_set = set(acked)
+    titles = titles or {}
     for idx, item_id in enumerate(ackable, 1):
-        label = ACK_LABEL if len(ackable) == 1 else f"{ACK_LABEL} ({idx}/{len(ackable)})"
+        base = ACKED_LABEL if item_id in acked_set else ACK_LABEL
+        label = base if len(ackable) == 1 else f"{base} ({idx}/{len(ackable)})"
+        title = _short_title(titles.get(item_id, ""))
+        if title and len(ackable) > 1:
+            label = f"{label} · {title}"
         rows.append([{"text": label, "callback_data": f"adm:ack:{item_id}"}])
     if include_menu or not rows:
         rows.append([{"text": "📚 자세히 보기", "callback_data": "adm:menu"}])
     return {"inline_keyboard": rows} if rows else None
+
+
+def _ack_markup(
+    item_ids: Iterable[str], *, include_menu: bool = False, titles: Optional[dict[str, str]] = None
+) -> Optional[dict[str, Any]]:
+    return build_ack_keyboard(item_ids, titles=titles, include_menu=include_menu)
+
+
+def child_label(child: ChildProfile) -> str:
+    """Plain ``[첫째 · 중2학년]`` label; the HTML formatter escapes it exactly once."""
+    level = child.grade_level
+    level_txt = level.label if level not in (None, GradeLevel.ALL, GradeLevel.LEGACY) else child.grade.label
+    return f"[{child.alias} · {level_txt}]"
+
+
+def _attributed_lines(cards: list[Any], attribution: dict[str, list[str]]) -> list[str]:
+    """One numbered line per card (matching ACK button order) with child labels."""
+    lines: list[str] = []
+    for card in cards[:CHILD_ITEM_LINES_MAX]:
+        labels = attribution.get(card.content_id, [])
+        prefix = " ".join(labels[:3])
+        line = f"{prefix} {card.headline}".strip()
+        lines.append(line if len(line) <= CHILD_ITEM_LINE_MAX else line[: CHILD_ITEM_LINE_MAX - 1] + "…")
+    return lines
 
 
 def _briefing_from_cards(
@@ -191,19 +247,27 @@ def _briefing_from_events(
     for event in events:
         summaries.extend(event.summary_3lines[:3])
         todos.extend(event.action_todos[:2])
+    breaking = stream == "policy" and any(e.event_type == BriefingType.BREAKING_NEWS for e in events)
+    if stream == "policy" and not breaking:
+        # Routine official notices (e.g. 교육부 보도자료) are not framed as breaking news.
+        briefing_type, head, urgency = BriefingType.POLICY_TRANSLATE, "📢 정책·공식 발표 알림", "NORMAL"
+    elif stream == "policy":
+        briefing_type, head, urgency = BriefingType.BREAKING_NEWS, "🚨 정책 긴급 알림", "BREAKING"
+    else:
+        briefing_type, head, urgency = BriefingType.TICKETING_ALERT, "⏰ 자녀 맞춤 행사 D-Day", "HIGH"
     return AdmissionBriefing(
         briefing_id=briefing_id,
-        briefing_type=BriefingType.BREAKING_NEWS if stream == "policy" else BriefingType.TICKETING_ALERT,
+        briefing_type=briefing_type,
         target_grade=first.target_grade if all(e.target_grade == first.target_grade for e in events) else TargetGrade.ALL,
         target_region=TargetRegion.ALL,
-        headline=("🚨 정책 긴급 알림" if stream == "policy" else "⏰ 자녀 맞춤 행사 D-Day") + " · " + " · ".join(e.title for e in events[:3]),
+        headline=(head + " · " + " · ".join(e.title for e in events[:3]))[:240],
         summary_3lines=summaries[:3],
         so_what=first.so_what,
         action_todos=todos[:6],
         booking_url=first.booking_url,
         source_name=first.source_name,
         source_url=first.source_url,
-        urgency="BREAKING" if stream == "policy" else "HIGH",
+        urgency=urgency,
         category=first.category if stream == "dday" else None,
         silent=False,
         as_of=now.strftime("%Y-%m-%d %H:%M KST"),
@@ -233,7 +297,11 @@ def build_weekly_personalized_pushes(
         if db.has_dispatched(briefing_id, profile.chat_id):
             continue
         cards_by_id: dict[str, Any] = {}
-        for child in _children(profile):
+        # One card shared by several children is sent (and ACKed) once per parent;
+        # every matching child's label is kept for display.
+        attribution: dict[str, list[str]] = {}
+        children = _children(profile)
+        for child in children:
             candidates = list(_catalog_filter(catalog, child, now, "STUDY_GUIDE"))
             candidates.extend(_catalog_filter(catalog, child, now, "WEEKLY_TODO"))
             urgent = any(_urgent(card) for card in candidates)
@@ -242,18 +310,24 @@ def build_weekly_personalized_pushes(
             for card in candidates:
                 if _fresh_card(db, profile.chat_id, card, "weekly", now=now):
                     cards_by_id[card.content_id] = card
+                    labels = attribution.setdefault(card.content_id, [])
+                    label = child_label(child)
+                    if label not in labels:
+                        labels.append(label)
         cards = list(cards_by_id.values())
         if not cards:
             continue
-        children = _children(profile)
         briefing = _briefing_from_cards(
             briefing_id, cards, now, target_grade=_target_grade_for_children(children),
             briefing_type=BriefingType.WEEKLY_TODO, headline_prefix="이번 주 자녀 맞춤 가이드",
         )
+        if len(children) > 1:
+            briefing.summary_3lines = _attributed_lines(cards, attribution)
+        titles = {card.content_id: str(card.headline) for card in cards}
         pushes.append(PersonalizedPush(
             chat_id=str(profile.chat_id), briefing=briefing,
             item_ids=tuple(card.content_id for card in cards), item_kind="CARD", stream="weekly",
-            reply_markup=_ack_markup((card.content_id for card in cards)),
+            reply_markup=_ack_markup((card.content_id for card in cards), titles=titles),
         ))
     return pushes
 
@@ -310,6 +384,9 @@ def build_event_dday_pushes(db: AdmissionDatabase, now_kst: datetime) -> list[Pe
     today = now.date()
     events: list[tuple[AdmissionEvent, int]] = []
     for event in db.list_all_events():
+        # Publication-dated official posts / policy notices never produce D-Day alerts.
+        if not getattr(event, "dday_eligible", True) or event.event_type == BriefingType.POLICY_TRANSLATE:
+            continue
         event_date = _event_date(event)
         if event_date is None:
             continue
@@ -344,14 +421,25 @@ def build_event_dday_pushes(db: AdmissionDatabase, now_kst: datetime) -> list[Pe
     return pushes
 
 
+def _live_unexpired(event: AdmissionEvent, now: datetime) -> bool:
+    """Live official notices carry ``expires_at``; stale/undated ones are never pushed."""
+    if event.expires_at is None:
+        return False
+    return _kst(event.expires_at) > now
+
+
 def build_policy_pushes(
     db: AdmissionDatabase, catalog: Any, now_kst: datetime
 ) -> list[PersonalizedPush]:
-    """Build fresh POLICY cards and BREAKING_NEWS event pushes per user."""
+    """Build fresh POLICY cards plus BREAKING_NEWS / live POLICY_TRANSLATE event pushes per user."""
     now = _kst(now_kst)
     iso_year, iso_week = now.date().isocalendar()[:2]
     pushes: list[PersonalizedPush] = []
-    breaking_events = [event for event in db.list_all_events() if event.event_type == BriefingType.BREAKING_NEWS]
+    breaking_events = [
+        event for event in db.list_all_events()
+        if event.event_type == BriefingType.BREAKING_NEWS
+        or (event.event_type == BriefingType.POLICY_TRANSLATE and _live_unexpired(event, now))
+    ]
     for profile in db.list_subscribers(active_only=True):
         if not profile.policy_breaking_enabled:
             continue

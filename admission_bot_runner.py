@@ -230,7 +230,9 @@ def personalized_dispatch_window(stream: str, now_kst: datetime) -> bool:
         return now.weekday() == 6 and 19 * 60 + 45 <= minute <= 20 * 60 + 15
     if stream == "dday":
         return 8 * 60 + 45 <= minute <= 9 * 60 + 15
-    return True
+    if stream == "policy":
+        return 11 * 60 + 45 <= minute <= 12 * 60 + 15
+    return False
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Admission Briefing Telegram Bot Runner")

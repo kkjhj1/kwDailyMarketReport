@@ -282,6 +282,7 @@ ADMIN_EXEMPT_TABLES: dict[str, str] = {
     "system_config_history": "설정 변경 버전 이력(append-only) — 운영 롤백 추적용 내부 저널, 현재 값은 system_settings로 노출",
     "telegram_sync_state": "텔레그램 getUpdates offset 싱글톤 — 폴링 커서 내부 상태",
     "travel_watch_tick_leases": "여행 감시 tick 싱글톤 리스(manager vs cron 교차 프로세스 가드) — 단명 락 상태",
+    "admission_push_messages": "입시봇 텔레그램 message_id→카드 item_ids 매핑(다중 ACK 버튼 상태 추적) — 결과는 admission_card_acks로 노출되는 내부 상태",
 }
 
 

@@ -38,7 +38,7 @@ from admission_brief.models import (
     TargetGrade,
     TargetRegion,
 )
-from admission_brief.push_engine import ACK_OWNERSHIP_STREAMS
+from admission_brief.push_engine import ACK_OWNERSHIP_STREAMS, build_ack_keyboard, is_ackable_id
 from admission_brief.storage.db import AdmissionDatabase
 
 logger = logging.getLogger(__name__)
@@ -239,6 +239,15 @@ def format_events_page_html(
     return "\n".join(lines)
 
 
+def _with_home_markup(briefing: AdmissionBriefing) -> dict[str, Any]:
+    """Keeps the briefing's booking button (if any) and appends the home button."""
+    rows: list[list[dict[str, Any]]] = []
+    if briefing.booking_url and _is_valid_url(briefing.booking_url):
+        rows.append([{"text": briefing.booking_button_text, "url": briefing.booking_url}])
+    rows.append([{"text": NAV_HOME, "callback_data": cb("adm:main")}])
+    return {"inline_keyboard": rows}
+
+
 def build_glossary_menu_keyboard() -> dict[str, Any]:
     """15 terms as a 3-column grid (adm:gl:<CODE>) plus a back-to-categories row."""
     entries = list_glossary_entries()
@@ -246,7 +255,11 @@ def build_glossary_menu_keyboard() -> dict[str, Any]:
         [{"text": e.short_name, "callback_data": cb(f"adm:gl:{e.code}")} for e in entries[i:i + GLOSSARY_COLUMNS]]
         for i in range(0, len(entries), GLOSSARY_COLUMNS)
     ]
-    rows.append([{"text": "🏛 카테고리 목록", "callback_data": cb("adm:menu")}])
+    # Glossary lives under 📖 용어·팩트체크 (adm:knowledge), not the event categories.
+    rows.append([
+        {"text": "📖 용어·팩트체크", "callback_data": cb("adm:knowledge")},
+        {"text": NAV_HOME, "callback_data": cb("adm:main")},
+    ])
     return {"inline_keyboard": rows}
 
 
@@ -256,8 +269,9 @@ def build_glossary_detail_keyboard(entry: GlossaryEntry) -> dict[str, Any]:
             [{"text": "📲 카톡 공유용 요약", "callback_data": cb(f"adm:sh:gl:{entry.code}")}],
             [
                 {"text": "📚 다른 용어 보기", "callback_data": cb("adm:gl:menu")},
-                {"text": "🏛 카테고리 목록", "callback_data": cb("adm:menu")},
+                {"text": "📖 용어·팩트체크", "callback_data": cb("adm:knowledge")},
             ],
+            [{"text": NAV_HOME, "callback_data": cb("adm:main")}],
         ]
     }
 
@@ -551,19 +565,22 @@ class AdmissionInteractiveBot:
             handler(chat_id)
 
     def _cmd_start(self, chat_id: str, first_name: str) -> None:
-        """Sends welcome greeting with grade selection buttons and persistent bottom menu."""
+        """Sends welcome greeting with the unified stage -> grade onboarding keyboard.
+
+        Legacy ``grade:*`` / ``adm:cadd:*`` callbacks remain fully handled for old messages.
+        """
         name_str = f" {html.escape(first_name)}님" if first_name else " 학부모님"
         welcome_text = (
             f"반갑습니다{name_str}! 🎓\n"
-            "<b>대치동 상위권 입시 인텔리전스, 에듀브리프 (EduBrief)</b>입니다.\n\n"
-            "복잡한 입시 설명회와 넘쳐나는 학원 광고 속에서,\n"
-            "<b>내 아이에게 딱 맞는 100% 공인 팩트와 긴급 속보 & 핫 행사</b>만 엄선해 드립니다.\n\n"
-            "👇 <b>[1단계] 자녀분의 현재 학년을 탭해 주세요:</b>"
+            "<b>초·중·고 자녀 맞춤형 학업·입시 비서, 에듀브리프 (EduBrief)</b>입니다.\n\n"
+            "복잡한 입시 정보와 넘쳐나는 학원 광고 속에서,\n"
+            "<b>우리 아이 학년에 딱 맞는 공인 팩트·학습 가이드·핵심 일정</b>만 골라 드립니다.\n\n"
+            "👇 <b>[1단계] 자녀분의 현재 학년(학교급)을 탭해 주세요:</b>"
         )
         self.channel.send_message(
             chat_id,
             welcome_text,
-            reply_markup=build_grade_inline_keyboard(),
+            reply_markup=build_stage_inline_keyboard(include_back=False),
         )
 
     def _cmd_grade(self, chat_id: str, message_id: Optional[int] = None) -> None:
@@ -760,7 +777,10 @@ class AdmissionInteractiveBot:
 
     def _cmd_todo(self, chat_id: str) -> None:
         """Sends the active child's grade-specific weekly action To-Do list."""
-        share_markup = {"inline_keyboard": [[{"text": "📲 카톡 공유", "callback_data": cb("adm:sh:todo")}]]}
+        share_markup = {"inline_keyboard": [
+            [{"text": "📲 카톡 공유", "callback_data": cb("adm:sh:todo")}],
+            [{"text": NAV_HOME, "callback_data": cb("adm:main")}],
+        ]}
         self.channel.send(chat_id, self._active_todo_briefing(chat_id), reply_markup=share_markup)
 
     def _cmd_essentials(self, chat_id: str) -> None:
@@ -845,8 +865,11 @@ class AdmissionInteractiveBot:
 
         for idx, b in enumerate(briefings, 1):
             b.silent = True
-            self.channel.send(chat_id, b)
-            if idx < len(briefings):
+            # Only the last card carries the home button (no dead-end after the list).
+            if idx == len(briefings):
+                self.channel.send(chat_id, b, reply_markup=_with_home_markup(b))
+            else:
+                self.channel.send(chat_id, b)
                 time.sleep(0.3)
 
     def _factcheck_briefing(self, chat_id: str) -> AdmissionBriefing:
@@ -861,7 +884,8 @@ class AdmissionInteractiveBot:
 
     def _cmd_factcheck(self, chat_id: str) -> None:
         """Presents the latest verified 1-minute admission policy factcheck."""
-        self.channel.send(chat_id, self._factcheck_briefing(chat_id))
+        briefing = self._factcheck_briefing(chat_id)
+        self.channel.send(chat_id, briefing, reply_markup=_with_home_markup(briefing))
 
     def _cmd_recap(self, chat_id: str) -> None:
         """Presents the latest admission seminar recap."""
@@ -872,13 +896,16 @@ class AdmissionInteractiveBot:
         if events:
             briefing = self.curator.curate_event_briefing(events[0])
             briefing.silent = True
-            self.channel.send(chat_id, briefing)
+            self.channel.send(chat_id, briefing, reply_markup=_with_home_markup(briefing))
         else:
             self.channel.send_message(
                 chat_id,
                 "📭 현재 등록된 최신 설명회·티켓팅 정보가 없습니다.\n"
                 "공식 행사 정보가 수집되면 이 메뉴에서 바로 확인하실 수 있습니다.",
-                reply_markup=build_main_menu_inline_keyboard(),
+                reply_markup={"inline_keyboard": [
+                    [{"text": "🎪 설명회·박람회 전체보기", "callback_data": cb("adm:menu")}],
+                    [{"text": NAV_HOME, "callback_data": cb("adm:main")}],
+                ]},
             )
 
     def _cmd_help(self, chat_id: str) -> None:
@@ -942,6 +969,50 @@ class AdmissionInteractiveBot:
 
         text = format_events_page_html(category, events, page, total, grade, region)
         self._safe_edit_or_send(chat_id, message_id, text, build_events_page_keyboard(category, page, total, events))
+
+    def _item_version(self, item_id: str) -> int:
+        card = self.curator.catalog.get(item_id)
+        version = getattr(card, "version", 1) if card is not None else 1
+        return version if type(version) is int and version >= 1 else 1
+
+    def _item_title(self, item_id: str) -> str:
+        card = self.curator.catalog.get(item_id)
+        if card is not None:
+            return str(getattr(card, "headline", "") or "")
+        event = self.db.get_event(item_id)
+        return event.title if event is not None else ""
+
+    def _refresh_multi_ack(self, chat_id: str, message_id: Optional[int], content_id: str) -> bool:
+        """Multi-item push: rebuild the keyboard from the stored message->items mapping.
+
+        The keyboard is always regenerated from DB ACK state (never from the
+        possibly-stale callback markup), so concurrent taps cannot resurrect an
+        acked button.  Returns True when handled (some items still un-acked);
+        False lets the caller render the final "확인 완료" screen.
+        """
+        if message_id is None:
+            return False
+        record = self.db.get_push_message(chat_id, message_id)
+        if not record:
+            return False
+        ackable = [item for item in record["item_ids"] if is_ackable_id(item)]
+        if len(ackable) < 2 or content_id not in ackable:
+            return False
+        acked = {item for item in ackable if self.db.is_card_acked(chat_id, item, self._item_version(item))}
+        if len(acked) >= len(ackable):
+            return False
+        markup = build_ack_keyboard(
+            ackable,
+            acked=acked,
+            titles={item: self._item_title(item) for item in ackable},
+            include_menu=str(record.get("stream", "")) != "weekly",
+        )
+        editor = getattr(self.channel, "edit_message_reply_markup", None)
+        if callable(editor) and editor(chat_id, message_id, markup):
+            return True
+        # Keyboard edit impossible (deleted/expired message): the toast already confirmed it.
+        logger.info("ACK keyboard refresh skipped for %s/%s", chat_id, message_id)
+        return True
 
     def _safe_edit_or_send(
         self,
@@ -1202,7 +1273,10 @@ class AdmissionInteractiveBot:
             ) if valid_id else False
             card = self.curator.catalog.get(content_id) if owned else None
             version = getattr(card, "version", 1) if card is not None else 1
-            if owned and self.db.record_card_ack(chat_id, content_id, version=version):
+            newly_acked = owned and self.db.record_card_ack(chat_id, content_id, version=version)
+            if owned and self._refresh_multi_ack(chat_id, message_id, content_id):
+                return
+            if newly_acked:
                 self._safe_edit_or_send(
                     chat_id, message_id,
                     "✅ <b>확인 완료</b>\n\n이 맞춤 알림을 확인 목록에 기록했습니다.",

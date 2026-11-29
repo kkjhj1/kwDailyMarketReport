@@ -92,6 +92,59 @@ class AICurator:
         cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
         return cleaned
 
+    # Ordered (topic keywords, summary line, so_what, todos).  Deterministic and
+    # deliberately free of dates/deadlines that are not verified from the notice.
+    _OFFICIAL_TOPICS: tuple[tuple[tuple[str, ...], str, str, tuple[str, ...]], ...] = (
+        (
+            ("수능", "환불", "정시", "대입", "수시"),
+            "대입(수능·정시·수시) 관련 공식 안내입니다",
+            "수험생 일정·응시 관련 사항일 수 있어 원문 공지로 세부 대상과 절차를 꼭 확인하세요.",
+            ("원문에서 대상 학년·신청 절차 확인", "해당되면 자녀와 일정 공유"),
+        ),
+        (
+            ("고입", "후기고", "전기고", "고등학교 입학", "특목고", "자사고"),
+            "고교 입학(고입·후기고 배정) 관련 공식 안내입니다",
+            "중3 학부모라면 배정·원서 절차에 직접 영향이 있을 수 있으니 원문을 확인하세요.",
+            ("원문에서 지원·배정 절차 확인", "학교 진학 담당 선생님 안내와 대조"),
+        ),
+        (
+            ("고교학점제", "학점제", "선택과목", "교육과정"),
+            "고교학점제·교육과정 운영 관련 공식 안내입니다",
+            "과목 선택과 학생부 기록에 영향을 줄 수 있어 자녀 학교 안내와 함께 확인하세요.",
+            ("원문에서 적용 학년·변경 내용 확인", "자녀와 과목 선택 계획 점검"),
+        ),
+        (
+            ("장학", "학자금", "지원금", "바우처"),
+            "장학·교육비 지원 관련 공식 안내입니다",
+            "지원 대상·자격 요건은 원문 기준이니 해당 여부를 먼저 확인하세요.",
+            ("원문에서 지원 자격·신청 방법 확인", "필요 서류 미리 점검"),
+        ),
+    )
+
+    def summarize_official_notice(self, title: str, organizer: str, date_str: str) -> dict[str, Any]:
+        """Topic-aware, deterministic summary for an official board post.
+
+        Never invents deadlines or actions that the title does not support; every
+        branch points the parent back to the original notice for specifics.
+        """
+        normalized = re.sub(r"\s+", "", title or "")
+        topic_line = "입학·진학 관련 공식 안내입니다"
+        so_what = "정부·교육청 공식 발표이므로 일정과 신청 조건은 원문을 기준으로 확인하세요."
+        todos: tuple[str, ...] = ("원문 공지에서 일정·대상 확인", "해당 시 캘린더에 일정 등록")
+        for keywords, line, topic_so_what, topic_todos in self._OFFICIAL_TOPICS:
+            if any(re.sub(r"\s+", "", kw) in normalized for kw in keywords):
+                topic_line, so_what, todos = line, topic_so_what, topic_todos
+                break
+        return {
+            "summary_3lines": [
+                f"{organizer} 공식 게시물 ({date_str} 게시)",
+                topic_line,
+                "세부 일정·대상·신청 방법은 원문 공지에서 확인",
+            ],
+            "so_what": so_what,
+            "action_todos": list(todos),
+        }
+
     def curate_event_briefing(self, event: AdmissionEvent) -> AdmissionBriefing:
         """Synthesizes an AdmissionBriefing from an AdmissionEvent with parent-centric framing."""
         summary = event.summary_3lines
