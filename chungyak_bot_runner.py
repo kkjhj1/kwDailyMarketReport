@@ -55,7 +55,11 @@ from chungyak_brief.channels.telegram import (  # noqa: E402
     resolve_bot_token,
     resolve_default_chat_id,
 )
-from chungyak_brief.collector import ChungyakCollector, sample_notices  # noqa: E402
+from chungyak_brief.collector import (  # noqa: E402
+    ChungyakCollector,
+    sample_competition_index,
+    sample_notices,
+)
 from chungyak_brief.interactive_bot import (  # noqa: E402
     ChungyakAlertService,
     ChungyakInteractiveBot,
@@ -82,9 +86,12 @@ def run_demo(now_kst: Optional[datetime] = None) -> int:
     channel = ChungyakTelegramChannel(token="", dry_run=True)
     bot = ChungyakInteractiveBot(db=db, channel=channel, include_samples=True,
                                  today_provider=lambda: datetime(2026, 11, 24).date())
-    stored = ChungyakCollector.store(db, sample_notices())
+    demo_notices = sample_notices()
+    ChungyakCollector.apply_competition(demo_notices, sample_competition_index())  # offline fixture, no network
+    stored = ChungyakCollector.store(db, demo_notices)
+    with_rate = sum(1 for n in demo_notices if n.cmpet_summary)
     print("=" * 72)
-    print(f"🏠 [Chungyak Demo] :memory: 샘플 공고 NEW={len(stored['NEW'])}")
+    print(f"🏠 [Chungyak Demo] :memory: 샘플 공고 NEW={len(stored['NEW'])} 경쟁률={with_rate}건 (오프라인 샘플)")
     print("=" * 72)
 
     chat = "demo_chat_1"
@@ -177,8 +184,11 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         if args.collect:
             include_ofc = os.environ.get("CHUNGYAK_INCLUDE_OFFICETEL", "").strip() == "1"
-            res = ChungyakCollector.store(db, ChungyakCollector().fetch(include_officetel=include_ofc))
-            print(f"[Chungyak] 수집: NEW={len(res['NEW'])} AMENDED={len(res['AMENDED'])} UNCHANGED={len(res['UNCHANGED'])}")
+            fetched = ChungyakCollector().fetch(include_officetel=include_ofc)
+            res = ChungyakCollector.store(db, fetched)
+            with_rate = sum(1 for n in fetched if n.cmpet_summary)
+            print(f"[Chungyak] 수집: NEW={len(res['NEW'])} AMENDED={len(res['AMENDED'])} UNCHANGED={len(res['UNCHANGED'])} "
+                  f"경쟁률={with_rate}건")
 
         if args.dispatch:
             live = bool(args.confirm_live) and not args.dry_run

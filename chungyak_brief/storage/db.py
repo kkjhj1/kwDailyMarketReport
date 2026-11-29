@@ -129,6 +129,13 @@ REGULAR_SUB_MIGRATIONS: tuple[tuple[str, str], ...] = (
 )
 REGULAR_PREF_FIELDS: tuple[str, ...] = ("moosunwi", "public", "general", "areas", "deadline_d1")
 
+# 경쟁률 (volatile, excluded from content_hash). Decimal persisted as TEXT (never float).
+NOTICE_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("max_cmpet_rate", "ALTER TABLE chungyak_notices ADD COLUMN max_cmpet_rate TEXT DEFAULT NULL"),
+    ("cmpet_summary", "ALTER TABLE chungyak_notices ADD COLUMN cmpet_summary TEXT DEFAULT NULL"),
+)
+CMPET_COLUMNS: tuple[str, ...] = tuple(c for c, _ in NOTICE_MIGRATIONS)
+
 PROFILE_COLUMNS: tuple[str, ...] = (
     "residence_sido", "residence_sigungu", "residence_years", "is_homeless", "is_household_head",
     "account_months", "deposit_manwon", "payment_count", "preferred_regions", "max_price_eok",
@@ -240,6 +247,10 @@ class ChungyakDatabase:
             for col, ddl in REGULAR_SUB_MIGRATIONS:
                 if col not in existing:
                     conn.execute(ddl)
+            notice_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(chungyak_notices)").fetchall()}
+            for col, ddl in NOTICE_MIGRATIONS:
+                if col not in notice_cols:
+                    conn.execute(ddl)
 
     def close(self) -> None:
         if self._mem_conn is not None:
@@ -272,6 +283,8 @@ class ChungyakDatabase:
             "special_supply_types": json.dumps(sorted(set(notice.special_supply_types)), ensure_ascii=False),
             "is_sample": int(bool(notice.is_sample)),
             "content_hash": notice.content_hash or notice.compute_content_hash(),
+            "max_cmpet_rate": decimal_text(notice.max_cmpet_rate),
+            "cmpet_summary": (notice.cmpet_summary or "").strip() or None,
         }
 
     @staticmethod
@@ -306,16 +319,27 @@ class ChungyakDatabase:
             is_sample=bool(d.get("is_sample")),
             content_hash=d["content_hash"],
             revision=int(d.get("revision") or 1),
+            max_cmpet_rate=to_decimal(d.get("max_cmpet_rate")),
+            cmpet_summary=str(d.get("cmpet_summary") or ""),
         )
 
     def upsert_notice(self, notice: ChungyakNotice, now: Optional[datetime] = None) -> str:
-        """Returns NEW / AMENDED (content_hash changed -> revision+1) / UNCHANGED."""
+        """Returns NEW / AMENDED (content_hash changed -> revision+1) / UNCHANGED.
+
+        경쟁률 (`max_cmpet_rate` / `cmpet_summary`) is volatile and outside content_hash:
+        - UNCHANGED + incoming 경쟁률 present -> only those columns (+ updated_at) change; revision/hash kept.
+        - incoming 경쟁률 absent (API failed / key missing) -> existing DB values are preserved (never NULLed),
+          and are copied back onto `notice` so downstream rendering still shows them.
+        """
         notice.ensure_hash()
         row = self._notice_row(notice)
+        incoming_cmpet = row["max_cmpet_rate"] is not None or row["cmpet_summary"] is not None
         ts = _utc_text(now)
         with self._tx() as conn:
             existing = conn.execute(
-                "SELECT content_hash, revision FROM chungyak_notices WHERE notice_key = ?", (notice.notice_key,)
+                "SELECT content_hash, revision, max_cmpet_rate, cmpet_summary FROM chungyak_notices "
+                "WHERE notice_key = ?",
+                (notice.notice_key,),
             ).fetchone()
             if existing is None:
                 cols = list(row) + ["revision", "first_seen_at", "updated_at"]
@@ -325,11 +349,23 @@ class ChungyakDatabase:
                 )
                 notice.revision = 1
                 return "NEW"
+            if not incoming_cmpet:
+                notice.max_cmpet_rate = to_decimal(existing["max_cmpet_rate"])
+                notice.cmpet_summary = str(existing["cmpet_summary"] or "")
             if existing["content_hash"] == row["content_hash"]:
                 notice.revision = int(existing["revision"])
+                changed = (row["max_cmpet_rate"], row["cmpet_summary"]) != (
+                    existing["max_cmpet_rate"], existing["cmpet_summary"]
+                )
+                if incoming_cmpet and changed:
+                    conn.execute(
+                        "UPDATE chungyak_notices SET max_cmpet_rate = ?, cmpet_summary = ?, updated_at = ? "
+                        "WHERE notice_key = ?",
+                        (row["max_cmpet_rate"], row["cmpet_summary"], ts, notice.notice_key),
+                    )
                 return "UNCHANGED"
             revision = int(existing["revision"]) + 1
-            sets = [c for c in row if c != "notice_key"]
+            sets = [c for c in row if c != "notice_key" and (incoming_cmpet or c not in CMPET_COLUMNS)]
             conn.execute(
                 f"UPDATE chungyak_notices SET {', '.join(f'{c} = ?' for c in sets)}, revision = ?, updated_at = ? "
                 "WHERE notice_key = ?",

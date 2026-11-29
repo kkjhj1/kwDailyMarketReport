@@ -179,9 +179,15 @@ class ChungyakNotice:
     is_sample: bool = False
     content_hash: str = ""
     revision: int = 1
+    # Volatile 경쟁률 sidecar fields: deliberately EXCLUDED from `hash_payload()` so rate updates never change
+    # content_hash / revision (no duplicate AMENDED custom alerts).
+    max_cmpet_rate: Optional[Decimal] = None
+    cmpet_summary: str = ""
 
     def hash_payload(self) -> dict[str, Any]:
-        """Canonical, deterministic subset used for amendment (정정공고) detection."""
+        """Canonical, deterministic subset used for amendment (정정공고) detection.
+
+        Never add `max_cmpet_rate` / `cmpet_summary` here (volatile competition data)."""
         return {
             "notice_type": self.notice_type.value,
             "house_type": self.house_type.value,

@@ -1807,6 +1807,9 @@ class MarketBriefDatabase:
                 "min_price_eok": self._fmt_decimal_text(r.get("min_price_eok")),
                 "min_area_m2": self._fmt_decimal_text(r.get("min_area_m2")),
                 "max_area_m2": self._fmt_decimal_text(r.get("max_area_m2")),
+                # 경쟁률: absent on pre-migration sidecars -> None (admin never migrates); Decimal text, no float().
+                "max_cmpet_rate": self._fmt_decimal_text(r.get("max_cmpet_rate")),
+                "cmpet_summary": (str(r.get("cmpet_summary")) if r.get("cmpet_summary") else None),
                 "is_regulated": self._tri_bool(r.get("is_regulated")),
                 "special_supply_types": self._json_list(r.get("special_supply_types")) or [],
                 "is_sample": bool(r.get("is_sample")),
