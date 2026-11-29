@@ -215,6 +215,19 @@ class ChungyakAndTravelUserContextTests(unittest.TestCase):
         self.assertEqual(watches[1]["dep_time_from_min"], 540)
         self.assertEqual(watches[1]["ret_arr_to_min"], 1439)
         self.assertEqual(watches[2]["time_window_text"], "")
+        self.assertNotIn("nudge_muted", watches[1])  # legacy schema without the column
+
+    def test_travel_watch_nudge_muted_is_returned(self):
+        with self.db._connect() as conn:
+            conn.execute(
+                "CREATE TABLE travel_price_watches (id INTEGER PRIMARY KEY, chat_id TEXT, dest_code TEXT, "
+                "target_price_krw INTEGER, is_active INTEGER, nudge_muted INTEGER NOT NULL DEFAULT 0)"
+            )
+            conn.execute("INSERT INTO travel_price_watches VALUES (1, 'nm-user', 'NRT', 90000, 1, 1)")
+            conn.execute("INSERT INTO travel_price_watches VALUES (2, 'nm-user', 'KIX', 250000, 1, 0)")
+        watches = {w["id"]: w for w in self.db.get_user_bot_context("nm-user")["travel_bot"]["watches"]}
+        self.assertEqual(watches[1]["nudge_muted"], 1)
+        self.assertEqual(watches[2]["nudge_muted"], 0)
 
 
 class AdminOverhaulApiTests(unittest.TestCase):
@@ -277,6 +290,11 @@ class AdminOverhaulApiTests(unittest.TestCase):
             "w.time_window_text",
             "esc(w.time_window_text)",
             "unavailable(ctx.chungyak_bot)",
+            'href="/chungyak/calendar"',
+            'id="chungyakCalendarLink"',
+            "bot.bot_id === 'chungyak_bot'",
+            "w.nudge_muted === 1",
+            "🔕 안내끔(muted)",
         ):
             self.assertIn(marker, html)
         self.assertIn("visibility", html)

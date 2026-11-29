@@ -1567,6 +1567,7 @@ class MarketBriefDatabase:
                                         "last_seen_slot", "last_seen_at", "created_at", "updated_at",
                                         "dep_time_from_min", "dep_time_to_min",
                                         "ret_arr_from_min", "ret_arr_to_min",
+                                        "nudge_muted",
                                     )
                                     if key in travel_cols
                                 },

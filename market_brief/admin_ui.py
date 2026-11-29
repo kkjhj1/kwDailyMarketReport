@@ -2253,7 +2253,10 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           <div class="watch-panel chungyak-panel" id="chungyakPanel" style="margin-top:14px;">
             <div class="watch-panel-head">
               <h3 class="watch-panel-title">🏠 청약 알림 현황</h3>
-              <button class="btn btn-sm hist-touch" id="chungyakRefreshBtn" type="button">🔃 새로고침</button>
+              <span style="display:flex; gap:6px; flex-wrap:wrap; min-width:0;">
+                <button class="btn btn-sm hist-touch" id="chungyakRefreshBtn" type="button">🔃 새로고침</button>
+                <a class="btn btn-sm hist-touch" id="chungyakCalendarLink" href="/chungyak/calendar" target="_blank" rel="noopener noreferrer" style="min-width:0; display:inline-flex; align-items:center;">📅 청약 캘린더</a>
+              </span>
             </div>
             <div class="watch-stats" id="chungyakStats"></div>
             <div class="hist-filter-bar chungyak-filter-bar">
@@ -2906,7 +2909,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const travel = ctx.travel_bot || {};
       const travelRows = (travel.watches || []).map(w => `
         <div style="display:flex; justify-content:space-between; gap:8px; align-items:center; flex-wrap:wrap;">
-          <span><b>${botContextValue(w.destination || w.dest_code)}</b> · 목표 ${botContextValue(w.target_price || w.target_price_krw)}원${w.time_window_text ? ` · ${esc(w.time_window_text)}` : ''}</span>
+          <span><b>${botContextValue(w.destination || w.dest_code)}</b> · 목표 ${botContextValue(w.target_price || w.target_price_krw)}원${w.time_window_text ? ` · ${esc(w.time_window_text)}` : ''}${(w.nudge_muted === 1 || w.nudge_muted === '1' || w.nudge_muted === true) ? ' · 🔕 안내끔(muted)' : ''}</span>
           <span style="display:flex; gap:5px; align-items:center;">
             <span>${w.is_active ? '🟢 활성' : '⚪ 중지'}</span>
             ${w.is_active ? `<button class="btn btn-sm btn-danger" data-ctx-deactivate-bot="travel_bot" data-ctx-deactivate-watch="${esc(w.watch_id ?? w.id)}" data-ctx-uid="${esc(userId)}">비활성화</button>` : ''}
@@ -3628,6 +3631,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             <button class="btn btn-sm" onclick="openEditBotModal('${esc(bot.bot_id)}')">
               ⚙️ 봇 설정
             </button>
+            ${bot.bot_id === 'chungyak_bot' ? `<a class="btn btn-sm" href="/chungyak/calendar" target="_blank" rel="noopener noreferrer" style="min-height:44px; display:inline-flex; align-items:center;">📅 청약 캘린더</a>` : ''}
           </div>
         </div>
 
