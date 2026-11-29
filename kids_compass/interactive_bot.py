@@ -125,6 +125,7 @@ CHILD_MAX_AGE_YEARS = 14
 # Onboarding state machine (kids_onboarding_state)
 ONBOARDING_TTL = timedelta(minutes=30)
 ST_CHILD_NICKNAME, ST_CHILD_BIRTH, ST_CHILD_REGION = "CHILD_NICKNAME", "CHILD_BIRTH_DATE", "CHILD_REGION"
+ST_CHILD_WEIGHT_EDIT = "CHILD_WEIGHT_EDIT"
 ST_PREG_NICKNAME, ST_PREG_DUE, ST_PREG_REGION = "PREGNANCY_NICKNAME", "PREGNANCY_DUE_DATE", "PREGNANCY_REGION"
 ST_FOOD_SEARCH = "FOOD_SEARCH"
 ST_FEEDBACK_INPUT = "FEEDBACK_INPUT"
@@ -143,7 +144,7 @@ STREAM_MILESTONE_D14 = "milestone_d14"
 # Pull hub: code -> (title, categories | None for 야외·나들이)
 HUB_MENUS: dict[str, tuple[str, Optional[tuple[ExperienceCategory, ...]]]] = {
     "pl": ("🎨 놀이·체험", (ExperienceCategory.PLAY, ExperienceCategory.SAFETY)),
-    "ln": ("🔬 학습·과학·경제", (ExperienceCategory.SCIENCE, ExperienceCategory.ECONOMY)),
+    "ln": ("🔬 학습·과학", (ExperienceCategory.SCIENCE, ExperienceCategory.ECONOMY)),
     "out": ("🌳 야외·나들이", None),
 }
 HUB_PICK_LIMIT = 4
@@ -263,7 +264,7 @@ def build_home_keyboard(children: Optional[list] = None, has_profile: bool = Fal
             [_btn("🥣 먹거리·이유식", cb("fd"))],
             [_btn("🌡 해열제 계산", cb("fvr")), _btn("🌙 달빛병원", cb("hsp"))],
             [_btn("🎈 주말 나들이", cb("exp")), _btn("⏰ 예약 D-Day", cb("dday"))],
-            [_btn("🤰 임신기 태교·바우처", cb("preg")), _btn("🔔 알림 설정", cb("set"))],
+            [_btn("🤰 태교·바우처", cb("preg")), _btn("🔔 알림 설정", cb("set"))],
             [_btn("💬 의견·오류 제보", cb("inq"))],
         ])
     rows: list[list[dict[str, str]]] = []
@@ -272,13 +273,10 @@ def build_home_keyboard(children: Optional[list] = None, has_profile: bool = Fal
                          for c in children[:4]], 3)
         rows.append([_btn("👨‍👩‍👧 형제 함께 보기", cb("hub", "out", "t"))])
     rows += [
-        [_btn("🏠 집콕놀이·발달", cb("hp")), _btn("🎈 나들이·예약", cb("exp"))],
-        [_btn("🥣 먹거리·이유식", cb("fd"))],
-        [_btn("🎨 놀이·체험", cb("hub", "pl")), _btn("🔬 학습·과학·경제", cb("hub", "ln"))],
-        [_btn("🌳 야외·나들이", cb("hub", "out")), _btn("🏥 병원·해열제·검진", cb("hub", "med"))],
-        [_btn("🤰 지원금·임신", cb("preg")), _btn("⚙️ 아이·알림 설정", cb("set"))],
-        [_btn("⏰ 예약 D-Day", cb("dday")), _btn("🎈 연령별 나들이", cb("exp"))],
-        [_btn("💬 의견·오류 제보", cb("inq"))],
+        [_btn("🏥 병원·해열제", cb("hub", "med")), _btn("🏠 집콕놀이·발달", cb("hp"))],
+        [_btn("🥣 먹거리·이유식", cb("fd")), _btn("🎈 나들이·체험", cb("exp"))],
+        [_btn("⏰ 예약 D-Day", cb("dday")), _btn("🤰 지원금·임신", cb("preg"))],
+        [_btn("⚙️ 아이·알림 설정", cb("set"))],
     ]
     return _kb(rows)
 
@@ -360,8 +358,8 @@ def build_home_play_keyboard(stage: str, offset: int = 0, db: Optional[KidsCompa
     next_offset = (int(offset) + len(items)) % 3
     rows = [
         [_btn("🎲 다른 놀이", cb("hp", "n", stage, next_offset)),
-         _btn("🌱 이 시기 발달·훈육 가이드", cb("hp", "d", stage))],
-        [_btn("🔄 다른 연령 보기", cb("hp", "s"))],
+         _btn("🌱 발달·훈육", cb("hp", "d", stage))],
+        [_btn("🔄 연령 변경", cb("hp", "s"))],
     ]
     if items and (url := get_kids_guide_url(items[0].play_id)):
         rows.append([_url_btn("📖 상세 가이드 보기", url)])
@@ -384,7 +382,7 @@ def build_dev_guide_keyboard(stage: str, db: Optional[KidsCompassDatabase] = Non
         guides = get_dev_guides(dev_stage, db=db)
         guide_id = guides[0].guide_id if guides else None
     rows = [
-        [_btn("🏠 놀이 보기", cb("hp", "p", stage)), _btn("🔄 다른 연령 보기", cb("hp", "s"))],
+        [_btn("🏠 놀이 보기", cb("hp", "p", stage)), _btn("🔄 연령 변경", cb("hp", "s"))],
     ]
     if guide_id and (url := get_kids_guide_url(guide_id)):
         rows.append([_url_btn("📖 상세 가이드 보기", url)])
@@ -398,7 +396,7 @@ def build_fever_keyboard(children: list) -> dict[str, Any]:
     rows.append([_btn("🚨 생후 3개월 미만", cb("fvr", "m3"))])
     rows += _chunks([_btn(f"4~5개월 {kg}kg", cb("fvr", "m5", kg)) for kg in QUICK_WEIGHTS_4_5M], 2)
     rows += _chunks([_btn(f"{kg}kg", cb("fvr", "w", kg)) for kg in QUICK_WEIGHTS_6M], 5)
-    rows.append([_btn("🔥 열이 안 떨어져요", cb("fvr", "x"))])
+    rows.append([_btn("🔥 미해열 대처", cb("fvr", "x"))])
     rows.append([_btn("🌙 달빛병원", cb("hsp")), *HOME_ROW])
     return _kb(rows)
 
@@ -410,9 +408,15 @@ def build_child_weight_keyboard(child_id: int, months: int) -> dict[str, Any]:
     return _kb(rows)
 
 
+def build_child_weight_edit_keyboard(child_id: int) -> dict[str, Any]:
+    rows = _chunks([_btn(f"{kg}kg", cb("ch", "ws", child_id, kg)) for kg in QUICK_WEIGHTS_6M], 5)
+    rows.append([_btn("◀ 아이·알림 설정", cb("set")), *HOME_ROW])
+    return _kb(rows)
+
+
 def build_fever_result_keyboard() -> dict[str, Any]:
     return _kb([
-        [_btn("🔥 열이 안 떨어져요", cb("fvr", "x")), _btn("🌙 달빛병원", cb("hsp"))],
+        [_btn("🔥 미해열 대처", cb("fvr", "x")), _btn("🌙 달빛병원", cb("hsp"))],
         [_btn("◀ 계산기", cb("fvr")), *HOME_ROW],
     ])
 
@@ -493,7 +497,8 @@ def build_settings_keyboard(profile: dict, children: list, pregnancy=None) -> di
     ]
     for c in children[:4]:
         row = [] if c.is_primary else [_btn(f"⭐ {c.nickname} 대표로", cb("ch", "p", c.child_id))]
-        rows.append(row + [_btn(f"🗑 {c.nickname} 삭제", cb("ch", "x", c.child_id))])
+        rows.append(row + [_btn(f"⚖️ {c.nickname} 체중 수정", cb("ch", "w", c.child_id)),
+                           _btn(f"🗑 {c.nickname} 삭제", cb("ch", "x", c.child_id))])
     if pregnancy is not None:
         rows.append([_btn(f"🗑 {pregnancy.nickname} 임신정보 삭제", cb("preg", "x"))])
     add_row = [_btn("➕ 아이 등록", cb("ob", "c"))]
@@ -744,8 +749,8 @@ def dispatch_due_dose_timers(
         child_name = child.nickname if child is not None else "아이"
         text = format_dose_timer_push_html(child_name, timer, timer.created_at or "")
         markup = _kb([[
-            _btn("🌙 지금 문 연 달빛병원", cb("hsp")),
-            _btn("✅ 열 내렸어요(종료)", cb("fvr", "tc", timer.child_id)),
+            _btn("🌙 문연 달빛병원", cb("hsp")),
+            _btn("✅ 열 내림(종료)", cb("fvr", "tc", timer.child_id)),
         ]])
         status, error = "SENT", None
         try:
@@ -1056,6 +1061,24 @@ class KidsCompassInteractiveBot:
             )
         elif step == ST_FOOD_SEARCH:
             self._show_food_search(chat_id, None, text)
+        elif step == ST_CHILD_WEIGHT_EDIT:
+            try:
+                weight = float(text)
+            except (TypeError, ValueError):
+                weight = 0.0
+            if not math.isfinite(weight) or not (1.0 <= weight <= 100.0):
+                self.channel.send_message(chat_id, "⚠️ 체중은 1.0 ~ 100.0kg 범위로 입력해 주세요.")
+                return
+            child_id = int(payload.get("child_id", 0))
+            if not self._save_child_weight(chat_id, child_id, weight):
+                self.db.clear_onboarding_state(chat_id)
+                self._show_settings(chat_id, None)
+                return
+            self.db.clear_onboarding_state(chat_id)
+            child = self.db.get_child(child_id, chat_id)
+            nickname = child.nickname if child is not None else "아이"
+            self.channel.send_message(chat_id, f"✅ <b>{esc(nickname)}</b> 체중을 {weight:g}kg로 저장했어요.")
+            self._show_settings(chat_id, None)
         elif step in (ST_CHILD_NICKNAME, ST_PREG_NICKNAME):
             if not _NICK_RE.match(text):
                 self._prompt_step(chat_id, None, step, "한글·영문·숫자 10자 이내로 입력해 주세요 (기호·띄어쓰기 불가).")
@@ -1202,6 +1225,26 @@ class KidsCompassInteractiveBot:
             elif action == "p":
                 self.db.set_primary_child(chat_id, child.child_id)
                 self._show_home(chat_id, mid)
+            elif action == "w":
+                self.db.set_onboarding_state(
+                    chat_id, secrets.token_hex(4), "CHILD_WEIGHT", ST_CHILD_WEIGHT_EDIT,
+                    {"child_id": child.child_id}, self._clock() + ONBOARDING_TTL,
+                )
+                self._safe_edit_or_send(
+                    chat_id, mid,
+                    f"⚖️ <b>{esc(child.nickname)}</b> 체중 수정\n빠른 체중을 고르거나 직접 입력해 주세요.\n<b>1.0 ~ 100.0kg</b>",
+                    build_child_weight_edit_keyboard(child.child_id),
+                )
+            elif action == "ws":
+                weight = float(args[2])
+                if not math.isfinite(weight) or not (1.0 <= weight <= 100.0):
+                    raise ValueError(weight)
+                if self._save_child_weight(chat_id, child.child_id, weight):
+                    self.db.clear_onboarding_state(chat_id)
+                    self.channel.send_message(
+                        chat_id, f"✅ <b>{esc(child.nickname)}</b> 체중을 {weight:g}kg로 저장했어요."
+                    )
+                self._show_settings(chat_id, mid)
             elif action == "x":
                 text = f"🗑 <b>{esc(child.nickname)}</b> 정보를 삭제할까요?\n되돌릴 수 없어요."
                 self._safe_edit_or_send(chat_id, mid, text, build_delete_confirm_keyboard(child.child_id))
@@ -1299,8 +1342,9 @@ class KidsCompassInteractiveBot:
             months = child.age_months(self._clock().date())
             if action == "cw":
                 weight = float(args[2])
-                if not (1.0 <= weight <= 100.0):
+                if not math.isfinite(weight) or not (1.0 <= weight <= 100.0):
                     raise ValueError(weight)
+                self.db.update_child_weight(chat_id, child.child_id, weight)
             else:
                 weight = child.weight_kg or 0.0
             if not weight:
@@ -1556,6 +1600,11 @@ class KidsCompassInteractiveBot:
             raise ValueError(action)
 
     # ---------- screens ----------
+    def _save_child_weight(self, chat_id: int, child_id: int, weight: float) -> bool:
+        if not math.isfinite(weight) or not (1.0 <= weight <= 100.0):
+            return False
+        return self.db.update_child_weight(chat_id, child_id, weight)
+
     def _show_home(self, chat_id: int, mid: Optional[int]) -> None:
         children = self.db.list_children(chat_id)
         pregnancy = self.db.get_pregnancy(chat_id)

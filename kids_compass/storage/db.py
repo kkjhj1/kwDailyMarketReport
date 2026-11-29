@@ -811,6 +811,17 @@ class KidsCompassDatabase:
         ).fetchone()
         return self._child(row) if row else None
 
+    def update_child_weight(self, telegram_user_id: int | str, child_id: int,
+                            weight_kg: Optional[float]) -> bool:
+        """Update a child's weight only when the child belongs to the requesting user."""
+        cur = self.conn.execute(
+            "UPDATE kids_children SET weight_kg = ?, updated_at = ? "
+            "WHERE child_id = ? AND telegram_user_id = ?",
+            (None if weight_kg is None else float(weight_kg), _now(), int(child_id), str(telegram_user_id)),
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
     def delete_child(self, child_id: int, telegram_user_id: int | str) -> bool:
         cur = self.conn.execute(
             "DELETE FROM kids_children WHERE child_id = ? AND telegram_user_id = ?",

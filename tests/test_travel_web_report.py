@@ -116,6 +116,31 @@ class TravelWebReportTests(unittest.TestCase):
             self.assertTrue(latest_path.exists())
             self.assertEqual(dated_path.read_text(encoding="utf-8"), latest_path.read_text(encoding="utf-8"))
 
+    def test_touch_targets_are_at_least_44px(self):
+        import re
+
+        html = self.generator.generate_html_report()
+
+        def rule(selector: str) -> list[str]:
+            return re.findall(re.escape(selector) + r"\s*\{([^}]*)\}", html)
+
+        tab_rules = rule(".month-tab-btn")
+        self.assertGreaterEqual(len(tab_rules), 2)  # desktop + mobile media query
+        for body in tab_rules:
+            self.assertIn("min-height: 44px", body)
+        self.assertNotIn("min-height: 42px", html)
+        close = rule(".modal-close")[0]
+        self.assertIn("min-height: 44px", close)
+        self.assertIn("min-width: 44px", close)
+        self.assertIn("min-height: 44px", rule(".modal-footer .btn")[0])
+        for selector in (".act-btn", ".view-mode-btn"):
+            bodies = rule(selector)
+            self.assertGreaterEqual(len(bodies), 2, selector)  # desktop + mobile media query
+            for body in bodies:
+                self.assertIn("min-height: 44px", body, selector)
+        footer = html.split('<div class="modal-footer">', 1)[1].split("</div>", 1)[0]
+        self.assertEqual(footer.count('class="btn '), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

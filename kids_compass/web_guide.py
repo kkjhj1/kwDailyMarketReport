@@ -146,7 +146,21 @@ def _section(title: str, values: Any) -> str:
     ) + "</ul></section>"
 
 
-def render_guide_html(item: dict) -> str:
+def _safe_bot_url(bot_url: str) -> str:
+    if not isinstance(bot_url, str) or not bot_url.strip():
+        return ""
+    from urllib.parse import urlparse
+
+    value = bot_url.strip()
+    parsed = urlparse(value)
+    if (parsed.scheme.lower() != "https" or parsed.hostname not in {"t.me", "www.t.me"}
+            or parsed.username or parsed.password or not parsed.path
+            or not re.fullmatch(r"/[A-Za-z0-9_]{1,64}", parsed.path)):
+        return ""
+    return html.escape(value, quote=True)
+
+
+def render_guide_html(item: dict, bot_url: str = "") -> str:
     """Render a complete 360px-safe guide page with escaped dynamic content."""
     detail = item.get("detail", item.get("detail_json", {}))
     if isinstance(detail, str):
@@ -174,13 +188,19 @@ def render_guide_html(item: dict) -> str:
         sections.append(_section("위험 수준", risk))
     if safety:
         sections.append(f"<section class=\"warning\"><h2>안전 주의사항</h2><p>{safety}</p></section>")
+    safe_bot_url = _safe_bot_url(bot_url)
+    return_button = (
+        f'<a href="{safe_bot_url}">🤖 키즈 나침반 봇으로 돌아가기</a>'
+        if safe_bot_url else
+        '<button type="button" onclick="history.back()">🤖 키즈 나침반 봇으로 돌아가기</button>'
+    )
     return """<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>""" + title + """</title><style>
 *{box-sizing:border-box}html,body{margin:0;padding:0;overflow-x:hidden;background:#f7f8fb;color:#172033;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
 main{width:100%;max-width:720px;margin:0 auto;padding:16px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 header,section{background:#fff;border:1px solid #e4e8f0;border-radius:14px;padding:16px;min-width:0}h1,h2,p{overflow-wrap:anywhere}h1{margin:0 0 8px;font-size:1.35rem}h2{margin:0 0 8px;font-size:1rem}p{margin:0;line-height:1.55}ul{margin:0;padding-left:20px}li{line-height:1.55;margin:4px 0}.warning{border-color:#f0b4a8;background:#fff8f6}.disclaimer{font-size:.88rem;color:#596579}a,button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 12px;border-radius:10px}a{color:#1558a6;text-decoration:none;background:#edf5ff}
-</style></head><body><main><header><div aria-label="카탈로그 영역">🧭 키즈 나침반</div><h1>""" + title + """</h1><p>""" + summary + """</p></header>""" + "".join(sections) + """<p class="disclaimer">면책 안내: 일반적인 참고 안내이며 아이마다 다릅니다. 증상·알레르기·응급 상황은 의료진의 판단을 우선하세요.</p></main></body></html>"""
+</style></head><body><main><header><div aria-label="카탈로그 영역">🧭 키즈 나침반</div><h1>""" + title + """</h1><p>""" + summary + """</p></header>""" + "".join(sections) + """<p class="disclaimer">면책 안내: 일반적인 참고 안내이며 아이마다 다릅니다. 증상·알레르기·응급 상황은 의료진의 판단을 우선하세요.</p>""" + return_button + "</main></body></html>"
 
 
 def render_not_found_html() -> str:

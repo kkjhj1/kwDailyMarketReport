@@ -650,7 +650,7 @@ class TravelInteractiveHandler:
                     {"text": "⚙️ 정기발송 설정", "callback_data": "trv:m:settings"},
                 ],
                 [
-                    {"text": "🔍 권역·도시 찾기", "callback_data": "trv:c:guide"},
+                    {"text": "🔍 권역·도시", "callback_data": "trv:c:guide"},
                     {"text": NAV_HOME, "callback_data": "trv:m:home"},
                 ],
                 [
@@ -716,8 +716,8 @@ class TravelInteractiveHandler:
                     {"text": "🔔 맞춤발송 설정", "callback_data": "trv:m:watch"},
                 ],
                 [
-                    {"text": "✈️ 지금 특가 보기", "callback_data": "trv:m:search"},
-                    {"text": "🔍 권역·도시 찾기", "callback_data": "trv:c:guide"},
+                    {"text": "✈️ 지금 특가", "callback_data": "trv:m:search"},
+                    {"text": "🔍 권역·도시", "callback_data": "trv:c:guide"},
                 ],
                 [
                     {"text": "🏙️ 인기 도시", "callback_data": "trv:m:popular"},
@@ -739,7 +739,7 @@ class TravelInteractiveHandler:
             for row in POPULAR_CITY_ROWS
         ]
         rows.append([
-            {"text": "🔍 권역·도시 찾기", "callback_data": "trv:c:guide"},
+            {"text": "🔍 권역·도시", "callback_data": "trv:c:guide"},
             {"text": NAV_HOME, "callback_data": "trv:m:home"},
         ])
         return text, {"inline_keyboard": rows}
@@ -933,8 +933,8 @@ class TravelInteractiveHandler:
                     {"text": "🔔 맞춤발송 설정", "callback_data": "trv:m:watch"},
                 ],
                 [
-                    {"text": "✈️ 지금 특가 보기", "callback_data": "trv:q:ALL"},
-                    {"text": "🔍 권역·도시 찾기", "callback_data": "trv:c:guide"},
+                    {"text": "✈️ 지금 특가", "callback_data": "trv:q:ALL"},
+                    {"text": "🔍 권역·도시", "callback_data": "trv:c:guide"},
                 ],
                 [
                     {"text": "📊 웹 리포트 ↗", "url": self.report_url},
@@ -958,10 +958,12 @@ class TravelInteractiveHandler:
                 [
                     {"text": "🇯🇵 도쿄", "callback_data": "trv:s:NRT"},
                     {"text": "🇯🇵 오사카", "callback_data": "trv:s:KIX"},
-                    {"text": "🇯🇵 후쿠오카", "callback_data": "trv:s:FUK"},
                 ],
                 [
+                    {"text": "🇯🇵 후쿠오카", "callback_data": "trv:s:FUK"},
                     {"text": "🇹🇼 타이베이", "callback_data": "trv:s:TPE"},
+                ],
+                [
                     {"text": "🇻🇳 다낭", "callback_data": "trv:s:DAD"},
                     {"text": "🇹🇭 방콕", "callback_data": "trv:s:BKK"},
                 ],
@@ -1235,7 +1237,7 @@ class TravelInteractiveHandler:
         # Legacy `@JP`-style country watches are read-only compatible: no new-registration button here.
         rows.append([
             {"text": "🗺️ 권역별 도시", "callback_data": "trv:srg"},
-            {"text": "🌏 전체 TOP 3 보기", "callback_data": "trv:q:ALL"},
+            {"text": "🌏 전체 TOP 3", "callback_data": "trv:q:ALL"},
         ])
         return text, {"inline_keyboard": rows}
 
@@ -1962,7 +1964,7 @@ class TravelInteractiveHandler:
             [_preset_btn(k, name, w) for k, (name, w) in presets[3:]],
         ]
         rows.append([
-            {"text": "✍️ 직접 입력 (9-12 / 9:30-12:30)", "callback_data": f"trv:w:tc:{code}:{direction}"},
+            {"text": "✍️ 직접 입력", "callback_data": f"trv:w:tc:{code}:{direction}"},
             {"text": "↩️ 돌아가기", "callback_data": f"trv:w:s:{code}"},
         ])
         return "\n".join(lines), {"inline_keyboard": rows}
@@ -2440,7 +2442,17 @@ class TravelInteractiveHandler:
                     if f_val is not None and t_val is not None:
                         setattr(draft, f_key, int(f_val))
                         setattr(draft, t_key, int(t_val))
-                if draft.watch_mode == "FIXED":
+                # Auto-expand the advanced panel whenever the stored watch carries ANY advanced option,
+                # so editing never hides a configured setting; plain FLEX+3개월+ANY+DROP stays collapsed.
+                if (
+                    draft.watch_mode == "FIXED"
+                    or draft.notify_mode == "DAILY"
+                    or draft.horizon_months != WATCH_DEFAULT_DRAFT["horizon_months"]
+                    or draft.weekday_option != WATCH_DEFAULT_DRAFT["weekday_option"]
+                    or draft.dep_time_from_min is not None
+                    or draft.ret_arr_from_min is not None
+                    or int(watch.get("nudge_muted") or 0)
+                ):
                     draft.show_advanced = True
         key = self._draft_key(chat_id, user_id, scope)
         with self._seq_lock:
@@ -2658,7 +2670,7 @@ class TravelInteractiveHandler:
         if preset_row:
             rows.append(preset_row)
         rows.append([{"text": "✍️ 목표가 직접 입력", "callback_data": f"trv:w:i:{code}"}])
-        rows.append([{"text": "⚙️ 기간·평일/주말·날짜 고정·매일 브리핑", "callback_data": f"trv:w:s:{code}"}])
+        rows.append([{"text": "⚙️ 기간·평일/주말·날짜·매일알림", "callback_data": f"trv:w:s:{code}"}])
         if active:
             day = WATCH_DAY_LABELS.get(watch.get("day_pattern") or "ANY", "전체 요일")
             peak = "포함" if watch.get("include_peak") else "제외"
@@ -2757,10 +2769,10 @@ class TravelInteractiveHandler:
             seen = w.get("last_seen_price_krw")
             seen_txt = f" · 최근 {_man_label(int(seen))}" if seen else ""
             low_txt = " · ⚠️ 목표가 낮음" if self._low_target_reason(w) else ""
-            lines.append(
-                f"{i}. {html.escape(label)} · {_man_label(int(w['target_price_krw']))} 이하 · "
-                f"{self._watch_options_line(w)}{seen_txt}{low_txt}"
-            )
+            muted_txt = " · 🔕 안내끔" if int(w.get("nudge_muted") or 0) else ""
+            # 2-line mobile scan layout: line 1 = city + target, line 2 = options/last seen.
+            lines.append(f"{i}. <b>{html.escape(label)}</b> · {_man_label(int(w['target_price_krw']))} 이하{low_txt}")
+            lines.append(f"   └ {html.escape(self._watch_options_line(w))}{seen_txt}{muted_txt}")
             settings_sub = "s" if is_country_watch_code(w["dest_code"]) else "m"
             rows.append([
                 {"text": f"⚙️ {label}", "callback_data": f"trv:w:{settings_sub}:{w['dest_code']}"},
@@ -2946,7 +2958,7 @@ class TravelInteractiveHandler:
             input_row.append({"text": "🔕 알림 끄기", "callback_data": f"trv:w:x:{code}"})
         rows.append(input_row)
         rows.append([{
-            "text": "🔼 세부 조건 접기" if show_adv else "⚙️ 세부 조건 설정 (기간·날짜·매일알림)",
+            "text": "🔼 세부 조건 접기" if show_adv else "⚙️ 세부 조건 (기간·날짜·매일알림)",
             "callback_data": f"trv:w:a:{code}",
         }])
         rows.append([

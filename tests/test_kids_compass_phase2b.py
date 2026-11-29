@@ -145,7 +145,7 @@ def test_child_onboarding_full_flow_with_retries(db):
     assert db.get_user_profile(7)["default_region"] == "경기"
     assert step(db) is None
     assert any("등록 완료" in c[2] for c in ch.rendered())
-    assert "k:hub:pl" in callbacks(ch.last_kb())             # registered home = Pull hub
+    assert {"k:hub:med", "k:hp", "k:fd", "k:exp", "k:dday", "k:preg", "k:set"} <= set(callbacks(ch.last_kb()))
 
 
 def test_pregnancy_onboarding_with_iso_date_and_text_region(db):
@@ -233,7 +233,7 @@ def test_home_registered_switcher_and_hub(db):
     b = db.add_child(7, "둘째", "2024-03-01")
     say(bot, "/start")
     cbs = callbacks(ch.last_kb())
-    for expected in ("k:hub:pl", "k:hub:ln", "k:hub:out", "k:hub:med", "k:preg", "k:set",
+    for expected in ("k:hub:med", "k:hp", "k:fd", "k:exp", "k:dday", "k:preg", "k:set",
                      f"k:ch:p:{a}", f"k:ch:p:{b}", "k:hub:out:t"):
         assert expected in cbs
     assert "k:ob:c" not in cbs and "체중 미입력" in ch.last_text()
@@ -657,6 +657,7 @@ def _kids_mgr(tmp_path):
 
     engine = MagicMock()
     engine.db.db_path = str(tmp_path / "alerts.sqlite3")
+    engine.is_user_subscribed.return_value = False
     return DynamicBotManager(engine, router=MagicMock()), tmp_path / "kids_compass.sqlite3"
 
 

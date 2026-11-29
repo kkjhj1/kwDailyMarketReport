@@ -2084,7 +2084,10 @@ def test_watch_list_low_target_indicator(tw_handler):
     db.upsert_travel_watch("c1", "NRT", 150_000, preset_kind="CUSTOM", notify_mode="DAILY")  # DAILY: no warn
     db.upsert_travel_watch("c1", "CTS", 900_000, preset_kind="CUSTOM")                  # normal target
     text, _markup = h.build_watch_list_card("c1")
-    by_label = {line.split(" · ")[0].split(". ", 1)[1]: line for line in text.splitlines() if ". " in line[:4]}
+    by_label = {
+        line.split(" · ")[0].split(". ", 1)[1].replace("<b>", "").replace("</b>", ""): line
+        for line in text.splitlines() if ". " in line[:4]
+    }
     assert "⚠️ 목표가 낮음" in by_label[h.label_for("FUK")]
     assert "⚠️ 목표가 낮음" in by_label[h.label_for("KIX")]
     assert "⚠️ 목표가 낮음" not in by_label[h.label_for("NRT")]
@@ -2163,6 +2166,118 @@ def test_nudge_callbacks_strict_allowlist_and_inactive_watch(tw_handler):
     db.upsert_travel_watch("c1", "FUK", 150_000)
     with pytest.raises(ValueError):
         db.set_watch_notify_mode("c1", "FUK", "WEEKLY")
+
+
+
+# ----------------------------------------------------------------------
+# UX polish: advanced auto-expand, 2-line watch list, mixed-source header, trimming-safe 💼 line
+# ----------------------------------------------------------------------
+import html  # noqa: E402
+import re  # noqa: E402
+
+
+@pytest.mark.parametrize("opts", [
+    dict(notify_mode="DAILY"),
+    dict(weekday_option="OFFICE"),
+    dict(weekday_option="WEEKEND"),
+    dict(weekday_option="WEEKDAY"),
+    dict(horizon_months=6),
+    dict(horizon_months=1),
+    dict(dep_time_from_min=540, dep_time_to_min=720),
+    dict(ret_arr_from_min=1080, ret_arr_to_min=1320),
+])
+def test_edit_draft_auto_expands_advanced_when_stored_watch_has_options(tw_handler, opts):
+    h, db = tw_handler
+    db.upsert_travel_watch("c1", "FUK", 300_000, preset_kind="CUSTOM", **opts)
+    assert h._get_draft("c1", "u1", "FUK", reset=True).show_advanced is True
+
+
+def test_edit_draft_plain_flex_drop_any_stays_collapsed_and_muted_expands(tw_handler):
+    h, db = tw_handler
+    db.upsert_travel_watch("c1", "FUK", 300_000, preset_kind="CUSTOM")
+    draft = h._get_draft("c1", "u1", "FUK", reset=True)
+    assert (draft.watch_mode, draft.notify_mode, draft.weekday_option) == ("FLEX", "DROP", "ANY")
+    assert draft.horizon_months == 3
+    assert draft.show_advanced is False
+    assert h._get_draft("c1", "u1", "ICN_NONE", reset=True).show_advanced is False  # new watch
+    db.set_watch_nudge_muted("c1", "FUK", True)
+    assert h._get_draft("c1", "u1", "FUK", reset=True).show_advanced is True
+
+
+def test_watch_list_card_two_line_layout(tw_handler):
+    h, db = tw_handler
+    w = db.upsert_travel_watch("c1", "FUK", 150_000, preset_kind="CUSTOM")  # < FLOOR -> low warning
+    db.update_watch_observation(w["watch_id"], 250_000, "s1")
+    db.set_watch_nudge_muted("c1", "FUK", True)
+    db.upsert_travel_watch("c1", "CTS", 900_000, preset_kind="CUSTOM")
+    text, _markup = h.build_watch_list_card("c1")
+    lines = text.splitlines()
+    i1 = next(i for i, ln in enumerate(lines) if ln.startswith("1. "))
+    first, second = lines[i1], lines[i1 + 1]
+    assert first == f"1. <b>{html.escape(h.label_for('FUK'))}</b> · 15만 원 이하 · ⚠️ 목표가 낮음"
+    assert second.startswith("   └ ") and "최근 25만 원" in second and second.endswith(" · 🔕 안내끔")
+    assert "⚠️" not in second and "이하" not in second
+    i2 = next(i for i, ln in enumerate(lines) if ln.startswith("2. "))
+    assert lines[i2] == f"2. <b>{html.escape(h.label_for('CTS'))}</b> · 90만 원 이하"
+    assert lines[i2 + 1].startswith("   └ ") and "🔕" not in lines[i2 + 1]
+    assert len(text) <= 3500 and len(re.sub(r"<[^>]+>", "", text)) <= 1800
+
+
+def _office_sse_rec():
+    import dataclasses
+    from datetime import date
+    from travel_brief.budget_calculator import BudgetCalculator
+
+    engine = FlightEngine(live_naver=False)
+    deals = engine.search_deals(dest_code="FUK", months_ahead=3, ref_date=date(2026, 11, 20))
+    rec = BudgetCalculator.rank_recommendations(engine.destinations, deals, top_n=1)[0]
+    return engine, dataclasses.replace(rec, best_deal=dataclasses.replace(
+        rec.best_deal, data_source="LIVE_SSE", freshness="FRESH", exact_dep_time="08:30",
+        office_fare_krw=298000, office_airline="대한항공", office_dep_time="19:20",
+        office_ret_arr_time="18:10", office_leave_days=1.0,
+        popular_fare_krw=rec.best_deal.price_krw + 50_000,
+    ))
+
+
+def test_office_line_survives_banner_note_trimming(monkeypatch):
+    import travel_bot_runner as tbr
+
+    engine, rec = _office_sse_rec()
+    full = tbr.format_telegram_briefing([rec], engine=engine, target_city="FUK")
+    assert "상단 배너 대신" in full and "💼 연차 1일 가능: 19:20 출발 · 18:10 인천도착 (298,000원~)" in full
+
+    calls = {"n": 0}
+    real_fits = tbr.fits_tg01
+
+    def reject_first(text):  # force the ladder past stage ① (include_banner_note=False)
+        calls["n"] += 1
+        return False if calls["n"] == 1 else real_fits(text)
+
+    monkeypatch.setattr(tbr, "fits_tg01", reject_first)
+    trimmed = tbr.format_telegram_briefing([rec], engine=engine, target_city="FUK")
+    assert calls["n"] >= 2
+    assert "상단 배너 대신" not in trimmed  # optional banner note trimmed ...
+    assert "💼 연차 1일 가능: 19:20 출발 · 18:10 인천도착 (298,000원~)" in trimmed  # ... core 💼 line kept
+
+
+def test_mixed_sse_pg_header_does_not_claim_pure_realtime():
+    import dataclasses
+    from datetime import date
+    from travel_bot_runner import format_telegram_briefing
+    from travel_brief.budget_calculator import BudgetCalculator
+
+    engine = FlightEngine(live_naver=False)
+    deals = engine.search_deals(months_ahead=6, ref_date=date(2026, 11, 20))
+    recs = BudgetCalculator.rank_recommendations(engine.destinations, deals, top_n=3)
+    assert len(recs) >= 2
+    srcs = ["LIVE_SSE"] + ["LIVE_PG"] * (len(recs) - 1)
+    recs = [dataclasses.replace(r, best_deal=dataclasses.replace(r.best_deal, data_source=s, freshness="FRESH"))
+            for r, s in zip(recs, srcs)]
+    msg = format_telegram_briefing(recs, engine=engine, target_city="ALL")
+    title = msg.split("\n")[0]
+    assert "실시간·그래프 혼합" in title and "실시간 관측)" not in title
+    assert "카드별 출처 표기" in msg
+    assert "네이버 실시간 관측 최저가" in msg and "최근 가격그래프" in msg  # per-card exact labels
 
 
 if __name__ == "__main__":

@@ -392,6 +392,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     }
     .act-btn {
       text-align: center;
+      min-height: 44px;
       padding: 0.65rem 0.7rem;
       border-radius: 10px;
       font-size: 0.82rem;
@@ -553,6 +554,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       background: transparent;
       border: none;
       color: #94a3b8;
+      min-height: 44px;
       padding: 0.65rem 1.2rem;
       border-radius: 10px;
       font-size: 0.96rem;
@@ -583,6 +585,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       border-radius: 12px;
       font-size: 1rem;
       font-weight: 800;
+      min-height: 44px;
       cursor: pointer;
       transition: all 0.2s ease;
     }
@@ -978,6 +981,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       border: none;
       color: var(--text-sub);
       font-size: 1.6rem;
+      min-width: 44px;
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       cursor: pointer;
     }
     .modal-body textarea {
@@ -997,6 +1005,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       display: flex;
       justify-content: flex-end;
       gap: 0.75rem;
+    }
+    .modal-footer .btn {
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
     }
     .mobile-scroll-hint {
       display: none;
@@ -1127,7 +1141,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         flex: 0 0 auto;
         padding: 0.6rem 0.9rem;
         white-space: nowrap;
-        min-height: 42px;
+        min-height: 44px;
         font-size: 0.88rem;
       }
       .mbc-top {

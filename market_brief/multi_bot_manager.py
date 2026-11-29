@@ -631,7 +631,7 @@ def classify_info_access(text: str | None, callback_data: str | None) -> str:
         return "SUBSCRIBE"
     return "BLOCK"
 BRIEF_WATCH_CTA_ROW: list[dict[str, Any]] = [
-    {"text": "🔔 내 변동성 타겟 설정", "callback_data": "mbw:m"},
+    {"text": "🔔 변동성 타겟", "callback_data": "mbw:m"},
     {"text": "⚡ ±3% 기본 알림", "callback_data": "mbw:q3"},
 ]
 
@@ -886,8 +886,8 @@ class MultiBotInteractionRouter:
 
         keyboard.append(
             [
-                {"text": f"📦 내 구독 관리·탈퇴 ({user['used_slots']}개)", "callback_data": "menu:my_subs"},
-                {"text": "👑 등급별 혜택 안내", "callback_data": "menu:tiers"},
+                {"text": "📦 구독·탈퇴", "callback_data": "menu:my_subs"},
+                {"text": "👑 등급 혜택", "callback_data": "menu:tiers"},
             ]
         )
 
@@ -1277,8 +1277,8 @@ class MultiBotInteractionRouter:
                 kb = [
                     [build_gate_button(tok_adm, btn_lbl)],
                     [
-                        {"text": "⚡ 핫 행사 TOP 3 보기", "callback_data": "adm:hot"},
-                        {"text": "🎪 설명회·박람회 전체보기", "callback_data": "adm:menu"},
+                        {"text": "⚡ 핫 행사 TOP 3", "callback_data": "adm:hot"},
+                        {"text": "🎪 설명회·박람회", "callback_data": "adm:menu"},
                     ],
                     [{"text": "🔄 자녀 학년 다시 선택하기", "callback_data": f"info:retarget:{bot.bot_id}"}],
                 ]
@@ -1427,7 +1427,8 @@ class MultiBotInteractionRouter:
                     body_html = format_dday_alert_html(events, now_dt)
                 else:
                     try:
-                        age_grp = AgeGroup(norm_target)
+                        age_target = AgeGroup.ELEMENTARY if norm_target == "ELEMENTARY_LOW" else norm_target
+                        age_grp = AgeGroup(age_target)
                     except ValueError:
                         age_grp = AgeGroup.PRESCHOOL
                     picks = recommend_weekend_picks(mem_db, age_grp, "서울", weather_rain=False)
@@ -1442,12 +1443,12 @@ class MultiBotInteractionRouter:
                 content_html = self._enforce_tg01_limits(header_banner + body_html)
                 kb = [
                     [
-                        {"text": "🌡️ 해열제 계산기", "callback_data": "k:fv:m"},
-                        {"text": "🏥 야간 소아과", "callback_data": "k:hp:m"},
+                        {"text": "🌡️ 해열제 계산기", "callback_data": "k:fvr"},
+                        {"text": "🏥 야간 소아과", "callback_data": "k:hsp"},
                     ],
                     [
-                        {"text": "🍼 키즈 전체 메뉴", "callback_data": "k:home"},
-                        {"text": "🔄 연령대 다시 선택", "callback_data": "info:retarget:kids_bot"},
+                        {"text": "🍼 키즈 메뉴", "callback_data": "k:home"},
+                        {"text": "🔄 연령대 변경", "callback_data": "info:retarget:kids_bot"},
                     ],
                 ]
             except Exception as exc:
@@ -1458,7 +1459,7 @@ class MultiBotInteractionRouter:
                     "선택하신 자녀 연령대에 맞춘 이번 주말 나들이 추천 및 예약 오픈 D-Day 안내입니다."
                 )
                 kb = [
-                    [{"text": "🍼 키즈 전체 메뉴", "callback_data": "k:home"}],
+                    [{"text": "🍼 키즈 메뉴", "callback_data": "k:home"}],
                     [{"text": "🔄 자녀 연령대 다시 선택하기", "callback_data": "info:retarget:kids_bot"}],
                 ]
 
@@ -1495,8 +1496,8 @@ class MultiBotInteractionRouter:
                 content_html = self._enforce_tg01_limits(header_banner + body_html)
                 kb = [
                     [
-                        {"text": "☔ 비올 때 실내 대안", "callback_data": "yolo:view:rain"},
-                        {"text": "⚙️ 욜로 상세 설정", "callback_data": "yolo:menu"},
+                        {"text": "☔ 우천 실내대안", "callback_data": "yolo:view:rain"},
+                        {"text": "⚙️ 욜로 설정", "callback_data": "yolo:menu"},
                     ],
                     [{"text": "🔄 1인 라이프 성향 다시 선택하기", "callback_data": "info:retarget:yolo_bot"}],
                 ]
@@ -1508,7 +1509,7 @@ class MultiBotInteractionRouter:
                     "선택하신 1인 라이프 성향에 맞춘 이번 주 솔로 인증 액티비티·전시·미식 큐레이션입니다."
                 )
                 kb = [
-                    [{"text": "⚙️ 욜로 상세 설정", "callback_data": "yolo:menu"}],
+                    [{"text": "⚙️ 욜로 설정", "callback_data": "yolo:menu"}],
                     [{"text": "🔄 1인 라이프 성향 다시 선택하기", "callback_data": "info:retarget:yolo_bot"}],
                 ]
 
@@ -1965,7 +1966,7 @@ class MultiBotInteractionRouter:
                 keyboard.append(
                     [
                         {
-                            "text": "🧭 메뉴봇에서 전체 봇·등급 확인하기",
+                            "text": "🧭 메뉴봇에서 전체 봇·등급 확인",
                             "url": f"https://t.me/{menu_meta['telegram_username']}",
                         }
                     ]
@@ -2662,9 +2663,15 @@ class DynamicBotManager:
             if "message" in item:
                 msg = item["message"]
                 text = (msg.get("text") or "").strip()
+                chat_id = (msg.get("chat") or {}).get("id")
                 cmd = text.split()[0].lower().split("@")[0] if text else ""
-                # `/start` and its home alias `/menu` are intentionally NOT intercepted
-                # (portal subscription router owns the home flow for both).
+                if cmd in ("/start", "/menu") and chat_id is not None:
+                    is_active = self.engine.is_user_subscribed(str(chat_id), "kids_bot")
+                    if is_active or kc_db.has_active_profile(chat_id):
+                        kc_channel = KidsTelegramChannel(bot_token=bot_token, opener=opener)
+                        kc_bot = KidsCompassInteractiveBot(channel=kc_channel, db=kc_db)
+                        kc_bot.handle_update(item)
+                        return True, "kids_home_handled"
                 if cmd in ("/fever", "/hospital", "/weekend", "/dday", "/child", "/help", "/preg", "/food", "/cancel", "/settings"):
                     kc_channel = KidsTelegramChannel(bot_token=bot_token, opener=opener)
                     kc_bot = KidsCompassInteractiveBot(channel=kc_channel, db=kc_db)

@@ -1901,7 +1901,9 @@ def create_admin_app(
         item = read_catalog_item_readonly(_kids_db_path_for_request(request), content_id)
         if item is None:
             return HTMLResponse(content=render_not_found_html(), status_code=404)
-        return HTMLResponse(content=render_guide_html(item), status_code=200)
+        username = os.environ.get("KIDS_BOT_USERNAME", "").strip().lstrip("@")
+        bot_url = f"https://t.me/{username}" if username else ""
+        return HTMLResponse(content=render_guide_html(item, bot_url=bot_url), status_code=200)
 
     @app.get("/api/kids/catalog")
     def list_kids_catalog(request: Request, domain: str = "", stage_code: str = ""):

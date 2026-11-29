@@ -245,11 +245,16 @@ def format_telegram_briefing(
     elif is_live_mode:
         top3 = recommendations[:3]
         has_sse = any(r.best_deal.data_source == "LIVE_SSE" for r in top3)
+        has_pg = any(r.best_deal.data_source == "LIVE_PG" for r in top3)
         all_stale = bool(top3) and all(
             getattr(r.best_deal, "is_stale", False) for r in top3 if r.best_deal.is_live
         )
         stale_suffix = " · ⏳ 캐시" if all_stale else ""
-        if has_sse:
+        if has_sse and has_pg:
+            # Mixed sources: never claim the whole message is real-time; each card keeps its own label.
+            title_line = f"✈️ <b>[주말 해외여행 6개월 특가 나침반 (네이버 실시간·그래프 혼합{stale_suffix})]</b>"
+            fare_note = "💡 <i>항공권: 카드별 출처 표기 (실시간 관측가 / 가격그래프 최근값)</i>"
+        elif has_sse:
             title_line = f"✈️ <b>[주말 해외여행 6개월 특가 나침반 (네이버 실시간 관측{stale_suffix})]</b>"
             fare_note = "💡 <i>항공권: '가격 낮은 순' 1위 실시간 관측가 (상단 배너 제외)</i>"
         else:
@@ -359,9 +364,9 @@ def format_telegram_briefing(
             sched_lines.append(fare_line)
             if include_banner_note and deal.popular_banner_note:
                 sched_lines.append("    └ 💡 <i>네이버 상단 배너 대신 '가격 낮은 순' 1위 실측가</i>")
+            # 💼 office helper is core flight info: NOT gated on include_banner_note (survives TG-01 trimming).
             if (
-                include_banner_note
-                and deal.data_source == "LIVE_SSE"
+                deal.data_source == "LIVE_SSE"
                 and not getattr(deal, "is_stale", False)
                 and not getattr(dest, "is_long_haul", False)
                 and getattr(deal, "office_fare_krw", 0) > 0
