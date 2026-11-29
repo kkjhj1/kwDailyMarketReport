@@ -6269,7 +6269,7 @@ class TestShortcutKeyboard:
         bot, tr = make_bot(tmp_path, repo, db)
         assert [(c["command"], c["description"]) for c in tr.commands] == [
             ("menu", "🏠 메인 메뉴 열기"), ("status", "📊 진행 현황 보기"),
-            ("bots", "🤖 봇 선택하기"), ("sessions", "🖥 실행 세션 확인")]
+            ("board", "📋 전체 보드·백로그"), ("sessions", "🖥 전체 세션 확인")]
         assert tr.menu_button == {"type": "commands"}
         assert tr.send_attempts == 0  # boot never sends chat messages
 

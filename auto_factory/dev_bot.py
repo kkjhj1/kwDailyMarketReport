@@ -1313,8 +1313,8 @@ HELP_TEXT = (
 BOT_COMMANDS: tuple[dict[str, str], ...] = (
     {"command": "menu", "description": "\U0001f3e0 메인 메뉴 열기"},
     {"command": "status", "description": "\U0001f4ca 진행 현황 보기"},
-    {"command": "bots", "description": "\U0001f916 봇 선택하기"},
-    {"command": "sessions", "description": "\U0001f5a5 실행 세션 확인"},
+    {"command": "board", "description": "\U0001f4cb 전체 보드·백로그"},
+    {"command": "sessions", "description": "\U0001f5a5 전체 세션 확인"},
 )
 # Persistent bottom shortcut bar: 1 row, 3 buttons. Tapping sends the label as plain text.
 SHORTCUT_STATUS = "\U0001f4ca 현황"
