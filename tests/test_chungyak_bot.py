@@ -52,6 +52,7 @@ from chungyak_brief.models import (
     HouseType,
     NoticeType,
     RegularSubPrefs,
+    StrategyState,
     TriggerContext,
     UserProfile,
 )
@@ -1961,6 +1962,227 @@ class CalendarSidecarAndWebTests(unittest.TestCase):
         from market_brief.admin_sync_registry import ADMIN_SYNC_REGISTRY
 
         self.assertIn("GET /api/chungyak/calendar", ADMIN_SYNC_REGISTRY["chungyak_notices"]["admin_api"])
+
+    # ---------------------------------------------------------------- cal-ux: filters / grouped notices
+    def _seed_ux(self):
+        cdb = ChungyakDatabase(self.sidecar)
+        cdb.upsert_notice(make_notice("G1", region_sido="경기", receipt_start=date(2026, 12, 2),
+                                      receipt_end=date(2026, 12, 4), winner_date=date(2026, 12, 10),
+                                      min_price_eok=Decimal("9.80"), house_name="가" * 80,
+                                      cmpet_summary="최고 " + "9" * 40 + ":1"))
+        cdb.upsert_notice(make_notice("S1", region_sido="서울", receipt_start=date(2026, 12, 3),
+                                      receipt_end=date(2026, 12, 5), homepage_url="http://insecure.example"))
+        cdb.upsert_notice(make_notice("M1", notice_key="MOOSUNWI:M1:M1", notice_type=NoticeType.MOOSUNWI,
+                                      region_sido="서울", receipt_start=date(2026, 12, 7),
+                                      receipt_end=date(2026, 12, 7)))
+        cdb.close()
+
+    def test_grouped_notices_one_record_per_notice(self):
+        self._seed_ux()
+        res = self.mdb.list_chungyak_calendar_events("2026-12")
+        keys = [n["notice_key"] for n in res["notices"]]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertEqual(set(keys), {"APT_GENERAL:G1:G1", "APT_GENERAL:S1:S1", "MOOSUNWI:M1:M1"})
+        g1 = next(n for n in res["notices"] if n["notice_key"] == "APT_GENERAL:G1:G1")
+        self.assertEqual(g1["events"], ["receipt_start", "receipt_end", "winner_date"])
+        self.assertEqual(g1["min_price_eok"], "9.8")  # decimal_text() normalizes trailing zeros
+        self.assertLessEqual(len(g1["house_name"]), 60)
+        self.assertLessEqual(len(g1["cmpet_summary"]), 32)
+        s1 = next(n for n in res["notices"] if n["notice_key"] == "APT_GENERAL:S1:S1")
+        self.assertIsNone(s1["homepage_url"])  # https-only
+        self.assertEqual(res["regions"], ["경기", "서울"])
+        self.assertFalse(res["truncated"])
+        self.assertIn("items", res)
+        self.assertIn("events_by_date", res)
+
+    def test_filters_region_type_event(self):
+        self._seed_ux()
+        seoul = self.mdb.list_chungyak_calendar_events("2026-12", region="서울")
+        self.assertEqual({n["notice_key"] for n in seoul["notices"]}, {"APT_GENERAL:S1:S1", "MOOSUNWI:M1:M1"})
+        self.assertEqual(seoul["regions"], ["경기", "서울"])  # dropdown options stay complete
+        moo = self.mdb.list_chungyak_calendar_events("2026-12", notice_type="MOOSUNWI")
+        self.assertEqual([n["notice_key"] for n in moo["notices"]], ["MOOSUNWI:M1:M1"])
+        win = self.mdb.list_chungyak_calendar_events("2026-12", event_type="winner_date")
+        self.assertEqual([n["notice_key"] for n in win["notices"]], ["APT_GENERAL:G1:G1"])
+        self.assertEqual(list(win["events_by_date"]), ["2026-12-10"])
+        self.assertEqual(win["notices"][0]["events"], ["winner_date"])
+        api = self.client.get("/api/chungyak/calendar", params={"month": "2026-12", "region": "경기",
+                                                                "notice_type": "APT_GENERAL"}).json()
+        self.assertEqual([n["notice_key"] for n in api["notices"]], ["APT_GENERAL:G1:G1"])
+        for bad in ({"notice_type": "DROP TABLE"}, {"event_type": "house_name"}, {"region": "<x>"}):
+            with self.subTest(bad=bad):
+                r = self.client.get("/api/chungyak/calendar", params={"month": "2026-12", **bad})
+                self.assertEqual(r.status_code, 400)
+
+    def test_truncated_flag_over_limit(self):
+        from market_brief.storage.db import MarketBriefDatabase
+
+        self._seed_ux()
+        with patch.object(MarketBriefDatabase, "_CHUNGYAK_CAL_LIMIT", 2):
+            res = self.mdb.list_chungyak_calendar_events("2026-12")
+        self.assertTrue(res["truncated"])
+        self.assertEqual(len(res["items"]), 2)
+        self.assertEqual(len(res["notices"]), 2)
+
+    def test_old_db_fallback_with_filters(self):
+        _make_legacy_notices(self.sidecar)
+        conn = sqlite3.connect(self.sidecar)
+        conn.execute("UPDATE chungyak_notices SET receipt_start = '2026-12-05'")
+        conn.commit()
+        conn.close()
+        res = self.mdb.list_chungyak_calendar_events("2026-12", event_type="receipt_start")
+        self.assertEqual(len(res["notices"]), 1)
+        self.assertIsNone(res["notices"][0]["cmpet_summary"])
+        none = self.mdb.list_chungyak_calendar_events("2026-12", event_type="winner_date")
+        self.assertEqual(none.get("notices", []), [])
+        self.assertEqual(none["items"], [])
+
+    def test_web_calendar_ux_invariants(self):
+        import re as _re
+
+        from chungyak_brief.web_calendar import render_chungyak_calendar_html
+
+        page = render_chungyak_calendar_html("2026-12", today="2026-12-02")
+        self.assertIn('data-today="2026-12-02"', page)
+        # grouped cards + Korean schedule lines
+        self.assertIn("noticeList()", page)
+        for label in ("접수 시작", "접수 마감", "당첨 발표", "청약홈 공고", "최저 "):
+            self.assertIn(label, page)
+        # smart default selection + quick buttons
+        self.assertIn("function smartSelect()", page)
+        self.assertIn("dates[i] >= TODAY", page)
+        self.assertIn('id="cal-today"', page)
+        self.assertIn('id="cal-all"', page)
+        self.assertIn(">전체 일정</button>", page)
+        self.assertIn("renderSummary(true)", page)  # summary reset to loading at load()
+        # filters
+        self.assertIn('id="cal-region"', page)
+        for v in ('value="MOOSUNWI">무순위', 'value="PUBLIC">공공', 'value="IMUI">임의', 'value="CANCEL_RE">취소',
+                  'value="receipt_start">접수시작', 'value="receipt_end">접수마감', 'value="winner_date">당첨발표'):
+            self.assertIn(v, page)
+        # legend matches cell badges
+        self.assertIn('<span class="b rs">시</span> 접수 시작', page)
+        self.assertIn('<span class="b re">마</span> 접수 마감', page)
+        self.assertIn('<span class="b wd">발</span> 당첨 발표', page)
+        # a11y
+        self.assertIn('aria-current="date"', page)
+        self.assertIn("aria-pressed=", page)
+        self.assertIn('id="cal-detail" aria-live="polite"', page)
+        self.assertIn(":focus-visible", page)
+        # 360px: .day never carries min-width:44px
+        day_rule = _re.search(r"\n\.day\{([^}]*)\}", page).group(1)
+        self.assertIn("min-width:0", day_rule)
+        self.assertNotIn("min-width:44px", day_rule)
+        self.assertIn("repeat(7,minmax(0,1fr))", page)
+        # injection / numeric re-parse guards
+        self.assertNotIn("onclick=", page.lower())
+        self.assertNotIn("Number(", page)
+        self.assertNotIn("parseFloat(", page)
+        self.assertIn("esc(it.house_name)", page)
+
+
+# =========================================================================================================
+# 유리한 청약방식 추천 (StrategyRecommendation) + [TG-01] single-block cap
+# =========================================================================================================
+class StrategyRecommendationTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = EligibilityEngine()
+
+    def test_moosunwi_first(self):
+        n = make_notice("MS", notice_key="MOOSUNWI:MS:MS", notice_type=NoticeType.MOOSUNWI)
+        s = self.engine.evaluate(n, eligible_profile()).strategy
+        self.assertEqual((s.track, s.state, s.label), ("MOOSUNWI", StrategyState.MATCHED, "무순위(줍줍) 신청"))
+        self.assertNotIn("청약통장 무관", " ".join((s.label,) + s.reasons))
+
+    def test_special_track(self):
+        n = make_notice("SP", special_supply_types=["NEWLYWED", "FIRST_LIFE"])
+        s = self.engine.evaluate(n, eligible_profile(special_types=["FIRST_LIFE"])).strategy
+        self.assertEqual(s.track, "SPECIAL:FIRST_LIFE")
+        self.assertEqual(s.state, StrategyState.MATCHED)
+        self.assertEqual(s.label, "생애최초 특공 우선")
+        # homeless unknown -> POSSIBLE, never MATCHED
+        s2 = self.engine.evaluate(n, eligible_profile(special_types=["FIRST_LIFE"], is_homeless=None)).strategy
+        self.assertEqual(s2.track, "SPECIAL:FIRST_LIFE")
+        self.assertEqual(s2.state, StrategyState.POSSIBLE)
+        self.assertIn("무주택 여부", s2.unknowns)
+
+    def test_general_local(self):
+        s = self.engine.evaluate(make_notice("GL"), eligible_profile()).strategy
+        self.assertEqual((s.track, s.state), ("GENERAL_LOCAL", StrategyState.MATCHED))
+        self.assertEqual(s.label, "1순위 해당지역(시·도 기준)")
+        s2 = self.engine.evaluate(make_notice("GL"), eligible_profile(account_months=None)).strategy
+        self.assertEqual((s2.track, s2.state), ("GENERAL_LOCAL", StrategyState.POSSIBLE))
+
+    def test_general_other(self):
+        s = self.engine.evaluate(make_notice("GO", region_sido="경기"), eligible_profile(residence_sido="서울")).strategy
+        self.assertEqual((s.track, s.state), ("GENERAL_OTHER", StrategyState.MATCHED))
+        self.assertEqual(s.label, "1순위 기타지역(광역/전국)")
+        imui = make_notice("IM", notice_key="IMUI:IM:IM", notice_type=NoticeType.IMUI)
+        self.assertEqual(self.engine.evaluate(imui, eligible_profile()).strategy.track, "GENERAL_OTHER")
+
+    def test_unknown_for_empty_profile(self):
+        empty = UserProfile(chat_id="e1")
+        self.assertTrue(empty.is_empty())
+        for n in (make_notice("U1"), make_notice("U2", notice_key="IMUI:U2:U2", notice_type=NoticeType.IMUI)):
+            with self.subTest(n=n.notice_key):
+                s = self.engine.evaluate(n, empty).strategy
+                self.assertEqual((s.track, s.state, s.label), ("UNKNOWN", StrategyState.UNKNOWN, "조건 입력 시 추천"))
+                self.assertTrue(s.unknowns)
+
+    def test_profile_not_empty_with_sigungu_or_head(self):
+        self.assertFalse(UserProfile(chat_id="x", residence_sigungu="화성시").is_empty())
+        self.assertFalse(UserProfile(chat_id="x", is_household_head=True).is_empty())
+
+    def test_not_applicable_when_ineligible(self):
+        res = self.engine.evaluate(make_notice("NA", min_price_eok=Decimal("9")), eligible_profile())
+        self.assertEqual(res.status, EligibilityStatus.INELIGIBLE)
+        s = res.strategy
+        self.assertEqual((s.track, s.state, s.label), ("NONE", StrategyState.NOT_APPLICABLE, "자격 요건 미충족"))
+        self.assertEqual(s.reasons, tuple(res.reasons[:2]))
+        self.assertNotIn("🎯 추천", render_notice_block(make_notice("NA"), res))
+
+    def test_data01_none_never_fake_certainty(self):
+        from chungyak_brief.eligibility import recommend_strategy
+
+        cases = [
+            (make_notice("D1"), UserProfile(chat_id="d", account_months=24)),
+            (make_notice("D2", is_regulated=None), eligible_profile(residence_years=None, is_household_head=None)),
+            (make_notice("D3", region_sido=None), eligible_profile()),
+            (make_notice("D4", special_supply_types=["NEWLYWED"]), eligible_profile(special_types=None)),
+        ]
+        for notice, prof in cases:
+            with self.subTest(n=notice.notice_key):
+                res = self.engine.evaluate(notice, prof)
+                s = recommend_strategy(notice, prof, res)
+                self.assertEqual(s, res.strategy)
+                if res.status != EligibilityStatus.ELIGIBLE:
+                    self.assertNotEqual(s.state, StrategyState.MATCHED)
+                text = " ".join((s.label,) + s.reasons + s.unknowns)
+                self.assertNotIn("추첨", text)
+                self.assertNotIn("85㎡ 초과", text)
+                self.assertNotRegex(text, r"\d+(\.\d+)?\s*(점|%)")  # no numeric scores / fake odds
+
+    def test_card_shows_strategy(self):
+        res = self.engine.evaluate(make_notice("C"), eligible_profile())
+        block = render_notice_block(make_notice("C"), res)
+        self.assertIn("🎯 추천 <b>1순위 해당지역(시·도 기준)</b>", block)
+
+    def test_render_notice_block_tg01_cap(self):
+        huge_url = "https://www.applyhome.co.kr/" + "a" * 500
+        n = make_notice("BIG", house_name=XSS * 50, region_sigungu="구" * 300, cmpet_summary="<b>" * 400,
+                        homepage_url=huge_url)
+        res = self.engine.evaluate(n, eligible_profile())
+        res.reasons = [XSS * 200] * 5
+        res.unknowns = ["&" * 500] * 5
+        block = render_notice_block(n, res)
+        self.assertTrue(within_limits(block), measure_message(block))
+        self.assertNotIn(huge_url, block)  # >200 char URL omitted
+        # split_blocks never emits an oversized message even for a forged oversized block
+        forged = "x" * (MAX_VISIBLE_CHARS + 500)
+        for text, idxs in split_blocks("hdr", [block, forged, block]):
+            self.assertTrue(within_limits(text), measure_message(text))
+        covered = sorted(i for _t, idxs in split_blocks("hdr", [block, forged, block]) for i in idxs)
+        self.assertEqual(covered, [0, 1, 2])
 
 
 if __name__ == "__main__":

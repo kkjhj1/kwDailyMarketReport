@@ -240,7 +240,7 @@ class UserProfile:
     updated_at: Optional[str] = None
 
     ANSWER_FIELDS: ClassVar[tuple[str, ...]] = (
-        "residence_sido", "residence_years", "is_homeless", "is_household_head", "account_months",
+        "residence_sido", "residence_sigungu", "residence_years", "is_homeless", "is_household_head", "account_months",
         "deposit_manwon", "payment_count", "preferred_regions", "max_price_eok", "desired_area_m2",
         "special_types",
     )
@@ -299,6 +299,24 @@ class RegularSubPrefs:
         return bool(set(AREA_BUCKETS[i:j + 1]) & set(self.areas))
 
 
+class StrategyState(str, Enum):
+    """유리한 청약방식 추천 상태. [DATA-01] unknown 입력은 MATCHED 로 승격되지 않는다."""
+
+    MATCHED = "MATCHED"                # 입력된 조건으로 확인된 경로
+    POSSIBLE = "POSSIBLE"              # 경로는 열려 있으나 일부 조건 미확인
+    UNKNOWN = "UNKNOWN"                # 조건 미입력 -> 추천 불가
+    NOT_APPLICABLE = "NOT_APPLICABLE"  # 자격 미충족 (추천 없음)
+
+
+@dataclass(frozen=True)
+class StrategyRecommendation:
+    track: str  # MOOSUNWI / SPECIAL:<CODE> / GENERAL_LOCAL / GENERAL_OTHER / NONE / UNKNOWN
+    state: StrategyState
+    label: str
+    reasons: tuple[str, ...] = ()
+    unknowns: tuple[str, ...] = ()
+
+
 @dataclass
 class EligibilityResult:
     status: EligibilityStatus
@@ -307,3 +325,4 @@ class EligibilityResult:
     residence_priority: str = "UNKNOWN"  # LOCAL / AREA / NATIONWIDE / NONE / UNKNOWN
     required_deposit_manwon: Optional[int] = None
     special_matches: list[str] = field(default_factory=list)
+    strategy: Optional[StrategyRecommendation] = None
