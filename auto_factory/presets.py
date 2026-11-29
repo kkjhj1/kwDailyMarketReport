@@ -131,6 +131,13 @@ PRESETS: Mapping[str, Preset] = _registry(
         ("tests/test_yolo_bot.py",),
     ),
     Preset(
+        # storage/db.py (schema + subscription gate) deliberately stays outside the preset write scope.
+        "chungyak", "🏠 청약 알리미", "청약 수집·자격매칭·대화형 봇",
+        ("chungyak_brief/collector.py", "chungyak_brief/eligibility.py", "chungyak_brief/interactive_bot.py",
+         "chungyak_brief/models.py", "tests/test_chungyak_bot.py"),
+        ("tests/test_chungyak_bot.py",),
+    ),
+    Preset(
         "scripts", "🧪 품질도구", "테스트 품질 감사 스크립트·테스트",
         ("scripts/audit_test_quality.py", "tests/test_audit_test_quality.py"),
         ("tests/test_audit_test_quality.py",),

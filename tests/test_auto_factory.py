@@ -3022,7 +3022,7 @@ from auto_factory.presets import (
     parse_unlocked_presets,
 )
 
-ALL_PRESETS = ("brief", "travel", "admission", "portal", "silver", "kids", "yolo", "scripts")
+ALL_PRESETS = ("brief", "travel", "admission", "portal", "silver", "kids", "yolo", "chungyak", "scripts")
 
 
 def _tg_action_count(d):
@@ -3276,7 +3276,7 @@ class TestBotsAndPresetCallback:
                                                       for a in ("silver", "kids", "yolo")]
         assert all(len(b["callback_data"].encode("ascii")) <= 64 for b in btns)
         assert [len(r) for r in msg["reply_markup"]["inline_keyboard"]] == [2, 1]
-        for a in ("brief", "travel", "admission", "portal", "scripts"):
+        for a in ("brief", "travel", "admission", "portal", "chungyak", "scripts"):
             assert f"\U0001f512 <code>{a}</code>" in text
         assert "✅ 👶 키즈 나침반" in text and _tg_action_count(db) == before
 
