@@ -99,9 +99,21 @@ def run_demo(now_kst: Optional[datetime] = None) -> int:
     home = channel.call_log[-1][1]["text"]
     print(f"[1] /start (visible={measure_message(home)[0]}, html={measure_message(home)[1]})\n{home}")
     for i, data in enumerate(["cy:sido:SEL", "cy:hl:Y", "cy:hh:Y", "cy:acct:24", "cy:dep:600",
-                              "cy:ry:2", "cy:price:10", "cy:sp:NW"], start=1):
+                              "cy:ry:2", "cy:price:10", "cy:sp:NW", "cy:at:C", "cy:sc:60", "cy:sc:65",
+                              "cy:by:1990", "cy:ram:600"], start=1):
         bot.handle_update({"callback_query": {"id": f"cb{i}", "data": data,
                                               "message": {"chat": {"id": chat}, "message_id": 10}}})
+    bot.handle_update({"message": {"chat": {"id": chat}, "text": "/custom"}})
+    custom = channel.call_log[-1][1]["text"]
+    print("-" * 72)
+    print(f"[1b] /custom 맞춤알림 (visible={measure_message(custom)[0]})\n{custom}")
+    for i, data in enumerate(["cy:rr:SEL", "cy:rr:GGI", "cy:rp:15", "cy:ra:84"], start=1):
+        bot.handle_update({"callback_query": {"id": f"rcb{i}", "data": data,
+                                              "message": {"chat": {"id": chat}, "message_id": 10}}})
+    bot.handle_update({"message": {"chat": {"id": chat}, "text": "/regular"}})
+    regular = channel.call_log[-1][1]["text"]
+    print("-" * 72)
+    print(f"[1c] /regular 정기알림 (visible={measure_message(regular)[0]})\n{regular}")
     bot.handle_update({"callback_query": {"id": "cb_list", "data": "cy:list",
                                           "message": {"chat": {"id": chat}, "message_id": 10}}})
     listing = channel.call_log[-1][1]["text"]
@@ -114,7 +126,8 @@ def run_demo(now_kst: Optional[datetime] = None) -> int:
     print(f"[2b] 한 줄 입력 미리보기 (저장 전, {save_cb})\n{preview['text']}")
     bot.handle_update({"callback_query": {"id": "cb_save", "data": save_cb,
                                           "message": {"chat": {"id": chat}, "message_id": 10}}})
-    print(f"[2c] 저장 후 관심지역={db.get_profile(chat).preferred_regions} 면적={db.get_regular_prefs(chat).areas}")
+    print(f"[2c] 저장 후 (맞춤만) 관심지역={db.get_profile(chat).preferred_regions} "
+          f"정기 면적={db.get_regular_prefs(chat).areas} (정기는 '정기알림에도 적용' 선택 시에만 변경)")
     bot.handle_update({"message": {"chat": {"id": chat}, "text": "/cal"}})
     cal = channel.call_log[-1][1]
     cal_cbs = [b.get("callback_data") or "url" for row in cal["reply_markup"]["inline_keyboard"] for b in row]

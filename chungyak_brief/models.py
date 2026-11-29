@@ -32,6 +32,85 @@ class NoticeType(str, Enum):
         }[self]
 
 
+class AccountType(str, Enum):
+    """청약통장 종류. 공공분양/민영 신청 가능 여부가 통장 종류로 결정된다."""
+
+    COMPREHENSIVE = "COMPREHENSIVE"  # 주택청약종합저축
+    SAVINGS = "SAVINGS"              # 청약저축 (공공 전용)
+    DEPOSIT = "DEPOSIT"              # 청약예금 (민영 전용)
+    INSTALLMENT = "INSTALLMENT"      # 청약부금 (민영 전용 85㎡ 이하)
+
+    @property
+    def label(self) -> str:
+        return ACCOUNT_TYPE_LABELS[self.value]
+
+    @classmethod
+    def parse(cls, value: Any) -> Optional["AccountType"]:
+        """Enum value / 한글 명칭 -> AccountType. None/'' -> None. Invalid -> ValueError (never guessed)."""
+        if value is None:
+            return None
+        if isinstance(value, AccountType):
+            return value
+        raw = str(value).strip()
+        if not raw:
+            return None
+        if raw.upper() in cls.__members__:
+            return cls[raw.upper()]
+        for code, label in ACCOUNT_TYPE_LABELS.items():
+            if raw == label:
+                return cls(code)
+        raise ValueError(f"invalid account_type: {raw!r}")
+
+
+ACCOUNT_TYPE_LABELS: dict[str, str] = {
+    "COMPREHENSIVE": "주택청약종합저축",
+    "SAVINGS": "청약저축",
+    "DEPOSIT": "청약예금",
+    "INSTALLMENT": "청약부금",
+}
+
+BIRTH_YEAR_MIN = 1920
+BIRTH_YEAR_MAX = 2025
+CHUNGYAK_SCORE_MIN = 0
+CHUNGYAK_SCORE_MAX = 84
+
+
+def validate_birth_year(value: Any) -> Optional[int]:
+    """None -> None; int in [1920, 2025] -> int; otherwise ValueError."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("invalid birth_year")
+    year = int(value)
+    if not BIRTH_YEAR_MIN <= year <= BIRTH_YEAR_MAX:
+        raise ValueError(f"birth_year out of range: {year}")
+    return year
+
+
+def validate_chungyak_score(value: Any) -> Optional[int]:
+    """None -> None; int in [0, 84] -> int; otherwise ValueError."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("invalid chungyak_score")
+    score = int(value)
+    if not CHUNGYAK_SCORE_MIN <= score <= CHUNGYAK_SCORE_MAX:
+        raise ValueError(f"chungyak_score out of range: {score}")
+    return score
+
+
+def validate_recognized_amount(value: Any) -> Optional[int]:
+    """공공 납입 인정금액(만원). None -> None; 0 이상 정수 -> int; otherwise ValueError."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("invalid recognized_amount_manwon")
+    amount = int(value)
+    if amount < 0 or amount > 1_000_000:
+        raise ValueError(f"recognized_amount_manwon out of range: {amount}")
+    return amount
+
+
 class HouseType(str, Enum):
     APT = "APT"
     OFFICETEL = "OFFICETEL"
@@ -236,14 +315,29 @@ class UserProfile:
     special_types: Optional[list[str]] = None
     include_officetel: Optional[bool] = None
     custom_alert_enabled: Optional[bool] = None
+    # 출생연도 (나이는 매년 바뀌므로 저장하지 않음), 통장 종류, 가점(0~84), 공공 납입 인정금액(만원; 예치금과 별개)
+    birth_year: Optional[int] = None
+    account_type: Optional[AccountType] = None
+    chungyak_score: Optional[int] = None
+    recognized_amount_manwon: Optional[int] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 
     ANSWER_FIELDS: ClassVar[tuple[str, ...]] = (
         "residence_sido", "residence_sigungu", "residence_years", "is_homeless", "is_household_head", "account_months",
         "deposit_manwon", "payment_count", "preferred_regions", "max_price_eok", "desired_area_m2",
-        "special_types",
+        "special_types", "birth_year", "account_type", "chungyak_score", "recognized_amount_manwon",
     )
+
+    def __post_init__(self) -> None:
+        self.account_type = AccountType.parse(self.account_type)
+        self.birth_year = validate_birth_year(self.birth_year)
+        self.chungyak_score = validate_chungyak_score(self.chungyak_score)
+        self.recognized_amount_manwon = validate_recognized_amount(self.recognized_amount_manwon)
+
+    def age_in(self, year: int) -> Optional[int]:
+        """만 나이가 아닌 연 나이(year - birth_year). birth_year 미입력 -> None."""
+        return None if self.birth_year is None else year - self.birth_year
 
     def is_empty(self) -> bool:
         return all(getattr(self, name) in (None, []) for name in self.ANSWER_FIELDS)
@@ -271,7 +365,10 @@ def area_bucket_of(area_m2: Optional[Decimal]) -> Optional[str]:
 
 @dataclass
 class RegularSubPrefs:
-    """08:00 정기 다이제스트 구독 + 필터 (`chungyak_regular_subs`). `areas=None` -> 전체 면적."""
+    """08:00 정기 다이제스트 구독 + 시장 필터 (`chungyak_regular_subs`). 맞춤(UserProfile) 자격과 완전히 분리된다.
+
+    `areas=None` -> 전체 면적, `regions=None` -> 전국 (`sub_regions_json`), `max_price_eok=None` -> 금액 제한 없음
+    (`sub_max_price_eok`). `sub_regions` / `sub_max_price_eok` 는 DB 컬럼명과 같은 읽기 전용 별칭이다."""
 
     chat_id: str
     is_enabled: bool = False
@@ -280,6 +377,37 @@ class RegularSubPrefs:
     general: bool = True
     areas: Optional[list[str]] = None
     deadline_d1: bool = False
+    regions: Optional[list[str]] = None
+    max_price_eok: Optional[Decimal] = None
+
+    @property
+    def sub_regions(self) -> Optional[list[str]]:
+        return self.regions
+
+    @property
+    def sub_max_price_eok(self) -> Optional[Decimal]:
+        return self.max_price_eok
+
+    def wants_region(self, notice: "ChungyakNotice") -> bool:
+        if not self.regions:
+            return True
+        if not notice.region_sido:
+            return True  # 공고 지역 미상 -> 제외하지 않음 (unknown != false)
+        return notice.region_sido in self.regions
+
+    def wants_price(self, notice: "ChungyakNotice") -> bool:
+        if self.max_price_eok is None or notice.min_price_eok is None:
+            return True  # 제한 없음 / 분양가 미공개 -> 제외하지 않음
+        return notice.min_price_eok <= self.max_price_eok
+
+    def matches(self, notice: "ChungyakNotice") -> bool:
+        """순수 시장 필터 (유형·지역·금액·평형). D-1 마감 필터는 날짜가 필요해 호출부에서 적용한다."""
+        return (
+            self.wants_type(notice.notice_type)
+            and self.wants_region(notice)
+            and self.wants_price(notice)
+            and self.wants_area(notice)
+        )
 
     def wants_type(self, notice_type: NoticeType) -> bool:
         if notice_type == NoticeType.MOOSUNWI:
