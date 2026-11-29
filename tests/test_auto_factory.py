@@ -3933,6 +3933,55 @@ class TestConversationalParsing:
         assert f.esc_html_budget("&&&&", 100, 9) == "&amp;…" and f.esc_html_budget("ok", 2, 2) == "ok"
 
 
+class TestLiveQuery:
+    @pytest.mark.parametrize("text,kind", [
+        ("진단세션 진행상태 확인", "sessions"), ("진행중인게 있나?", "tasks"), ("진행상태 확인해줘", "tasks"),
+        ("프로세스 뭐 돌고 있어?", "sessions"), ("보드 보여줘", "board"), ("작업 현황 알려줘", "tasks"),
+        ("진행상태 화면 수정해줘", None), ("세션 종료해줘", None), ("진행 중인 작업 취소", None),
+        ("해열제 안내는 어디에 있어?", None), ("키보드 단축키 알려줘", None), ("", None),
+    ])
+    def test_classify_live_query(self, text, kind):
+        assert dev_bot_mod.classify_live_query(text) == kind
+
+    def test_edit_wording_still_routes_to_edit_or_ambiguous(self):
+        assert classify_intent("진행상태 화면 수정해줘") in ("edit", "ambiguous")
+
+    def _bot(self, tmp_path, repo, db, procs=(), focused=False):
+        kw = dict(process_inspector=_FakeInspector(list(procs)), session_sleep=lambda s: None)
+        if focused:
+            return _focused_bot(tmp_path, repo, db, **kw)
+        return make_bot(tmp_path, repo, db, **kw)
+
+    def test_sessions_query_bypasses_stale_focus_and_qa(self, tmp_path, repo, db):
+        bot, tr = self._bot(tmp_path, repo, db, focused=True)
+        assert bot.handle_update(upd_msg("진단세션 진행상태 확인")) == "text:live:sessions"
+        assert "전체 실행 세션" in tr.sent[-1]["text"]
+        assert db.list_qa_requests() == [] and db.list_tasks() == []
+
+    def test_tasks_query_without_focus_answers_instantly(self, tmp_path, repo, db):
+        for text in ("진행중인게 있나?", "진행상태 확인해줘"):
+            bot, tr = self._bot(tmp_path, repo, db, procs=[_proc(4321, "codex.exe")])
+            assert bot.handle_update(upd_msg(text)) == "text:live:tasks"
+            sent = tr.sent[-1]["text"]
+            assert "진행 중인 작업" in sent and "실행 중인 AI 세션 1개" in sent
+        assert db.list_qa_requests() == [] and db.list_tasks() == []
+
+    def test_tasks_query_omits_session_line_when_none(self, tmp_path, repo, db):
+        bot, tr = self._bot(tmp_path, repo, db, focused=True)
+        assert bot.handle_update(upd_msg("진행중인게 있나?")) == "text:live:tasks"
+        assert "AI 세션" not in tr.sent[-1]["text"] and db.list_qa_requests() == []
+
+    def test_board_query(self, tmp_path, repo, db):
+        bot, tr = self._bot(tmp_path, repo, db)
+        assert bot.handle_update(upd_msg("보드 보여줘")) == "text:live:board"
+        assert db.list_qa_requests() == [] and db.list_tasks() == []
+
+    def test_edit_wording_is_not_live_query(self, tmp_path, repo, db):
+        bot, tr = self._bot(tmp_path, repo, db, focused=True)
+        r = bot.handle_update(upd_msg("진행상태 화면 수정해줘"))
+        assert not r.startswith("text:live") and not r.startswith("text:ask")
+
+
 class TestConversationalBot:
     def test_plain_text_without_focus_prompts_bot_pick(self, tmp_path, repo, db):
         # Bot-free: edits / ambiguous text stay fail-closed (pick a bot), nothing is queued.

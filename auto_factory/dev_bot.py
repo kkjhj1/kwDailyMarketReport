@@ -525,6 +525,31 @@ def classify_intent(text: str) -> str:
     return "ambiguous"
 
 
+_LIVE_QUERY_CUES_KO = ("진단세션", "세션", "프로세스", "진행상태", "진행 상태", "진행현황", "진행 현황",
+                       "진행중", "진행 중", "작업현황", "작업 현황", "보드")
+_LIVE_QUERY_ACTION_KO = ("수정", "고쳐", "구현", "추가", "삭제", "변경", "만들어", "리팩토링",
+                         "취소", "중지", "종료")
+_LIVE_QUERY_SESSION_KO = ("진단세션", "세션", "프로세스")
+
+
+def classify_live_query(text: str) -> str | None:
+    """Read-only routing for live-status questions: `sessions` | `board` | `tasks` | None.
+
+    Answered instantly from the bot's own views (never codex Q&A, never a task). Any edit/action
+    word disqualifies the match so "진행상태 화면 수정해줘" still follows classify_intent().
+    """
+    s = (text or "").strip().replace("키보드", "")  # "키보드" must not read as "보드"
+    if not s or not any(c in s for c in _LIVE_QUERY_CUES_KO):
+        return None
+    if any(c in s for c in _LIVE_QUERY_ACTION_KO):
+        return None
+    if any(c in s for c in _LIVE_QUERY_SESSION_KO):
+        return "sessions"
+    if "보드" in s:
+        return "board"
+    return "tasks"
+
+
 # ================================================================ formatting
 class MessageTooLong(ValueError):
     pass
@@ -1564,7 +1589,7 @@ class DevBot:
             if shortcut in (SHORTCUT_MENU, SHORTCUT_MENU_LEGACY):
                 self._send(chat_id, *self._hub_view(chat_id, from_id))
                 return "cmd:menu"
-            return self._on_plain_text(chat_id, text, msg.get("message_id"))
+            return self._on_plain_text(chat_id, text, msg.get("message_id"), user_id=from_id)
         parts = re.split(r"\s+", text, maxsplit=1)
         head, rest = parts[0], (parts[1] if len(parts) > 1 else "")
         cmd = head.split("@", 1)[0].lower()
@@ -1831,7 +1856,33 @@ class DevBot:
             "감사(audit) 후 AWAITING_START_AUTH 에서 ▶️ Start 버튼이 도착합니다.",
         )
 
-    def _on_plain_text(self, chat_id: int, text: str, message_id: Any) -> str:
+    def _live_sessions_summary(self) -> str:
+        """One-line read-only count of monitored AI sessions ('' when none or on probe failure)."""
+        try:
+            samples = self._sample_sessions()
+        except Exception:
+            return ""
+        n = sum(1 for s in samples if s.image_name.lower() not in SESSION_NOISE_IMAGES)
+        return f"\U0001f5a5️ 실행 중인 AI 세션 {n}개 · 자세히: 세션 진행상태" if n else ""
+
+    def _on_live_query(self, chat_id: int, user_id: int, kind: str) -> str:
+        """Instant read-only answer for live-status questions (no Q&A, no task, focus untouched)."""
+        if kind == "sessions":
+            self._send(chat_id, *self._sessions_view(chat_id, user_id))
+        elif kind == "board":
+            self._send(chat_id, *self._board_view())
+        else:
+            text, markup = self._tasks_view()
+            extra = self._live_sessions_summary()
+            if extra:
+                candidate = f"{text}\n{extra}"
+                if (SafeHtmlFormatter.visible_len(candidate) <= MAX_VISIBLE
+                        and len(candidate) <= MAX_HTML):  # [TG-01]
+                    text = candidate
+            self._send(chat_id, text, markup)
+        return f"text:live:{kind}"
+
+    def _on_plain_text(self, chat_id: int, text: str, message_id: Any, user_id: int | None = None) -> str:
         f = self.fmt
         reply_to = message_id if isinstance(message_id, int) and not isinstance(message_id, bool) else None
         try:
@@ -1839,6 +1890,10 @@ class DevBot:
         except ValueError as exc:
             self._send(chat_id, f"⚠️ 메시지를 처리할 수 없습니다: {f.esc(exc, 200)}", reply_to=reply_to)
             return "text:invalid"
+        live_kind = classify_live_query(clean)
+        if live_kind is not None:
+            # Before focus/intent: a stale preset focus must never turn a status question into codex Q&A.
+            return self._on_live_query(chat_id, int(user_id if user_id is not None else chat_id), live_kind)
         live = self._live_focus(chat_id)
         if live is None:
             # Bot-free mode: questions go to repo-wide READ-ONLY Q&A; edits stay fail-closed.
