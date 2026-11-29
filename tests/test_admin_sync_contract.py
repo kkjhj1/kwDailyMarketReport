@@ -140,6 +140,82 @@ class AdminSyncContractTests(unittest.TestCase):
                 self.assertIn(f'"{col}"', reader)
                 self.assertIn(f"r.{col}", ui)
 
+    def test_chungyak_profile_migrated_columns_are_surfaced(self):
+        """Additive ALTER TABLE columns on chungyak_user_profiles (맞춤 자격) must reach the Admin reader + UI."""
+        from chungyak_brief.storage.db import PROFILE_MIGRATIONS
+
+        reader = (ROOT / "market_brief/storage/db.py").read_text(encoding="utf-8")
+        ui = (ROOT / "market_brief/admin_ui.py").read_text(encoding="utf-8")
+        self.assertEqual({c for c, _ in PROFILE_MIGRATIONS},
+                         {"birth_year", "account_type", "chungyak_score", "recognized_amount_manwon"})
+        for col, ddl in PROFILE_MIGRATIONS:
+            with self.subTest(col=col):
+                self.assertTrue(ddl.startswith(f"ALTER TABLE chungyak_user_profiles ADD COLUMN {col} "))
+                self.assertIn("DEFAULT NULL", ddl)
+                self.assertIn(f'"{col}"', reader)
+                self.assertIn(f"p.{col}", ui)
+        js = ui[ui.index("function chungyakCustomLine("):ui.index("async function loadChungyakPanel(")]
+        self.assertNotIn("Number(", js)
+        self.assertNotIn("parseFloat", js)
+        self.assertIn("esc(chungyakCustomLine(p))", ui)
+
+    def test_chungyak_admin_readers_old_and_new_sidecar(self):
+        """Old sidecar (no new columns) -> None/전국 fallback; new sidecar -> parsed values. Never migrates."""
+        import sqlite3
+        import tempfile
+        from decimal import Decimal
+
+        from chungyak_brief.models import AccountType
+        from chungyak_brief.storage.db import ChungyakDatabase
+        from market_brief.storage.db import MarketBriefDatabase
+
+        with tempfile.TemporaryDirectory() as tmp:
+            alerts = str(Path(tmp) / "alerts.sqlite3")
+            sidecar = Path(tmp) / "chungyak_brief.sqlite3"
+            conn = sqlite3.connect(sidecar)
+            conn.execute("""CREATE TABLE chungyak_user_profiles (chat_id TEXT PRIMARY KEY, residence_sido TEXT,
+                residence_sigungu TEXT, residence_years INTEGER, is_homeless INTEGER, is_household_head INTEGER,
+                account_months INTEGER, deposit_manwon INTEGER, payment_count INTEGER, preferred_regions TEXT,
+                max_price_eok TEXT, desired_area_m2 TEXT, special_types TEXT, include_officetel INTEGER,
+                custom_alert_enabled INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+            conn.execute("""CREATE TABLE chungyak_regular_subs (chat_id TEXT PRIMARY KEY,
+                is_enabled INTEGER NOT NULL DEFAULT 1, send_time_kst TEXT NOT NULL DEFAULT '08:00',
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+            conn.execute("INSERT INTO chungyak_user_profiles (chat_id, residence_sido, created_at, updated_at) "
+                         "VALUES ('111111111', '서울', 't', 't')")
+            conn.execute("INSERT INTO chungyak_regular_subs VALUES ('111111111', 1, '08:00', 't', 't')")
+            conn.commit()
+            conn.close()
+            mdb = MarketBriefDatabase(alerts)
+            prof = mdb.list_chungyak_user_profiles()[0]
+            self.assertEqual((prof["birth_year"], prof["account_type"], prof["chungyak_score"],
+                              prof["recognized_amount_manwon"]), (None, None, None, None))
+            self.assertEqual((prof["regular"]["sub_regions"], prof["regular"]["sub_max_price_eok"]), (None, None))
+            sub = mdb.list_chungyak_regular_subs()[0]
+            self.assertEqual((sub["sub_regions"], sub["sub_regions_json"], sub["sub_max_price_eok"]),
+                             (None, None, None))
+            conn = sqlite3.connect(sidecar)
+            try:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(chungyak_user_profiles)").fetchall()}
+            finally:
+                conn.close()
+            self.assertNotIn("birth_year", cols)  # admin reader never migrates
+
+            cdb = ChungyakDatabase(sidecar)  # bot-side migration
+            cdb.update_profile("111111111", birth_year=1990, account_type=AccountType.DEPOSIT, chungyak_score=65,
+                               recognized_amount_manwon=1200, deposit_manwon=600)
+            cdb.update_regular_prefs("111111111", regions=["경기", "서울"], max_price_eok=Decimal("9.50"))
+            cdb.close()
+            prof = mdb.list_chungyak_user_profiles()[0]
+            self.assertEqual((prof["birth_year"], prof["account_type"], prof["chungyak_score"],
+                              prof["recognized_amount_manwon"], prof["deposit_manwon"]),
+                             (1990, "DEPOSIT", 65, 1200, 600))
+            self.assertEqual((prof["regular"]["sub_regions"], prof["regular"]["sub_max_price_eok"]),
+                             (["서울", "경기"], "9.5"))
+            ctx_user = mdb.list_chungyak_regular_subs()[0]
+            self.assertEqual(ctx_user["sub_max_price_eok"], "9.5")
+            self.assertIsInstance(ctx_user["sub_max_price_eok"], str)
+
     def test_chungyak_pii_endpoint_is_fail_closed(self):
         import os
         import tempfile

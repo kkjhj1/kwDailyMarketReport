@@ -45,6 +45,7 @@ from chungyak_brief.interactive_bot import (
     parse_condition_text,
 )
 from chungyak_brief.models import (
+    AccountType,
     ChannelType,
     ChungyakNotice,
     DeliveryStatus,
@@ -93,6 +94,7 @@ def make_notice(key: str = "T1", **kw) -> ChungyakNotice:
 ELIGIBLE_FIELDS = dict(
     residence_sido="경기", residence_years=3, is_homeless=True, is_household_head=True,
     account_months=24, deposit_manwon=600, payment_count=24, max_price_eok=Decimal("6"),
+    account_type=AccountType.COMPREHENSIVE,  # 통장 종류 미입력이면 공공/민영은 PARTIAL_UNKNOWN
 )
 
 
@@ -542,9 +544,12 @@ class InteractiveTests(unittest.TestCase):
 
     def test_every_callback_is_ascii_and_within_64_bytes(self):
         profile = self.db.update_profile("u1", preferred_regions=["서울", "경기"], special_types=["NEWLYWED"])
+        profile = self.db.update_profile("u1", chungyak_score=84, birth_year=2025)  # stepper edges
         views = [self.bot.render_home(profile), self.bot.render_settings(profile), self.bot.render_regular(profile),
-                 self.bot.render_list(profile)]
-        views += [self.bot.render_question(profile, f) for f in ("sido", "rg", "sp", "ry", "hl", "hh", "acct", "dep", "pay", "price")]
+                 self.bot.render_list(profile), self.bot.render_custom(profile), self.bot.render_advanced(profile),
+                 self.bot.render_regular_regions("u1"), self.bot.render_regular_price("u1")]
+        views += [self.bot.render_question(profile, f) for f in ("sido", "rg", "sp", "ry", "hl", "hh", "acct", "dep", "pay",
+                                                                  "price", "atype", "score", "birth", "ramt")]
         count = 0
         for _text, markup in views:
             for row in markup["inline_keyboard"]:
@@ -562,13 +567,17 @@ class InteractiveTests(unittest.TestCase):
 
     def test_reset_requires_in_place_confirm(self):
         self.db.update_profile("u1", residence_sido="서울")
+        self.db.update_regular_prefs("u1", enabled=True, regions=["부산"], areas=["84"])
         self.cb("cy:reset:ask", "r1")
         self.assertEqual(self.db.get_profile("u1").residence_sido, "서울")
         confirm = [p for m, p in self.channel.call_log if m == "editMessageText"][-1]
         datas = [b["callback_data"] for row in confirm["reply_markup"]["inline_keyboard"] for b in row]
-        self.assertEqual(datas, ["cy:reset:do", "cy:home"])
+        self.assertEqual(datas, ["cy:reset:do", "cy:custom"])
         self.cb("cy:reset:do", "r2")
         self.assertIsNone(self.db.get_profile("u1").residence_sido)
+        # 맞춤 초기화는 정기알림 구독/필터를 건드리지 않는다
+        prefs = self.db.get_regular_prefs("u1")
+        self.assertEqual((prefs.is_enabled, prefs.regions, prefs.areas), (True, ["부산"], ["84"]))
 
     def test_regular_off_requires_confirm(self):
         self.db.set_regular_sub("u1", True)
@@ -586,8 +595,9 @@ class InteractiveTests(unittest.TestCase):
                 self.assertEqual(self.bot.handle_update({"message": {"chat": {"id": "u2"}, "text": text}}), expect)
         msgs = sends(self.channel)
         self.assertEqual(len(msgs), 5)
-        self.assertIn("내 청약 조건", msgs[1]["text"])
-        self.assertIn("정기 청약 다이제스트", msgs[2]["text"])
+        self.assertIn("청약 알림봇", msgs[0]["text"])  # /start = Role Hub
+        self.assertIn("맞춤알림", msgs[1]["text"])
+        self.assertIn("정기알림", msgs[2]["text"])
         self.assertIn("진행중 공고", msgs[3]["text"])
         for m in msgs:
             self.assertTrue(within_limits(m["text"]))
@@ -1057,14 +1067,18 @@ class UxFlowTests(unittest.TestCase):
 
     def test_home_is_compact_and_advanced_holds_granular_buttons(self):
         profile = self.db.ensure_profile("u1")
-        text, kb = self.bot.render_home(profile)
-        self.assertEqual(self.datas(kb), ["cy:wiz:1", "cy:pre:menu", "cy:regv", "cy:list", "cy:adv", "cy:set",
-                                          "cy:cal:0:a"])
+        text, kb = self.bot.render_home(profile)  # Role Hub
+        self.assertEqual(self.datas(kb), ["cy:regular", "cy:custom", "cy:list", "cy:cal:0:a", "cy:set"])
         self.assertTrue(within_limits(text))
+        ctext, ckb = self.bot.render_custom(profile)
+        self.assertEqual(self.datas(ckb), ["cy:wiz:1", "cy:pre:menu", "cy:adv", "cy:list", "cy:home"])
+        self.assertTrue(within_limits(ctext))
         _t, adv = self.bot.render_advanced(profile)
         asks = [d for d in self.datas(adv) if d.startswith("cy:ask:")]
-        self.assertEqual(len(asks), 10)
-        self.assertIn("cy:home", self.datas(adv))
+        self.assertEqual(len(asks), 14)
+        for d in ("cy:ask:atype", "cy:ask:score", "cy:ask:ramt", "cy:ask:birth"):
+            self.assertIn(d, asks)
+        self.assertIn("cy:custom", self.datas(adv))
         self.assertIn("cy:reset:ask", self.datas(self.bot.render_settings(profile)[1]))
         self.cb("cy:ask:hl")
         self.assertIn("cy:adv", self.datas(self.last_view()["reply_markup"]))
@@ -1113,7 +1127,7 @@ class UxFlowTests(unittest.TestCase):
                                custom_alert_enabled=False)
         self.cb("cy:pre:menu")
         self.assertEqual(self.datas(self.last_view()["reply_markup"]),
-                         ["cy:pre:mo", "cy:pre:nw", "cy:pre:g1", "cy:home"])
+                         ["cy:pre:mo", "cy:pre:nw", "cy:pre:g1", "cy:custom"])
         self.cb("cy:pre:nw")
         p = self.db.get_profile("u1")
         self.assertEqual((p.residence_sido, p.is_homeless), ("부산", True))
@@ -1139,10 +1153,11 @@ class UxFlowTests(unittest.TestCase):
         self.assertNotIn("<script>", preview["text"])
         self.assertIn("&lt;script&gt;", preview["text"])
         self.assertTrue(within_limits(preview["text"]))
-        save, cancel = self.datas(preview["reply_markup"])
+        save, cancel, save_regular = self.datas(preview["reply_markup"])
         nonce = save.split(":")[2]
         self.assertEqual(cancel, f"cy:cancel:{nonce}")
-        self.assertTrue(callback_ok(save) and len(nonce) <= 16 and nonce.isascii())
+        self.assertEqual(save_regular, f"cy:savr:{nonce}")  # 정기 항목(평형)이 있을 때만 노출
+        self.assertTrue(callback_ok(save) and callback_ok(save_regular) and len(nonce) <= 16 and nonce.isascii())
 
         self.cb(save, chat="u9")  # foreign chat cannot redeem u1's draft
         self.assertIn("저장할 수 없는", self.last_view()["text"])
@@ -1151,14 +1166,46 @@ class UxFlowTests(unittest.TestCase):
         self.cb(save)
         p = self.db.get_profile("u1")
         self.assertEqual((p.preferred_regions, p.max_price_eok, p.is_homeless), (["서울"], Decimal("9"), True))
-        self.assertEqual(self.db.get_regular_prefs("u1").areas, ["84"])
-        self.assertFalse(self.db.get_regular_prefs("u1").is_enabled)  # area filter alone never subscribes
+        # 맞춤 저장은 정기알림 필터를 조용히 바꾸지 않는다
+        self.assertIsNone(self.db.get_regular_prefs("u1").areas)
+        self.assertIsNone(self.db.get_regular_sub("u1"))
         self.assertIn("저장했어요", self.last_view()["text"])
 
         self.db.update_profile("u1", preferred_regions=["부산"])
         self.cb(save)  # single-use nonce
         self.assertEqual(self.db.get_profile("u1").preferred_regions, ["부산"])
         self.assertIn("저장할 수 없는", self.last_view()["text"])
+
+    def test_free_text_save_with_regular_applies_only_on_explicit_choice(self):
+        self.text("서울 84 줍줍")
+        save, _cancel, save_regular = self.datas(self.last_view()["reply_markup"])
+        self.cb(save_regular)
+        prefs = self.db.get_regular_prefs("u1")
+        self.assertEqual((prefs.areas, prefs.is_enabled, prefs.moosunwi, prefs.public, prefs.general),
+                         (["84"], True, True, False, False))
+        self.assertEqual(prefs.regions, None)  # 맞춤 관심지역은 정기 지역 필터로 복사되지 않는다
+        self.assertEqual(self.db.get_profile("u1").preferred_regions, ["서울"])
+        self.assertIn("정기알림에도 적용", self.last_view()["text"])
+        self.cb(save)  # same draft already consumed
+        self.assertIn("저장할 수 없는", self.last_view()["text"])
+
+    def test_free_text_profile_extension_fields(self):
+        got = parse_condition_text("1990년생 청약예금 가점 65점 인정금액 1200만")
+        self.assertEqual(
+            (got["birth_year"], got["account_type"], got["chungyak_score"], got["recognized_amount_manwon"]),
+            (1990, "DEPOSIT", 65, 1200),
+        )
+        self.assertNotIn("areas", got)  # "65점" / "1200만" are never mistaken for an area
+        self.assertNotIn("account_months", got)
+        self.assertEqual(parse_condition_text("주택청약종합저축")["account_type"], "COMPREHENSIVE")
+        self.assertEqual(parse_condition_text("청약저축 85년생")["account_type"], "SAVINGS")
+        self.assertEqual(parse_condition_text("85년생")["birth_year"], 1985)
+        self.assertNotIn("chungyak_score", parse_condition_text("가점 99"))  # out of 0~84
+        self.text("청약부금 가점 70 1988년생")
+        save = self.datas(self.last_view()["reply_markup"])[0]
+        self.cb(save)
+        p = self.db.get_profile("u1")
+        self.assertEqual((p.account_type, p.chungyak_score, p.birth_year), (AccountType.INSTALLMENT, 70, 1988))
 
     def test_free_text_cancel_and_expiry(self):
         self.text("경기 5억")
@@ -2183,6 +2230,387 @@ class StrategyRecommendationTests(unittest.TestCase):
             self.assertTrue(within_limits(text), measure_message(text))
         covered = sorted(i for _t, idxs in split_blocks("hdr", [block, forged, block]) for i in idxs)
         self.assertEqual(covered, [0, 1, 2])
+
+
+# =========================================================================================================
+# 정기알림 vs 맞춤알림 역할 분리: 순수 시장 다이제스트, 통장 종류·가점·인정금액·출생연도, Role Hub
+# =========================================================================================================
+class RegularDecoupledDigestTests(_ServiceBase):
+    """REGULAR_DAILY never consults UserProfile / EligibilityEngine — only RegularSubPrefs."""
+
+    def setUp(self):
+        super().setUp()
+        self.active = {"c1"}
+
+    def test_ineligible_custom_profile_does_not_filter_regular_digest(self):
+        # 맞춤 프로필상 INELIGIBLE (부산만 관심 + 예산 1억 + 청약저축) 이지만 정기 다이제스트는 그대로 받아야 한다.
+        self.db.update_profile("c1", preferred_regions=["부산"], max_price_eok=Decimal("1"),
+                               account_type=AccountType.SAVINGS, custom_alert_enabled=False)
+        notice = self.db.get_notice(make_notice().notice_key)
+        self.assertEqual(EligibilityEngine().evaluate(notice, self.db.get_profile("c1")).status,
+                         EligibilityStatus.INELIGIBLE)
+        self.db.set_regular_sub("c1", True)
+        with patch.object(EligibilityEngine, "evaluate", side_effect=AssertionError("engine used by regular")):
+            st = self.service().run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 26, 8, 1))
+        self.assertEqual(st["regular_daily"]["sent"], 1)
+        self.assertEqual([r["channel_type"] for r in self.db.list_deliveries()], ["REGULAR_DAILY"])
+        text = sends(self.channel)[0]["text"]
+        self.assertNotIn(EligibilityStatus.INELIGIBLE.badge, text)  # result=None: no qualification badge
+        self.assertNotIn(EligibilityStatus.ELIGIBLE.badge, text)
+
+    def test_sub_regions_and_sub_max_price_filter_the_digest(self):
+        self.db.update_profile("c1", custom_alert_enabled=False)  # isolate the regular channel
+        self.db.upsert_notice(make_notice("SEL", region_sido="서울", min_price_eok=Decimal("12")))
+        self.db.upsert_notice(make_notice("BSN", region_sido="부산", min_price_eok=Decimal("4")))
+        self.db.upsert_notice(make_notice("NOP", region_sido="서울", min_price_eok=None))
+        self.db.update_regular_prefs("c1", enabled=True, regions=["서울", "경기"], max_price_eok=Decimal("10"))
+        st = self.service().run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 26, 8, 1))
+        keys = sorted(r["notice_key"].split(":")[1] for r in self.db.list_deliveries())
+        # T1(경기 5.2억) + NOP(서울, 분양가 미공개 -> 유지); SEL(12억 > 10억), BSN(부산) 제외
+        self.assertEqual(keys, ["NOP", "T1"])
+        self.assertEqual(st["regular_daily"]["notices"], 2)
+
+    def test_regular_filter_ignores_profile_regions_and_budget(self):
+        prefs = RegularSubPrefs(chat_id="c1", is_enabled=True, regions=["부산"], max_price_eok=Decimal("3"))
+        n_busan = make_notice("B", region_sido="부산", min_price_eok=Decimal("2.5"))
+        n_gyeonggi = make_notice("G", region_sido="경기", min_price_eok=Decimal("2"))
+        n_pricey = make_notice("P", region_sido="부산", min_price_eok=Decimal("3.01"))
+        n_unknown = make_notice("U", region_sido=None, min_price_eok=Decimal("1"))
+        got = filter_regular_notices([n_busan, n_gyeonggi, n_pricey, n_unknown], prefs, date(2026, 11, 26))
+        self.assertEqual([n.notice_key.split(":")[1] for n in got], ["B", "U"])
+        self.assertEqual((prefs.sub_regions, prefs.sub_max_price_eok), (["부산"], Decimal("3")))
+        self.assertTrue(prefs.matches(n_busan))
+        self.assertFalse(prefs.matches(n_pricey))
+
+    def test_regular_digest_excludes_officetel(self):
+        self.db.update_profile("c1", custom_alert_enabled=False, include_officetel=True)
+        self.db.upsert_notice(make_notice("OF", house_type=HouseType.OFFICETEL))
+        self.db.set_regular_sub("c1", True)
+        self.service().run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 26, 8, 1))
+        self.assertEqual([r["notice_key"].split(":")[1] for r in self.db.list_deliveries()], ["T1"])
+
+    def test_custom_to_regular_dedup_still_holds(self):
+        self.db.update_regular_prefs("c1", enabled=True, regions=["경기"])
+        svc = self.service()
+        svc.run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 25, 14, 0))  # CUSTOM_MATCH SENT
+        self.assertEqual(len(sends(self.channel)), 1)
+        st = svc.run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 26, 8, 1))
+        self.assertEqual(st["regular_daily"]["chats"], 0)
+        self.assertEqual(len(sends(self.channel)), 1)
+        self.assertEqual([r["channel_type"] for r in self.db.list_deliveries()], ["CUSTOM_MATCH"])
+
+    def test_custom_unknown_also_suppresses_regular(self):
+        self.db.set_regular_sub("c1", True)
+        svc = self.service(channel=_TimeoutChannel())
+        st = svc.run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 25, 14, 0))
+        self.assertEqual(st["custom"]["unknown"], 1)
+        st2 = svc.run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 26, 8, 1))
+        self.assertEqual(st2["regular_daily"]["chats"], 0)
+
+
+class ProfileSplitStorageTests(unittest.TestCase):
+    def setUp(self):
+        self.db = ChungyakDatabase(":memory:")
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_delete_profile_preserves_regular_subs(self):
+        self.db.update_profile("u1", residence_sido="서울", chungyak_score=50)
+        self.db.update_regular_prefs("u1", enabled=True, regions=["서울"], max_price_eok=Decimal("8"), areas=["84"])
+        self.assertTrue(self.db.delete_profile("u1"))
+        self.assertIsNone(self.db.get_profile("u1"))
+        prefs = self.db.get_regular_prefs("u1")
+        self.assertEqual((prefs.is_enabled, prefs.regions, prefs.max_price_eok, prefs.areas),
+                         (True, ["서울"], Decimal("8"), ["84"]))
+        self.assertEqual(self.db.list_regular_sub_chat_ids(), ["u1"])
+        # explicit options only
+        self.assertTrue(self.db.delete_regular_sub("u1"))
+        self.assertIsNone(self.db.get_regular_sub("u1"))
+        self.db.update_profile("u2", residence_sido="부산")
+        self.db.set_regular_sub("u2", True)
+        self.db.delete_profile("u2", include_regular=True)
+        self.assertIsNone(self.db.get_regular_sub("u2"))
+
+    def test_new_profile_fields_persist_and_validate(self):
+        p = self.db.update_profile("u1", birth_year=1990, account_type="청약예금", chungyak_score=0,
+                                   recognized_amount_manwon=1200, deposit_manwon=300)
+        self.assertEqual((p.birth_year, p.account_type, p.chungyak_score, p.recognized_amount_manwon, p.deposit_manwon),
+                         (1990, AccountType.DEPOSIT, 0, 1200, 300))  # 인정금액 != 예치금 (never merged)
+        self.assertFalse(p.is_empty())
+        with self.db._read() as conn:
+            raw = dict(conn.execute("SELECT account_type, birth_year, typeof(birth_year) t FROM chungyak_user_profiles")
+                       .fetchone())
+        self.assertEqual(raw, {"account_type": "DEPOSIT", "birth_year": 1990, "t": "integer"})
+        for bad in ({"birth_year": 1919}, {"birth_year": 2026}, {"chungyak_score": 85}, {"chungyak_score": -1},
+                    {"account_type": "BOGUS"}, {"recognized_amount_manwon": -5}, {"birth_year": True}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.db.update_profile("u1", **bad)
+        self.assertEqual(self.db.get_profile("u1").birth_year, 1990)  # rejected writes leave the row unchanged
+        self.assertEqual(self.db.update_profile("u1", account_type=None, chungyak_score=None).account_type, None)
+        for field_name in ("birth_year", "account_type", "chungyak_score", "recognized_amount_manwon"):
+            with self.subTest(field=field_name):
+                self.assertIn(field_name, UserProfile.ANSWER_FIELDS)
+                self.assertFalse(UserProfile(chat_id="x", **{field_name: {
+                    "birth_year": 1990, "account_type": AccountType.SAVINGS, "chungyak_score": 10,
+                    "recognized_amount_manwon": 600}[field_name]}).is_empty())
+        with self.assertRaises(ValueError):
+            UserProfile(chat_id="x", account_type="NOPE")
+        self.assertEqual(AccountType.parse("주택청약종합저축"), AccountType.COMPREHENSIVE)
+        self.assertIsNone(AccountType.parse(""))
+
+    def test_corrupt_stored_values_read_as_unknown(self):
+        self.db.ensure_profile("u1")
+        with self.db._tx() as conn:
+            conn.execute("UPDATE chungyak_user_profiles SET account_type = 'X', chungyak_score = 999, birth_year = 5")
+        p = self.db.get_profile("u1")
+        self.assertEqual((p.account_type, p.chungyak_score, p.birth_year), (None, None, None))
+
+    def test_regular_region_and_price_prefs_normalize(self):
+        prefs = self.db.update_regular_prefs("u1", regions=["경기도", "SEL", "bogus", "서울"], max_price_eok="9.50")
+        self.assertEqual((prefs.regions, prefs.max_price_eok, prefs.is_enabled), (["서울", "경기"], Decimal("9.5"), False))
+        with self.db._read() as conn:
+            raw = dict(conn.execute("SELECT sub_regions_json, sub_max_price_eok FROM chungyak_regular_subs").fetchone())
+        self.assertEqual(raw["sub_max_price_eok"], "9.5")
+        self.assertEqual(json.loads(raw["sub_regions_json"]), ["서울", "경기"])
+        prefs = self.db.update_regular_prefs("u1", regions=None, max_price_eok=None)
+        self.assertEqual((prefs.regions, prefs.max_price_eok), (None, None))
+        self.assertEqual(self.db.update_regular_prefs("u1", max_price_eok="0").max_price_eok, None)
+
+    def test_legacy_profile_and_regular_tables_migrate_idempotently(self):
+        from chungyak_brief.storage.db import PROFILE_MIGRATIONS
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "chungyak_brief.sqlite3"
+            _make_legacy_sidecar(path)
+            conn = sqlite3.connect(path)
+            try:
+                conn.execute("""CREATE TABLE chungyak_user_profiles (chat_id TEXT PRIMARY KEY, residence_sido TEXT,
+                    residence_sigungu TEXT, residence_years INTEGER, is_homeless INTEGER, is_household_head INTEGER,
+                    account_months INTEGER, deposit_manwon INTEGER, payment_count INTEGER, preferred_regions TEXT,
+                    max_price_eok TEXT, desired_area_m2 TEXT, special_types TEXT, include_officetel INTEGER,
+                    custom_alert_enabled INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+                conn.execute("INSERT INTO chungyak_user_profiles (chat_id, residence_sido, created_at, updated_at) "
+                             "VALUES ('777', '서울', 't', 't')")
+                conn.commit()
+            finally:
+                conn.close()
+            for _ in range(2):
+                ChungyakDatabase(path).close()
+            conn = sqlite3.connect(path)
+            try:
+                pcols = {r[1] for r in conn.execute("PRAGMA table_info(chungyak_user_profiles)").fetchall()}
+                rcols = {r[1] for r in conn.execute("PRAGMA table_info(chungyak_regular_subs)").fetchall()}
+            finally:
+                conn.close()
+            self.assertTrue({c for c, _ in PROFILE_MIGRATIONS} <= pcols)
+            self.assertTrue({"sub_regions_json", "sub_max_price_eok"} <= rcols)
+            db = ChungyakDatabase(path)
+            try:
+                p = db.get_profile("777")
+                self.assertEqual((p.residence_sido, p.birth_year, p.account_type), ("서울", None, None))
+                prefs = db.get_regular_prefs("777")
+                self.assertEqual((prefs.is_enabled, prefs.regions, prefs.max_price_eok), (True, None, None))
+            finally:
+                db.close()
+
+
+class AccountTypeEligibilityTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = EligibilityEngine()
+        self.public = make_notice("PB", notice_key="PUBLIC:PB:PB", notice_type=NoticeType.PUBLIC, min_area_m2=Decimal("59"))
+        self.private = make_notice("PV", min_area_m2=Decimal("74.5"))
+        self.private_big = make_notice("PX", min_area_m2=Decimal("84"), max_area_m2=Decimal("101"))
+        self.moosunwi = make_notice("MO", notice_key="MOOSUNWI:MO:MO", notice_type=NoticeType.MOOSUNWI)
+
+    def status(self, notice, atype):
+        return self.engine.evaluate(notice, eligible_profile(account_type=atype))
+
+    def test_account_type_matrix(self):
+        S, E, I = EligibilityStatus.PARTIAL_UNKNOWN, EligibilityStatus.ELIGIBLE, EligibilityStatus.INELIGIBLE
+        matrix = {
+            AccountType.COMPREHENSIVE: (E, E, E),
+            AccountType.SAVINGS: (E, I, I),
+            AccountType.DEPOSIT: (I, E, E),
+            AccountType.INSTALLMENT: (I, E, I),
+            None: (S, S, S),
+        }
+        for atype, (pub, priv, priv_big) in matrix.items():
+            with self.subTest(atype=atype):
+                self.assertEqual(self.status(self.public, atype).status, pub)
+                self.assertEqual(self.status(self.private, atype).status, priv)
+                self.assertEqual(self.status(self.private_big, atype).status, priv_big)
+                # 무순위는 통장 종류가 자격 게이트가 아니다
+                mo = self.status(self.moosunwi, atype)
+                self.assertNotEqual(mo.status, I)
+                self.assertNotIn("통장 종류", mo.unknowns)
+
+    def test_reasons_and_unknown_labels(self):
+        self.assertIn("청약예금·부금은 공공분양 불가", self.status(self.public, AccountType.DEPOSIT).reasons)
+        self.assertIn("청약저축은 민영주택 불가", self.status(self.private, AccountType.SAVINGS).reasons)
+        self.assertIn("청약부금은 전용 85㎡ 이하만 가능", self.status(self.private_big, AccountType.INSTALLMENT).reasons)
+        self.assertIn("통장 종류", self.status(self.private, None).unknowns)
+        # max_area 미상이면 min_area 로 판단, 둘 다 미상이면 제외하지 않는다
+        only_min = make_notice("PM", min_area_m2=Decimal("85.01"), max_area_m2=None)
+        self.assertEqual(self.status(only_min, AccountType.INSTALLMENT).status, EligibilityStatus.INELIGIBLE)
+        no_area = make_notice("PN", min_area_m2=None, max_area_m2=None)
+        self.assertEqual(self.status(no_area, AccountType.INSTALLMENT).status, EligibilityStatus.ELIGIBLE)
+        boundary = make_notice("PB85", min_area_m2=Decimal("59"), max_area_m2=Decimal("85"))
+        self.assertEqual(self.status(boundary, AccountType.INSTALLMENT).status, EligibilityStatus.ELIGIBLE)
+
+    def test_recognized_amount_never_merged_with_deposit(self):
+        # 예치금 미달은 인정금액으로 메워지지 않는다
+        res = self.engine.evaluate(self.private, eligible_profile(deposit_manwon=100, recognized_amount_manwon=5000))
+        self.assertEqual(res.status, EligibilityStatus.INELIGIBLE)
+        self.assertTrue(any("예치금 100만" in r for r in res.reasons))
+        # 인정금액만 있고 공고에 공공 기준이 없으면 임의 기준으로 탈락시키지 않는다
+        pub = self.engine.evaluate(self.public, eligible_profile(recognized_amount_manwon=1))
+        self.assertEqual(pub.status, EligibilityStatus.ELIGIBLE)
+
+    def test_score_is_display_only(self):
+        low = self.engine.evaluate(self.private, eligible_profile(chungyak_score=0))
+        self.assertEqual(low.status, EligibilityStatus.ELIGIBLE)
+        self.assertEqual(low.strategy.label, "1순위 해당지역(시·도 기준) · 가점 0점")
+        other = self.engine.evaluate(make_notice("GO", region_sido="경기"),
+                                     eligible_profile(residence_sido="서울", chungyak_score=65)).strategy
+        self.assertEqual((other.track, other.label), ("GENERAL_OTHER", "1순위 기타지역(광역/전국) · 가점 65점"))
+        mo = self.engine.evaluate(self.moosunwi, eligible_profile(chungyak_score=65)).strategy
+        self.assertNotIn("가점", mo.label)
+
+    def test_data01_moosunwi_partial_unknown_is_possible_not_matched(self):
+        res = self.engine.evaluate(self.moosunwi, UserProfile(chat_id="m", residence_sido="서울"))
+        self.assertEqual(res.status, EligibilityStatus.PARTIAL_UNKNOWN)
+        self.assertEqual((res.strategy.track, res.strategy.state), ("MOOSUNWI", StrategyState.POSSIBLE))
+        ok = self.engine.evaluate(self.moosunwi, eligible_profile())
+        self.assertEqual(ok.status, EligibilityStatus.ELIGIBLE)
+        self.assertEqual(ok.strategy.state, StrategyState.MATCHED)
+        empty = self.engine.evaluate(self.moosunwi, UserProfile(chat_id="e"))
+        self.assertNotEqual(empty.strategy.state, StrategyState.MATCHED)
+
+
+class RoleHubUxTests(unittest.TestCase):
+    def setUp(self):
+        ib._DRAFTS.clear()
+        self.db = ChungyakDatabase(":memory:")
+        for n in sample_notices():
+            self.db.upsert_notice(n)
+        self.channel = ChungyakTelegramChannel(token="", dry_run=True)
+        self.bot = ChungyakInteractiveBot(db=self.db, channel=self.channel, include_samples=True,
+                                          today_provider=lambda: date(2026, 11, 24))
+
+    def tearDown(self):
+        ib._DRAFTS.clear()
+        self.db.close()
+
+    def cb(self, data: str, chat: str = "u1"):
+        return self.bot.handle_update({"callback_query": {"id": "q", "data": data,
+                                                          "message": {"chat": {"id": chat}, "message_id": 7}}})
+
+    def last_view(self) -> dict:
+        return [p for m, p in self.channel.call_log if m in ("editMessageText", "sendMessage")][-1]
+
+    @staticmethod
+    def datas(markup: dict) -> list[str]:
+        return [b["callback_data"] for row in markup["inline_keyboard"] for b in row if "callback_data" in b]
+
+    def test_hub_regular_custom_entry_points(self):
+        self.assertEqual(self.bot.handle_update({"message": {"chat": {"id": "u1"}, "text": "/start"}}), "/start")
+        hub = self.last_view()
+        self.assertIn("정기알림", hub["text"])
+        self.assertIn("맞춤알림", hub["text"])
+        self.assertEqual(self.datas(hub["reply_markup"])[:2], ["cy:regular", "cy:custom"])
+        self.assertEqual(self.cb("cy:home"), "home")
+        self.assertEqual(self.last_view()["text"], hub["text"])  # backward-compatible cy:home -> hub
+        self.cb("cy:regular")
+        self.assertIn("cy:rr:menu", self.datas(self.last_view()["reply_markup"]))
+        self.cb("cy:regv")  # legacy callback still renders the regular screen
+        self.assertIn("cy:rp:menu", self.datas(self.last_view()["reply_markup"]))
+        self.cb("cy:custom")
+        custom = self.last_view()
+        for label in ("나이", "통장", "가점", "인정금액", "예치금", "거주지", "특공"):
+            self.assertIn(label, custom["text"])
+        self.assertEqual(self.datas(custom["reply_markup"])[:3], ["cy:wiz:1", "cy:pre:menu", "cy:adv"])
+
+    def test_new_profile_callbacks(self):
+        self.cb("cy:ask:atype")
+        self.assertEqual(self.datas(self.last_view()["reply_markup"])[:4], ["cy:at:C", "cy:at:S", "cy:at:D", "cy:at:I"])
+        self.cb("cy:at:D")
+        self.assertEqual(self.db.get_profile("u1").account_type, AccountType.DEPOSIT)
+        self.cb("cy:at:ZZ")  # tampered -> no change
+        self.assertEqual(self.db.get_profile("u1").account_type, AccountType.DEPOSIT)
+        self.cb("cy:sc:60")
+        self.assertIn("cy:sc:65", self.datas(self.last_view()["reply_markup"]))  # stepper stays on screen
+        self.cb("cy:sc:65")
+        self.assertEqual(self.db.get_profile("u1").chungyak_score, 65)
+        for bad in ("cy:sc:85", "cy:sc:-1", "cy:sc:６５", "cy:sc:abc"):
+            self.cb(bad)
+            self.assertEqual(self.db.get_profile("u1").chungyak_score, 65, bad)
+        self.cb("cy:by:1990")
+        self.cb("cy:by:1989")
+        self.assertEqual(self.db.get_profile("u1").birth_year, 1989)
+        self.cb("cy:by:1800")
+        self.assertEqual(self.db.get_profile("u1").birth_year, 1989)
+        self.cb("cy:ram:1500")
+        self.assertEqual(self.db.get_profile("u1").recognized_amount_manwon, 1500)
+        self.cb("cy:ram:7")  # not an offered choice
+        self.assertEqual(self.db.get_profile("u1").recognized_amount_manwon, 1500)
+        self.assertIsNone(self.db.get_profile("u1").deposit_manwon)  # 인정금액 never writes 예치금
+        self.cb("cy:custom")
+        text = self.last_view()["text"]
+        self.assertIn("1989년생", text)
+        self.assertIn("청약예금", text)
+        self.assertIn("65점", text)
+        self.assertIn("1500만", text)
+        for cbd, field_name in (("cy:at:U", "account_type"), ("cy:sc:U", "chungyak_score"),
+                                ("cy:by:U", "birth_year"), ("cy:ram:U", "recognized_amount_manwon")):
+            self.cb(cbd)
+            self.assertIsNone(getattr(self.db.get_profile("u1"), field_name), cbd)
+
+    def test_regular_region_and_price_callbacks_do_not_touch_profile(self):
+        self.db.update_profile("u1", preferred_regions=["부산"], max_price_eok=Decimal("3"))
+        self.cb("cy:rr:menu")
+        kb = self.datas(self.last_view()["reply_markup"])
+        self.assertIn("cy:rr:SEL", kb)
+        self.assertIn("cy:rr:X", kb)
+        self.cb("cy:rr:SEL")
+        self.cb("cy:rr:GGI")
+        self.cb("cy:rr:SEL")
+        self.cb("cy:rr:ZZZ")
+        self.assertEqual(self.db.get_regular_prefs("u1").regions, ["경기"])
+        self.cb("cy:rp:menu")
+        self.assertIn("cy:rp:U", self.datas(self.last_view()["reply_markup"]))
+        self.cb("cy:rp:10")
+        self.assertEqual(self.db.get_regular_prefs("u1").max_price_eok, Decimal("10"))
+        self.cb("cy:rp:999")  # not offered -> unchanged
+        self.assertEqual(self.db.get_regular_prefs("u1").max_price_eok, Decimal("10"))
+        self.assertIn("10억", self.last_view()["text"])  # picker shows the current cap
+        self.assertIn("10억 이하", self.bot.render_regular(self.db.get_profile("u1"))[0])
+        p = self.db.get_profile("u1")
+        self.assertEqual((p.preferred_regions, p.max_price_eok), (["부산"], Decimal("3")))  # 맞춤 untouched
+        self.assertFalse(self.db.get_regular_prefs("u1").is_enabled)  # filter edits never subscribe
+        self.cb("cy:rr:X")
+        self.cb("cy:rp:U")
+        prefs = self.db.get_regular_prefs("u1")
+        self.assertEqual((prefs.regions, prefs.max_price_eok), (None, None))
+
+    def test_spec_callbacks_ascii_within_64_bytes(self):
+        profile = self.db.update_profile("u1", chungyak_score=0, birth_year=1920)
+        views = [self.bot.render_home(profile), self.bot.render_custom(profile), self.bot.render_advanced(profile),
+                 self.bot.render_regular(profile), self.bot.render_regular_regions("u1"),
+                 self.bot.render_regular_price("u1")]
+        views += [self.bot.render_question(profile, f) for f in ("atype", "score", "birth", "ramt")]
+        seen: set[str] = set()
+        for text, markup in views:
+            self.assertTrue(within_limits(text))
+            for data in self.datas(markup):
+                self.assertTrue(data.startswith("cy:") and callback_ok(data), data)
+                self.assertLessEqual(len(data.encode("ascii")), 64)
+                seen.add(data)
+        for expected in ("cy:regular", "cy:custom", "cy:rr:SEL", "cy:rr:X", "cy:rp:5", "cy:rp:U", "cy:ask:atype",
+                         "cy:ask:score", "cy:ask:ramt", "cy:ask:birth", "cy:list", "cy:cal:0:a", "cy:reg:onv"):
+            self.assertIn(expected, seen)
+        self.assertNotIn("cy:sc:-1", seen)  # stepper never offers out-of-range values
+        self.assertNotIn("cy:by:1919", seen)
 
 
 if __name__ == "__main__":

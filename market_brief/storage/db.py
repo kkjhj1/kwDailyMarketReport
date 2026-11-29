@@ -1706,6 +1706,7 @@ class MarketBriefDatabase:
                             "is_homeless": self._tri_bool(p.get("is_homeless")),
                             "max_price_eok": self._fmt_decimal_text(p.get("max_price_eok")),
                             "desired_area_m2": self._fmt_decimal_text(p.get("desired_area_m2")),
+                            **self._chungyak_profile_ext(p),
                             "alert_enabled": alert_raw is None or bool(alert_raw),
                             "updated_at": p.get("updated_at"),
                         }
@@ -2022,7 +2023,9 @@ class MarketBriefDatabase:
         for r in rows:
             regions = self._json_list(r.get("preferred_regions"))
             specials = self._json_list(r.get("special_types"))
+            ext = self._chungyak_profile_ext(r)
             answered = sum(1 for c in answer_cols if r.get(c) not in (None, "", "[]"))
+            answered += sum(1 for v in ext.values() if v is not None)
             items.append({
                 "chat_id_masked": self._mask_chat_id(r.get("chat_id")),
                 "residence_sido": r.get("residence_sido"),
@@ -2038,6 +2041,7 @@ class MarketBriefDatabase:
                 "special_types": specials,
                 "include_officetel": self._tri_bool(r.get("include_officetel")),
                 "custom_alert_enabled": r.get("custom_alert_enabled") is None or bool(r.get("custom_alert_enabled")),
+                **ext,
                 "answered_fields": answered,
                 "is_empty": answered == 0,
                 "regular": regular_by_chat.get(str(r.get("chat_id"))),  # None = no regular-digest row
@@ -2093,12 +2097,41 @@ class MarketBriefDatabase:
 
         areas = cls._json_list(r.get("sub_areas_json"))
         areas = [a for a in cls._CHUNGYAK_AREA_BUCKETS if a in {str(x) for x in (areas or [])}] or None
+        # 정기알림 시장 필터 (old sidecar without the columns -> 전국 / 제한없음)
+        regions = [str(x).strip() for x in (cls._json_list(r.get("sub_regions_json")) or []) if str(x).strip()] or None
         return {
             "sub_moosunwi": flag("sub_moosunwi", 1),
             "sub_public": flag("sub_public", 1),
             "sub_general": flag("sub_general", 1),
             "sub_areas_json": areas,
             "sub_deadline_d1": flag("sub_deadline_d1", 0),
+            "sub_regions": regions,
+            "sub_regions_json": regions,  # parsed list (same convention as sub_areas_json), never raw JSON
+            "sub_max_price_eok": cls._fmt_decimal_text(r.get("sub_max_price_eok")),
+        }
+
+    _CHUNGYAK_ACCOUNT_TYPES = ("COMPREHENSIVE", "SAVINGS", "DEPOSIT", "INSTALLMENT")
+
+    @classmethod
+    def _chungyak_profile_ext(cls, r: dict[str, Any]) -> dict[str, Any]:
+        """맞춤 프로필 확장 컬럼 (old sidecar without the columns -> None). Invalid values -> None."""
+
+        def ranged(col: str, lo: int, hi: int) -> int | None:
+            v = r.get(col)
+            if v is None or isinstance(v, bool):
+                return None
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                return None
+            return n if lo <= n <= hi else None
+
+        atype = str(r.get("account_type") or "").strip().upper()
+        return {
+            "birth_year": ranged("birth_year", 1920, 2025),
+            "account_type": atype if atype in cls._CHUNGYAK_ACCOUNT_TYPES else None,
+            "chungyak_score": ranged("chungyak_score", 0, 84),
+            "recognized_amount_manwon": ranged("recognized_amount_manwon", 0, 1_000_000),
         }
 
     def list_chungyak_deliveries(

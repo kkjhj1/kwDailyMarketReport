@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 import json
 from pathlib import Path
 import sqlite3
@@ -25,16 +26,22 @@ import uuid
 from chungyak_brief import BOT_ID
 from chungyak_brief.models import (
     AREA_BUCKETS,
+    AccountType,
     ChannelType,
     RegularSubPrefs,
     ChungyakNotice,
     DeliveryStatus,
     HouseType,
     NoticeType,
+    SIDO_CODES,
     UserProfile,
     decimal_text,
+    normalize_sido,
     parse_date,
     to_decimal,
+    validate_birth_year,
+    validate_chungyak_score,
+    validate_recognized_amount,
 )
 
 TS_FMT = "%Y-%m-%d %H:%M:%S"
@@ -126,8 +133,24 @@ REGULAR_SUB_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("sub_general", "ALTER TABLE chungyak_regular_subs ADD COLUMN sub_general INTEGER NOT NULL DEFAULT 1"),
     ("sub_areas_json", "ALTER TABLE chungyak_regular_subs ADD COLUMN sub_areas_json TEXT DEFAULT NULL"),
     ("sub_deadline_d1", "ALTER TABLE chungyak_regular_subs ADD COLUMN sub_deadline_d1 INTEGER NOT NULL DEFAULT 0"),
+    # 정기알림 시장 필터 (NULL = 전국 / 금액 제한 없음). Decimal 은 TEXT 로 저장 (float 금지).
+    ("sub_regions_json", "ALTER TABLE chungyak_regular_subs ADD COLUMN sub_regions_json TEXT DEFAULT NULL"),
+    ("sub_max_price_eok", "ALTER TABLE chungyak_regular_subs ADD COLUMN sub_max_price_eok TEXT DEFAULT NULL"),
 )
-REGULAR_PREF_FIELDS: tuple[str, ...] = ("moosunwi", "public", "general", "areas", "deadline_d1")
+REGULAR_PREF_FIELDS: tuple[str, ...] = (
+    "moosunwi", "public", "general", "areas", "deadline_d1", "regions", "max_price_eok",
+)
+
+# 맞춤 프로필 확장 (출생연도·통장 종류·가점·공공 납입 인정금액). 모두 nullable (unknown != false).
+PROFILE_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("birth_year", "ALTER TABLE chungyak_user_profiles ADD COLUMN birth_year INTEGER DEFAULT NULL"),
+    ("account_type", "ALTER TABLE chungyak_user_profiles ADD COLUMN account_type TEXT DEFAULT NULL"),
+    ("chungyak_score", "ALTER TABLE chungyak_user_profiles ADD COLUMN chungyak_score INTEGER DEFAULT NULL"),
+    (
+        "recognized_amount_manwon",
+        "ALTER TABLE chungyak_user_profiles ADD COLUMN recognized_amount_manwon INTEGER DEFAULT NULL",
+    ),
+)
 
 # 경쟁률 (volatile, excluded from content_hash). Decimal persisted as TEXT (never float).
 NOTICE_MIGRATIONS: tuple[tuple[str, str], ...] = (
@@ -140,9 +163,18 @@ PROFILE_COLUMNS: tuple[str, ...] = (
     "residence_sido", "residence_sigungu", "residence_years", "is_homeless", "is_household_head",
     "account_months", "deposit_manwon", "payment_count", "preferred_regions", "max_price_eok",
     "desired_area_m2", "special_types", "include_officetel", "custom_alert_enabled",
+    "birth_year", "account_type", "chungyak_score", "recognized_amount_manwon",
 )
 _BOOL_COLS = {"is_homeless", "is_household_head", "include_officetel", "custom_alert_enabled"}
-_INT_COLS = {"residence_years", "account_months", "deposit_manwon", "payment_count"}
+_INT_COLS = {
+    "residence_years", "account_months", "deposit_manwon", "payment_count",
+    "birth_year", "chungyak_score", "recognized_amount_manwon",
+}
+_VALIDATORS = {
+    "birth_year": validate_birth_year,
+    "chungyak_score": validate_chungyak_score,
+    "recognized_amount_manwon": validate_recognized_amount,
+}
 _LIST_COLS = {"preferred_regions", "special_types"}
 _DEC_COLS = {"max_price_eok", "desired_area_m2"}
 
@@ -250,6 +282,10 @@ class ChungyakDatabase:
             notice_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(chungyak_notices)").fetchall()}
             for col, ddl in NOTICE_MIGRATIONS:
                 if col not in notice_cols:
+                    conn.execute(ddl)
+            profile_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(chungyak_user_profiles)").fetchall()}
+            for col, ddl in PROFILE_MIGRATIONS:
+                if col not in profile_cols:
                     conn.execute(ddl)
 
     def close(self) -> None:
@@ -394,6 +430,11 @@ class ChungyakDatabase:
     def _encode_profile_value(col: str, value: Any) -> Any:
         if value is None:
             return None
+        if col == "account_type":
+            parsed = AccountType.parse(value)  # invalid -> ValueError (never stored)
+            return None if parsed is None else parsed.value
+        if col in _VALIDATORS:
+            return _VALIDATORS[col](value)  # out of range -> ValueError
         if col in _BOOL_COLS:
             return int(bool(value))
         if col in _INT_COLS:
@@ -412,6 +453,12 @@ class ChungyakDatabase:
             raw = d.get(col)
             if raw is None:
                 kwargs[col] = None
+            elif col == "account_type" or col in _VALIDATORS:
+                # 손상된 값은 미입력(None)으로 취급 — 읽기 경로는 절대 예외를 던지지 않는다.
+                try:
+                    kwargs[col] = AccountType.parse(raw) if col == "account_type" else _VALIDATORS[col](raw)
+                except (TypeError, ValueError):
+                    kwargs[col] = None
             elif col in _BOOL_COLS:
                 kwargs[col] = bool(raw)
             elif col in _INT_COLS:
@@ -464,10 +511,18 @@ class ChungyakDatabase:
         assert profile is not None
         return profile
 
-    def delete_profile(self, chat_id: str) -> bool:
+    def delete_profile(self, chat_id: str, *, include_regular: bool = False) -> bool:
+        """맞춤 프로필만 삭제한다. 정기알림 구독(`chungyak_regular_subs`)은 `include_regular=True` 일 때만 함께 삭제."""
         with self._tx() as conn:
             cur = conn.execute("DELETE FROM chungyak_user_profiles WHERE chat_id = ?", (str(chat_id),))
-            conn.execute("DELETE FROM chungyak_regular_subs WHERE chat_id = ?", (str(chat_id),))
+            if include_regular:
+                conn.execute("DELETE FROM chungyak_regular_subs WHERE chat_id = ?", (str(chat_id),))
+            return cur.rowcount > 0
+
+    def delete_regular_sub(self, chat_id: str) -> bool:
+        """정기알림 구독/필터 행만 삭제 (맞춤 프로필은 유지)."""
+        with self._tx() as conn:
+            cur = conn.execute("DELETE FROM chungyak_regular_subs WHERE chat_id = ?", (str(chat_id),))
             return cur.rowcount > 0
 
     def list_profiles(self) -> list[UserProfile]:
@@ -506,6 +561,32 @@ class ChungyakDatabase:
         areas = [a for a in AREA_BUCKETS if a in {str(x) for x in parsed}]
         return areas or None
 
+    @staticmethod
+    def _normalize_regions(values: Any) -> Optional[list[str]]:
+        """시·도 목록 정규화 (SIDO 코드 순서, 중복 제거). 비어 있으면 None (= 전국)."""
+        if values in (None, ""):
+            return None
+        if isinstance(values, str):
+            values = [values]
+        names = {normalize_sido(v) for v in values}
+        ordered = [name for name in SIDO_CODES.values() if name in names]
+        return ordered or None
+
+    @classmethod
+    def _decode_regions(cls, raw: Any) -> Optional[list[str]]:
+        if raw in (None, ""):
+            return None
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        return cls._normalize_regions(parsed) if isinstance(parsed, list) else None
+
+    @staticmethod
+    def _normalize_price(value: Any) -> Optional[Decimal]:
+        dec = to_decimal(value)
+        return dec if dec is not None and dec > 0 else None
+
     def get_regular_prefs(self, chat_id: str) -> RegularSubPrefs:
         """Regular digest subscription + filters. Missing row -> disabled with legacy defaults."""
         with self._read() as conn:
@@ -521,6 +602,8 @@ class ChungyakDatabase:
             general=bool(d.get("sub_general", 1)),
             areas=self._decode_areas(d.get("sub_areas_json")),
             deadline_d1=bool(d.get("sub_deadline_d1", 0)),
+            regions=self._decode_regions(d.get("sub_regions_json")),
+            max_price_eok=self._normalize_price(d.get("sub_max_price_eok")),
         )
 
     def update_regular_prefs(
@@ -541,6 +624,11 @@ class ChungyakDatabase:
         if "areas" in prefs:
             areas = [a for a in AREA_BUCKETS if a in {str(x) for x in (prefs["areas"] or [])}]
             cols["sub_areas_json"] = json.dumps(areas) if areas else None
+        if "regions" in prefs:
+            regions = self._normalize_regions(prefs["regions"])
+            cols["sub_regions_json"] = json.dumps(regions, ensure_ascii=False) if regions else None
+        if "max_price_eok" in prefs:
+            cols["sub_max_price_eok"] = decimal_text(self._normalize_price(prefs["max_price_eok"]))
         if enabled is not None:
             cols["is_enabled"] = int(bool(enabled))
         with self._tx() as conn:

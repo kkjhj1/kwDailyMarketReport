@@ -6,6 +6,8 @@ screens are edited in place, and the destructive profile reset uses an in-place 
 Alert service ([PROD-LIVE]):
 - CUSTOM_MATCH: profile x open notice -> 3-state eligibility -> `should_notify`; sent immediately, except
   in quiet hours (22:00~07:30 KST) where it is ledgered as QUEUED_MORNING (scheduled 08:00 KST).
+- REGULAR_DAILY: pure market digest filtered only by `RegularSubPrefs` (지역·유형·금액·평형·D-1); it never
+  consults `UserProfile` / `EligibilityEngine`. CUSTOM_MATCH SENT/UNKNOWN still suppresses the same revision.
 - QUEUED_MORNING bundle + REGULAR_DAILY digest are sent only by CRON_TICK inside 08:00 <= now < 08:15 KST.
 - STARTUP_INIT never sends (no compensatory redelivery); due QUEUED_MORNING rows whose window passed are
   closed as FAILED(WINDOW_MISSED).
@@ -41,13 +43,19 @@ from chungyak_brief.models import (
     _SIDO_ALIASES,
     AREA_BUCKET_LABELS,
     AREA_BUCKETS,
+    BIRTH_YEAR_MAX,
+    BIRTH_YEAR_MIN,
+    CHUNGYAK_SCORE_MAX,
+    CHUNGYAK_SCORE_MIN,
     SIDO_CODES,
     SIDO_NAME_TO_CODE,
     SPECIAL_SUPPLY_TYPES,
+    AccountType,
     ChannelType,
     ChungyakNotice,
     DeliveryStatus,
     EligibilityStatus,
+    HouseType,
     RegularSubPrefs,
     TriggerContext,
     UserProfile,
@@ -99,12 +107,17 @@ def is_deadline_d1(notice: ChungyakNotice, today: date) -> bool:
     return notice.receipt_end is not None and notice.receipt_end == today + timedelta(days=1)
 
 
+REGULAR_EXCLUDED_HOUSE_TYPES: frozenset[HouseType] = frozenset({HouseType.OFFICETEL, HouseType.URBAN_LIFE})
+
+
 def filter_regular_notices(
     notices: list[ChungyakNotice], prefs: RegularSubPrefs, today: date
 ) -> list[ChungyakNotice]:
-    """REGULAR_DAILY filter (eligibility is applied afterwards by the caller).
+    """REGULAR_DAILY pure market filter — decoupled from `UserProfile` / `EligibilityEngine`.
 
     - Category: MOOSUNWI -> `moosunwi`, PUBLIC -> `public`, APT_GENERAL/IMUI/CANCEL_RE -> `general`.
+    - Region: `regions=None` -> 전국; otherwise notice `region_sido` must be selected (unknown region kept).
+    - Price: `max_price_eok=None` -> 제한없음; otherwise notice `min_price_eok <= max` (unpublished price kept).
     - Area: `areas=None` -> all; otherwise the notice's min~max area span must touch a selected bucket
       (~59: <60, 84: 60~85, 85+: >85). Unknown area is never excluded (unknown != false).
     - D-1 (`deadline_d1`) is additive, never a narrowing filter on top of categories:
@@ -115,7 +128,9 @@ def filter_regular_notices(
     any_category = prefs.moosunwi or prefs.public or prefs.general
     picked = []
     for n in notices:
-        if not prefs.wants_area(n):
+        if n.house_type in REGULAR_EXCLUDED_HOUSE_TYPES:
+            continue  # 정기 다이제스트는 아파트 공고만 (오피스텔·도시형은 맞춤 옵트인 전용)
+        if not (prefs.wants_area(n) and prefs.wants_region(n) and prefs.wants_price(n)):
             continue
         if any_category:
             if prefs.wants_type(n.notice_type):
@@ -143,6 +158,14 @@ _RE_MONTHS = re.compile(r"(?<![\d.])(\d{1,3})\s*개월")
 _RE_YEARS = re.compile(r"(?<![\d.])(\d{1,2})\s*년")
 _RE_PYEONG = re.compile(r"(?<![\d.])(\d{1,3})\s*평")
 _RE_AREA = re.compile(r"(?<![\d.])(\d{2,3})(?:\.\d+)?\s*(?:㎡|m²|m2|제곱미터|형|타입)?\s*(\+|이상|초과)?(?![\d.])")
+# 맞춤 프로필 전용 항목 (면적/기간 패턴보다 먼저 추출해 숫자가 오인되지 않게 한다)
+_RE_BIRTH = re.compile(r"(?<![\d.])(\d{4}|\d{2})\s*년\s*생")
+_RE_SCORE = re.compile(r"가점\s*(\d{1,2})(?![\d.])\s*점?")
+_RE_RAMT = re.compile(r"인정\s*금액\s*(\d{1,6})(?![\d.])\s*만?\s*원?")
+_ACCOUNT_TERMS: tuple[tuple[str, str], ...] = (
+    ("주택청약종합저축", "COMPREHENSIVE"), ("종합저축", "COMPREHENSIVE"), ("종합통장", "COMPREHENSIVE"),
+    ("청약저축", "SAVINGS"), ("청약예금", "DEPOSIT"), ("청약부금", "INSTALLMENT"),
+)
 
 
 def _area_to_bucket(value: int, plus: bool = False) -> Optional[str]:
@@ -169,7 +192,9 @@ def parse_condition_text(text: str) -> dict[str, Any]:
 
     Keys (present only when recognized): preferred_regions (list[str], [] = 전국), areas (list[str] buckets),
     max_price_eok (Decimal), is_homeless, is_household_head (bool), account_months (int),
-    special_types (list[str]), moosunwi_only (True). Unrecognized text -> {}.
+    special_types (list[str]), moosunwi_only (True), birth_year (int, "1990년생"), chungyak_score (int, "가점 65"),
+    recognized_amount_manwon (int, "인정금액 1200만"), account_type (str enum value, "청약예금").
+    Unrecognized text -> {}.
     """
     raw = str(text or "").strip()
     if not raw or raw.startswith("/") or len(raw) > 300:
@@ -208,6 +233,31 @@ def parse_condition_text(text: str) -> dict[str, Any]:
         v = int(m.group(1))
         if 1 <= v <= 30 and "account_months" not in out:
             out["account_months"] = v * 12
+
+    def _birth(m: re.Match[str]) -> None:
+        raw_year = m.group(1)
+        year = int(raw_year)
+        if len(raw_year) == 2:
+            year += 2000 if year <= 25 else 1900
+        if BIRTH_YEAR_MIN <= year <= BIRTH_YEAR_MAX:
+            out["birth_year"] = year
+
+    def _score(m: re.Match[str]) -> None:
+        v = int(m.group(1))
+        if CHUNGYAK_SCORE_MIN <= v <= CHUNGYAK_SCORE_MAX:
+            out["chungyak_score"] = v
+
+    def _ramt(m: re.Match[str]) -> None:
+        out["recognized_amount_manwon"] = int(m.group(1))
+
+    for term, code in _ACCOUNT_TERMS:  # longest/most specific first ("주택청약종합저축" before "청약저축")
+        if term in work:
+            out.setdefault("account_type", code)
+            work = work.replace(term, " ")
+
+    _take(_RE_BIRTH, _birth)
+    _take(_RE_SCORE, _score)
+    _take(_RE_RAMT, _ramt)
 
     areas: set[str] = set()
 
@@ -426,17 +476,15 @@ class ChungyakAlertService:
         for chat_id in self.db.list_regular_sub_chat_ids():
             if chat_id not in active:
                 continue
-            profile = self.db.get_profile(chat_id) or UserProfile(chat_id=chat_id)
+            # 정기알림 = 순수 시장 다이제스트: RegularSubPrefs 만으로 거른다. UserProfile 자격 판정(INELIGIBLE 제외)이나
+            # 관심지역·예산은 절대 사용하지 않는다 (맞춤알림과 역할 분리). 자격 배지도 붙이지 않는다 (result=None).
             prefs = self.db.get_regular_prefs(chat_id)
             candidates = filter_regular_notices(notices, prefs, today)
             picked: list[tuple[ChungyakNotice, Any]] = []
             for notice in candidates:
-                result = self.engine.evaluate(notice, profile)
-                if result.status == EligibilityStatus.INELIGIBLE:
-                    continue
                 if self.db.is_notice_delivered(chat_id, notice.notice_key, notice.content_hash):
                     continue  # CUSTOM_MATCH (or earlier digest) already SENT/UNKNOWN/queued -> suppress
-                picked.append((notice, result))
+                picked.append((notice, None))
                 if len(picked) >= DAILY_DIGEST_LIMIT:
                     break
             if not picked:
@@ -516,6 +564,21 @@ DEPOSIT_CHOICES = [("200만", "200"), ("300만", "300"), ("600만", "600"), ("10
 PAYMENT_CHOICES = [("6회 미만", "0"), ("6~11회", "6"), ("12~23회", "12"), ("24회+", "24")]
 PRICE_CHOICES = [("3억", "3"), ("5억", "5"), ("7억", "7"), ("10억", "10"), ("15억", "15")]
 YEARS_CHOICES = [("1년 미만", "0"), ("1~2년", "1"), ("2년+", "2")]
+# 통장 종류: 1글자 ASCII 코드 (callback `cy:at:<C|S|D|I|U>`)
+ACCOUNT_TYPE_CODES: dict[str, AccountType] = {
+    "C": AccountType.COMPREHENSIVE, "S": AccountType.SAVINGS, "D": AccountType.DEPOSIT, "I": AccountType.INSTALLMENT,
+}
+ACCOUNT_TYPE_HINTS: dict[AccountType, str] = {
+    AccountType.COMPREHENSIVE: "공공·민영 모두",
+    AccountType.SAVINGS: "공공분양만",
+    AccountType.DEPOSIT: "민영만",
+    AccountType.INSTALLMENT: "민영 85㎡ 이하만",
+}
+SCORE_BANDS = (10, 20, 30, 40, 50, 60, 70, 80)         # `cy:sc:<n>` (정확한 점수는 ± 버튼 / 채팅 "가점 65")
+BIRTH_DECADES = (1960, 1970, 1980, 1990, 2000)          # `cy:by:<yyyy>` (± 버튼 / 채팅 "1990년생")
+RAMT_CHOICES = [("300만", "300"), ("600만", "600"), ("1000만", "1000"), ("1500만", "1500"), ("2000만", "2000"),
+                ("3000만+", "3000")]                    # `cy:ram:<n>` (채팅 "인정금액 1200만")
+REGULAR_PRICE_CHOICES = PRICE_CHOICES                   # `cy:rp:<n|U>`
 PRESETS: dict[str, tuple[str, str]] = {
     "mo": ("🎰 줍줍·무순위만", "08:00 정기 알림을 무순위(줍줍)만 받도록 켜요."),
     "nw": ("💍 신혼·생애최초", "무주택 + 신혼부부·생애최초 특공을 추가해요."),
@@ -524,16 +587,19 @@ PRESETS: dict[str, tuple[str, str]] = {
 REGULAR_TYPE_TOGGLES: dict[str, str] = {"m": "moosunwi", "p": "public", "g": "general", "d": "deadline_d1"}
 HELP_TEXT = (
     "🏠 <b>청약 알림봇 안내</b>\n"
-    "⚙️ /start · /custom — 내 맞춤 조건 설정\n"
+    "🏠 /start — 홈 (정기·맞춤 알림 선택)\n"
+    "📰 /regular — 정기알림: 08:00 시장 공고 다이제스트 (지역·유형·금액·평형)\n"
+    "🎯 /custom — 맞춤알림: 내 자격(통장·가점·거주지 등) 기준 즉시 알림\n"
     "📋 /today — 오늘 진행중 공고\n"
-    "📰 /regular — 08:00 정기 다이제스트\n"
     "📅 /cal — 청약 캘린더 (접수·마감·발표)\n"
     "🔔 /settings — 알림 설정\n"
     "🌙 22:00~07:30 맞춤 알림은 08:00에 모아 보내요.\n"
     + DISCLAIMER
 )
 LOCKED_TEXT = "🔒 청약 알림봇 구독 후 이용할 수 있어요. 메뉴봇에서 구독해 주세요."
-COMMANDS_HOME = ("/start", "/custom", "/profile", "/프로필", "/조건", "/맞춤")
+COMMANDS_HUB = ("/start",)
+COMMANDS_CUSTOM = ("/custom", "/profile", "/프로필", "/조건", "/맞춤")
+COMMANDS_HOME = COMMANDS_HUB + COMMANDS_CUSTOM  # backward-compat alias (all "home-ish" commands)
 COMMANDS_TODAY = ("/today", "/list", "/공고", "/오늘")
 COMMANDS_REGULAR = ("/regular", "/정기")
 COMMANDS_CAL = ("/cal", "/일정", "/캘린더")
@@ -649,9 +715,12 @@ class ChungyakInteractiveBot:
             self.channel.send_message(chat_id, esc(LOCKED_TEXT))
             return "locked"
         cmd = text.split()[0].lower().split("@")[0]
-        if cmd in COMMANDS_HOME:
+        if cmd in COMMANDS_HUB:
             profile = self.db.ensure_profile(chat_id)
             html_text, markup = self.render_home(profile)
+        elif cmd in COMMANDS_CUSTOM:
+            profile = self.db.ensure_profile(chat_id)
+            html_text, markup = self.render_custom(profile)
         elif cmd in COMMANDS_TODAY:
             html_text, markup = self.render_list(self.db.get_profile(chat_id) or UserProfile(chat_id=chat_id))
         elif cmd in COMMANDS_REGULAR:
@@ -689,6 +758,43 @@ class ChungyakInteractiveBot:
 
         if action == "home":
             view = self.render_home(profile)
+        elif action == "custom":
+            view = self.render_custom(profile)
+        elif action == "regular":
+            view = self.render_regular(profile)
+        elif action == "at":
+            atype = ACCOUNT_TYPE_CODES.get(arg)
+            if atype is not None or arg == "U":
+                profile = self.db.update_profile(chat_id, account_type=atype)
+            view = self.render_advanced(profile)
+        elif action == "sc":
+            score = self._ranged_int_or_none(arg, CHUNGYAK_SCORE_MIN, CHUNGYAK_SCORE_MAX)
+            if score is not None or arg == "U":
+                profile = self.db.update_profile(chat_id, chungyak_score=score)
+            view = self.render_question(profile, "score")  # ± 미세 조정을 위해 같은 화면 유지
+        elif action == "by":
+            year = self._ranged_int_or_none(arg, BIRTH_YEAR_MIN, BIRTH_YEAR_MAX)
+            if year is not None or arg == "U":
+                profile = self.db.update_profile(chat_id, birth_year=year)
+            view = self.render_question(profile, "birth")
+        elif action == "ram":
+            if arg == "U" or arg in {v for _, v in RAMT_CHOICES}:
+                profile = self.db.update_profile(chat_id, recognized_amount_manwon=self._int_or_none(arg))
+            view = self.render_advanced(profile)
+        elif action == "rr":
+            if arg == "X":
+                self.db.update_regular_prefs(chat_id, regions=None)
+            elif arg in SIDO_CODES:
+                cur_regions = set(self.db.get_regular_prefs(chat_id).regions or [])
+                cur_regions.symmetric_difference_update({SIDO_CODES[arg]})
+                self.db.update_regular_prefs(chat_id, regions=sorted(cur_regions) or None)
+            view = self.render_regular_regions(chat_id)  # 여러 지역 토글을 위해 같은 화면 유지
+        elif action == "rp":
+            if arg == "U" or arg in {v for _, v in REGULAR_PRICE_CHOICES}:
+                self.db.update_regular_prefs(chat_id, max_price_eok=None if arg == "U" else to_decimal(arg))
+                view = self.render_regular(profile)
+            else:
+                view = self.render_regular_price(chat_id)
         elif action == "adv":
             view = self.render_advanced(profile)
         elif action == "ask":
@@ -739,30 +845,32 @@ class ChungyakInteractiveBot:
         elif action == "w3":
             if arg == "U" or arg in SIDO_CODES:
                 profile = self.db.update_profile(chat_id, residence_sido=SIDO_CODES.get(arg))
-                home_text, home_kb = self.render_home(profile)
+                home_text, home_kb = self.render_custom(profile)
                 view = ("✅ <b>빠른 설정 완료!</b> 맞는 공고가 나오면 알려드릴게요.\n\n" + home_text, home_kb)
             else:
                 view = self.render_wizard(profile, "3")
         elif action == "pre":
             if arg in PRESETS:
                 profile = self._apply_preset(chat_id, profile, arg)
-                home_text, home_kb = self.render_home(profile)
+                home_text, home_kb = self.render_custom(profile)
                 view = (f"✅ <b>{esc(PRESETS[arg][0])}</b> 프리셋을 적용했어요.\n\n" + home_text, home_kb)
             else:
                 view = self.render_presets()
-        elif action == "save":
+        elif action in ("save", "savr"):
             parsed = _draft_pop(chat_id, arg, self.draft_clock())
             if parsed is None:
-                home_text, home_kb = self.render_home(profile)
+                home_text, home_kb = self.render_custom(profile)
                 view = ("⌛ <b>저장할 수 없는 요청이에요.</b> (만료되었거나 이미 처리됨) 다시 입력해 주세요.\n\n"
                         + home_text, home_kb)
             else:
-                profile = self._apply_parsed(chat_id, profile, parsed)
-                home_text, home_kb = self.render_home(profile)
-                view = ("✅ <b>조건을 저장했어요.</b>\n\n" + home_text, home_kb)
+                # `save` = 맞춤 프로필만, `savr` = 사용자가 명시적으로 "정기알림에도 적용"을 고른 경우에만 정기 필터 변경
+                profile = self._apply_parsed(chat_id, profile, parsed, apply_regular=(action == "savr"))
+                home_text, home_kb = self.render_custom(profile)
+                done = "✅ <b>조건을 저장했어요.</b>" + (" 📰 정기알림에도 적용했어요." if action == "savr" else "")
+                view = (done + "\n\n" + home_text, home_kb)
         elif action == "cancel":
             _draft_pop(chat_id, arg, self.draft_clock())
-            home_text, home_kb = self.render_home(profile)
+            home_text, home_kb = self.render_custom(profile)
             view = ("↩️ 입력을 취소했어요. 저장된 조건은 그대로예요.\n\n" + home_text, home_kb)
         elif action == "rt":
             field_name = REGULAR_TYPE_TOGGLES.get(arg)
@@ -830,14 +938,15 @@ class ChungyakInteractiveBot:
             view = self.render_settings(profile)
         elif action == "reset":
             if arg == "do":
-                self.db.delete_profile(chat_id)
+                self.db.delete_profile(chat_id)  # 맞춤 프로필만 삭제 — 정기알림 구독/필터는 유지
                 profile = self.db.ensure_profile(chat_id)
-                home_text, home_kb = self.render_home(profile)
-                view = ("🧹 <b>조건이 초기화되었어요.</b>\n" + home_text, home_kb)
+                home_text, home_kb = self.render_custom(profile)
+                view = ("🧹 <b>맞춤 조건이 초기화되었어요.</b> 📰 정기알림 설정은 그대로예요.\n" + home_text, home_kb)
             else:
                 view = (
-                    "⚠️ <b>내 청약 조건을 모두 삭제할까요?</b>\n정기·맞춤 알림 설정도 함께 초기화됩니다.",
-                    {"inline_keyboard": [[_btn("✅ 삭제", "cy:reset:do"), _btn("↩️ 취소", "cy:home")]]},
+                    "⚠️ <b>내 맞춤 조건을 모두 삭제할까요?</b>\n"
+                    "🎯 맞춤알림 자격 정보만 지워지고, 📰 정기알림 설정은 그대로 유지됩니다.",
+                    {"inline_keyboard": [[_btn("✅ 삭제", "cy:reset:do"), _btn("↩️ 취소", "cy:custom")]]},
                 )
         if view is None:
             view = self.render_home(profile)
@@ -859,25 +968,40 @@ class ChungyakInteractiveBot:
             return self.db.update_profile(chat_id, **fields)
         return profile
 
-    def _apply_parsed(self, chat_id: str, profile: UserProfile, parsed: dict[str, Any]) -> UserProfile:
-        """Saves a confirmed one-line draft. Regions replace (전국 clears), special types merge."""
+    def _apply_parsed(
+        self, chat_id: str, profile: UserProfile, parsed: dict[str, Any], *, apply_regular: bool = False
+    ) -> UserProfile:
+        """Saves a confirmed one-line draft into the custom `UserProfile` only. Regions replace (전국 clears),
+        special types merge. 정기알림 필터(평형·무순위만)는 `apply_regular=True` (사용자가 명시 선택) 일 때만 바뀐다."""
         fields: dict[str, Any] = {}
         if "preferred_regions" in parsed:
             fields["preferred_regions"] = list(parsed["preferred_regions"]) or None
-        for key in ("max_price_eok", "is_homeless", "is_household_head", "account_months"):
+        for key in (
+            "max_price_eok", "is_homeless", "is_household_head", "account_months",
+            "birth_year", "chungyak_score", "recognized_amount_manwon", "account_type",
+        ):
             if key in parsed:
                 fields[key] = parsed[key]
         if parsed.get("special_types"):
             fields["special_types"] = sorted(set(profile.special_types or []) | set(parsed["special_types"]))
-        if "areas" in parsed:
-            self.db.update_regular_prefs(chat_id, areas=parsed["areas"])
-        if parsed.get("moosunwi_only"):
-            self.db.update_regular_prefs(chat_id, enabled=True, moosunwi=True, public=False, general=False)
+        if apply_regular:
+            if "areas" in parsed:
+                self.db.update_regular_prefs(chat_id, areas=parsed["areas"])
+            if parsed.get("moosunwi_only"):
+                self.db.update_regular_prefs(chat_id, enabled=True, moosunwi=True, public=False, general=False)
         return self.db.update_profile(chat_id, **fields) if fields else profile
 
     @staticmethod
     def _int_or_none(arg: str) -> Optional[int]:
         return int(arg) if arg.isdigit() else None
+
+    @staticmethod
+    def _ranged_int_or_none(arg: str, lo: int, hi: int) -> Optional[int]:
+        """ASCII digits within [lo, hi] -> int, otherwise None (callback args are never trusted)."""
+        if not (arg.isascii() and arg.isdigit()) or len(arg) > 4:
+            return None
+        value = int(arg)
+        return value if lo <= value <= hi else None
 
     @staticmethod
     def _bool_or_none(arg: str) -> Optional[bool]:
@@ -899,37 +1023,90 @@ class ChungyakInteractiveBot:
             f"🗺 관심지역 <b>{esc(regions)}</b>",
         ]
 
+    @staticmethod
+    def _qualification_lines(p: UserProfile) -> list[str]:
+        """맞춤알림 자격 요약: 나이(출생연도)·통장종류·가점·인정금액(공공)·예치금(민영)·거주지·특공."""
+        atype = "미입력" if p.account_type is None else p.account_type.label
+        birth = "미입력" if p.birth_year is None else f"{p.birth_year}년생"
+        score = "미입력" if p.chungyak_score is None else f"{p.chungyak_score}점"
+        ramt = "미입력" if p.recognized_amount_manwon is None else f"{p.recognized_amount_manwon}만"
+        dep = "미입력" if p.deposit_manwon is None else f"{p.deposit_manwon}만"
+        specials = ", ".join(SPECIAL_LABELS.get(s, s) for s in (p.special_types or [])) or "없음/미입력"
+        return [
+            f"🎂 나이 <b>{esc(birth)}</b> · 📒 통장 <b>{esc(atype)}</b>",
+            f"🏅 가점 <b>{esc(score)}</b> · 🏛 인정금액(공공) <b>{esc(ramt)}</b> · 💵 예치금(민영) <b>{esc(dep)}</b>",
+            f"📍 거주지 <b>{esc(p.residence_sido or '미입력')}</b> · 🏚 무주택 <b>{esc(_yn(p.is_homeless))}</b>",
+            f"🎁 특공 <b>{esc(specials)}</b>",
+        ]
+
+    @staticmethod
+    def _regular_summary(prefs: RegularSubPrefs) -> str:
+        types = [label for label, on in (("무순위", prefs.moosunwi), ("공공", prefs.public), ("일반", prefs.general)) if on]
+        regions = ", ".join(prefs.regions) if prefs.regions else "전국"
+        price = "제한없음" if prefs.max_price_eok is None else decimal_text(prefs.max_price_eok) + "억 이하"
+        return f"{regions} · {'/'.join(types) or '유형 없음'} · {price}"
+
     def render_home(self, profile: UserProfile) -> tuple[str, dict[str, Any]]:
+        """/start · cy:home — Role Hub: 정기알림(시장 다이제스트) vs 맞춤알림(내 자격) 분리 진입."""
+        p = profile
+        prefs = self.db.get_regular_prefs(p.chat_id)
+        lines = [
+            "🏠 <b>청약 알림봇</b> · 두 가지 알림을 따로 설정해요",
+            f"📰 <b>정기알림</b> <b>{'ON' if prefs.is_enabled else 'OFF'}</b> — 매일 08:00 시장 공고 모아보기",
+            f"   └ {esc(self._regular_summary(prefs))}",
+            f"🎯 <b>맞춤알림</b> <b>{'ON' if p.alerts_on else 'OFF'}</b> — 내 자격에 맞는 공고 즉시 알림",
+            f"   └ {'조건 미입력' if p.is_empty() else '조건 입력됨'}"
+            + (f" · 📒 {esc(p.account_type.label)}" if p.account_type is not None else ""),
+        ]
+        if p.is_empty():
+            lines.append("🟡 맞춤알림은 <b>30초 빠른 설정</b>부터 해보세요.")
+        kb = [
+            [_btn("📰 정기알림 설정", "cy:regular"), _btn("🎯 맞춤알림 설정", "cy:custom")],
+            [_btn("📋 오늘 공고", "cy:list"), _btn("📅 청약 캘린더", "cy:cal:0:a")],
+            [_btn("🔔 알림·초기화", "cy:set")],
+        ]
+        return "\n".join(lines), {"inline_keyboard": kb}
+
+    def render_custom(self, profile: UserProfile) -> tuple[str, dict[str, Any]]:
+        """/custom · cy:custom — 맞춤알림: 개인 자격 요약 + 설정 진입."""
         p = profile
         regions = ", ".join(p.preferred_regions) if p.preferred_regions else "전국"
         budget = "제한없음" if p.max_price_eok is None else decimal_text(p.max_price_eok) + "억 이하"
-        reg_on = self.db.get_regular_sub(p.chat_id) is True
         lines = [
-            "🏠 <b>내 청약 조건</b>",
+            f"🎯 <b>맞춤알림</b> <b>{'ON' if p.alerts_on else 'OFF'}</b> · 내 자격 기준 즉시 알림",
+            *self._qualification_lines(p),
             f"🗺 관심 <b>{esc(regions)}</b> · 💰 <b>{esc(budget)}</b>",
-            f"📍 거주 <b>{esc(p.residence_sido or '미입력')}</b> · 🏚 무주택 <b>{esc(_yn(p.is_homeless))}</b>",
-            f"🔔 맞춤 <b>{'ON' if p.alerts_on else 'OFF'}</b> · 📰 정기 <b>{'ON' if reg_on else 'OFF'}</b>",
         ]
         if p.is_empty():
             lines.append("🟡 <b>30초 빠른 설정</b>부터 해보세요. 조건이 많을수록 판정이 정확해져요.")
-        lines.append("💬 채팅으로 <i>서울 84 9억 무주택</i> 처럼 보내도 돼요.")
+        lines.append("💬 채팅으로 <i>서울 무주택 청약예금 가점 60 1990년생</i> 처럼 보내도 돼요.")
         kb = [
             [_btn("⚡ 30초 빠른 설정", "cy:wiz:1"), _btn("🎯 원클릭 프리셋", "cy:pre:menu")],
-            [_btn("📰 정기 알림 설정", "cy:regv"), _btn("📋 진행중 공고", "cy:list")],
-            [_btn("⚙️ 상세 조건 더 입력", "cy:adv"), _btn("🔔 알림·초기화", "cy:set")],
-            [_btn("📅 청약 캘린더", "cy:cal:0:a")],
+            [_btn("⚙️ 상세 조건 입력", "cy:adv"), _btn("📋 맞춤 공고", "cy:list")],
+            [_btn("🏠 홈", "cy:home")],
         ]
         return "\n".join(lines), {"inline_keyboard": kb}
 
     def render_advanced(self, profile: UserProfile) -> tuple[str, dict[str, Any]]:
         lines = ["⚙️ <b>상세 조건</b> · 항목을 눌러 바꾸세요"] + self._profile_lines(profile)
+        p = profile
+        lines.append(
+            f"🎂 출생 <b>{esc('미입력' if p.birth_year is None else str(p.birth_year) + '년')}</b>"
+            f" · 📒 종류 <b>{esc('미입력' if p.account_type is None else p.account_type.label)}</b>"
+        )
+        lines.append(
+            f"🏅 가점 <b>{esc('미입력' if p.chungyak_score is None else str(p.chungyak_score) + '점')}</b>"
+            f" · 🏛 인정금액 <b>{esc('미입력' if p.recognized_amount_manwon is None else str(p.recognized_amount_manwon) + '만')}</b>"
+        )
         kb = [
+            [_btn("📒 통장종류", "cy:ask:atype"), _btn("🏅 가점", "cy:ask:score")],
+            [_btn("🏛 인정금액", "cy:ask:ramt"), _btn("🎂 출생연도", "cy:ask:birth")],
             [_btn("📍 거주지", "cy:ask:sido"), _btn("⏳ 거주기간", "cy:ask:ry")],
             [_btn("🏚 무주택", "cy:ask:hl"), _btn("👤 세대주", "cy:ask:hh")],
-            [_btn("📒 통장기간", "cy:ask:acct"), _btn("💵 예치금", "cy:ask:dep")],
+            [_btn("📆 통장기간", "cy:ask:acct"), _btn("💵 예치금", "cy:ask:dep")],
             [_btn("🧾 납입횟수", "cy:ask:pay"), _btn("💰 예산", "cy:ask:price")],
             [_btn("🎁 특별공급", "cy:ask:sp"), _btn("🗺 관심지역", "cy:ask:rg")],
-            [_btn("⬅️ 내 조건", "cy:home")],
+            [_btn("⬅️ 맞춤알림", "cy:custom")],
         ]
         return "\n".join(lines), {"inline_keyboard": kb}
 
@@ -937,7 +1114,7 @@ class ChungyakInteractiveBot:
         lines = ["🎯 <b>원클릭 프리셋</b> · 기존 조건은 지우지 않고 더해요"]
         lines += [f"{esc(label)} — {esc(desc)}" for label, desc in PRESETS.values()]
         kb = [[_btn(label, f"cy:pre:{key}")] for key, (label, _desc) in PRESETS.items()]
-        kb.append([_btn("⬅️ 내 조건", "cy:home")])
+        kb.append([_btn("⬅️ 맞춤알림", "cy:custom")])
         return "\n".join(lines), {"inline_keyboard": kb}
 
     def render_wizard(self, profile: UserProfile, step: str) -> tuple[str, dict[str, Any]]:
@@ -960,7 +1137,7 @@ class ChungyakInteractiveBot:
             for i in range(0, len(codes), 4)
         ]
         rows.append([_btn("🌏 전국", "cy:w1:X"), _btn("다음 →", "cy:wiz:2")])
-        rows.append([_btn("⬅️ 내 조건", "cy:home")])
+        rows.append([_btn("⬅️ 맞춤알림", "cy:custom")])
         picked = ", ".join(sorted(chosen, key=lambda s: list(SIDO_NAME_TO_CODE).index(s) if s in SIDO_NAME_TO_CODE else 99))
         return (f"⚡ <b>빠른 설정 1/3</b> · 🗺 관심 지역 (여러 개 선택)\n선택: <b>{esc(picked or '전국')}</b>",
                 {"inline_keyboard": rows})
@@ -983,8 +1160,21 @@ class ChungyakInteractiveBot:
             lines.append(f"🎁 특공 추가 <b>{esc(', '.join(SPECIAL_LABELS.get(s, s) for s in parsed['special_types']))}</b>")
         if parsed.get("moosunwi_only"):
             lines.append("🎰 정기 알림 <b>무순위(줍줍)만</b> 켜기")
+        if "birth_year" in parsed:
+            lines.append(f"🎂 출생 <b>{esc(parsed['birth_year'])}년</b>")
+        if "account_type" in parsed:
+            lines.append(f"📒 통장 종류 <b>{esc(AccountType(parsed['account_type']).label)}</b>")
+        if "chungyak_score" in parsed:
+            lines.append(f"🏅 가점 <b>{esc(parsed['chungyak_score'])}점</b>")
+        if "recognized_amount_manwon" in parsed:
+            lines.append(f"🏛 인정금액(공공) <b>{esc(parsed['recognized_amount_manwon'])}만</b>")
+        has_regular = "areas" in parsed or bool(parsed.get("moosunwi_only"))
+        if has_regular:
+            lines.append("📰 <i>(정기)</i> 항목은 <b>정기알림에도 적용</b>을 눌러야 바뀌어요.")
         lines.append(f"⏳ 아직 저장 전이에요. {DRAFT_TTL_SECONDS // 60}분 안에 눌러주세요.")
-        kb = [[_btn("✅ 이대로 저장", f"cy:save:{nonce}"), _btn("↩️ 취소", f"cy:cancel:{nonce}")]]
+        kb = [[_btn("✅ 맞춤에 저장", f"cy:save:{nonce}"), _btn("↩️ 취소", f"cy:cancel:{nonce}")]]
+        if has_regular:
+            kb.insert(1, [_btn("✅ 저장 + 정기알림에도 적용", f"cy:savr:{nonce}")])
         return "\n".join(lines), {"inline_keyboard": kb}
 
     def render_question(self, profile: UserProfile, field: str) -> tuple[str, dict[str, Any]]:
@@ -1012,6 +1202,54 @@ class ChungyakInteractiveBot:
             ]
             rows.append([_btn("🚫 해당 없음", "cy:sp:X")] + back)
             return "🎁 <b>해당하는 특별공급</b>을 눌러 켜고 끄세요.", {"inline_keyboard": rows}
+        if field == "atype":
+            cur_at = profile.account_type
+            rows = [
+                [_btn(("✅ " if cur_at == at else "") + at.label, f"cy:at:{code}")]
+                for code, at in ACCOUNT_TYPE_CODES.items()
+            ]
+            rows.append([_btn("❔ 모름", "cy:at:U")] + back)
+            hints = " · ".join(f"{at.label}={ACCOUNT_TYPE_HINTS[at]}" for at in ACCOUNT_TYPE_CODES.values())
+            return f"📒 <b>청약통장 종류</b>를 골라주세요.\nℹ️ {esc(hints)}", {"inline_keyboard": rows}
+        if field == "score":
+            cur = profile.chungyak_score
+            bands = [_btn(("✅ " if cur is not None and cur // 10 * 10 == b else "") + f"{b}점대", f"cy:sc:{b}")
+                     for b in SCORE_BANDS]
+            rows = [bands[i:i + 4] for i in range(0, len(bands), 4)]
+            if cur is not None:
+                step_row = [
+                    _btn(f"{d:+d}", f"cy:sc:{cur + d}") for d in (-5, -1, 1, 5)
+                    if CHUNGYAK_SCORE_MIN <= cur + d <= CHUNGYAK_SCORE_MAX
+                ]
+                if step_row:
+                    rows.append(step_row)
+            rows.append([_btn("❔ 모름", "cy:sc:U")] + back)
+            now_txt = "미입력" if cur is None else f"{cur}점"
+            return (f"🏅 <b>청약 가점</b> (0~84점) · 지금 <b>{esc(now_txt)}</b>\n"
+                    "점수대를 고른 뒤 ± 버튼으로 맞추거나, 채팅으로 <i>가점 65</i> 라고 보내세요.\n"
+                    "ℹ️ 가점은 참고 표시용이며 알림을 거르지 않아요.", {"inline_keyboard": rows})
+        if field == "birth":
+            cur = profile.birth_year
+            rows = [[_btn(("✅ " if cur is not None and cur // 10 * 10 == y else "") + f"{y}년대", f"cy:by:{y}")
+                     for y in BIRTH_DECADES[i:i + 3]] for i in range(0, len(BIRTH_DECADES), 3)]
+            if cur is not None:
+                step_row = [
+                    _btn(f"{d:+d}", f"cy:by:{cur + d}") for d in (-5, -1, 1, 5)
+                    if BIRTH_YEAR_MIN <= cur + d <= BIRTH_YEAR_MAX
+                ]
+                if step_row:
+                    rows.append(step_row)
+            rows.append([_btn("❔ 모름", "cy:by:U")] + back)
+            now_txt = "미입력" if cur is None else f"{cur}년"
+            return (f"🎂 <b>출생연도</b> · 지금 <b>{esc(now_txt)}</b>\n"
+                    "연대를 고른 뒤 ± 버튼으로 맞추거나, 채팅으로 <i>1990년생</i> 이라고 보내세요.",
+                    {"inline_keyboard": rows})
+        if field == "ramt":
+            rows = [[_btn(label, f"cy:ram:{val}") for label, val in RAMT_CHOICES[i:i + 3]]
+                    for i in range(0, len(RAMT_CHOICES), 3)]
+            rows.append([_btn("❔ 모름", "cy:ram:U")] + back)
+            return ("🏛 <b>공공분양 납입 인정금액</b> (예치금과 별개)\n"
+                    "정확한 금액은 채팅으로 <i>인정금액 1200만</i> 이라고 보내세요.", {"inline_keyboard": rows})
         choices: dict[str, tuple[str, str, list[tuple[str, str]]]] = {
             "ry": ("⏳ <b>현 거주지 연속 거주기간</b>", "ry", YEARS_CHOICES),
             "hl": ("🏚 <b>세대원 전원 무주택</b>인가요?", "hl", [("예", "Y"), ("아니오", "N")]),
@@ -1134,7 +1372,7 @@ class ChungyakInteractiveBot:
             [_btn(f"📰 정기 {'끄기' if reg_on else '켜기'}", f"cy:reg:{'off' if reg_on else 'on'}")],
             [_btn(f"🎯 맞춤 {'끄기' if alert_on else '켜기'}", f"cy:alert:{'off' if alert_on else 'on'}")],
             [_btn(f"🏢 오피스텔 {'제외' if ofc_on else '포함'}", f"cy:ofc:{'off' if ofc_on else 'on'}")],
-            [_btn("🧹 조건 초기화", "cy:reset:ask"), _btn("⬅️ 내 조건", "cy:home")],
+            [_btn("🧹 맞춤 조건 초기화", "cy:reset:ask"), _btn("🏠 홈", "cy:home")],
         ]
         return text, {"inline_keyboard": kb}
 
@@ -1143,12 +1381,15 @@ class ChungyakInteractiveBot:
         reg_on = prefs.is_enabled
         types = [label for label, on in (("무순위", prefs.moosunwi), ("공공", prefs.public), ("일반APT", prefs.general)) if on]
         areas = ", ".join(AREA_BUCKET_LABELS[a] for a in prefs.areas) if prefs.areas else "전체"
+        regions = ", ".join(prefs.regions) if prefs.regions else "전국"
+        price = "제한없음" if prefs.max_price_eok is None else decimal_text(prefs.max_price_eok) + "억 이하"
         lines = [
-            "📰 <b>08:00 정기 청약 다이제스트</b>",
+            "📰 <b>정기알림</b> · 08:00 시장 공고 다이제스트",
             f"📬 현재 상태 <b>{'ON' if reg_on else 'OFF'}</b>",
-            f"🗂 유형 <b>{esc(', '.join(types) or '없음')}</b> · 면적 <b>{esc(areas)}</b>"
+            f"🗺 지역 <b>{esc(regions)}</b> · 💰 금액 <b>{esc(price)}</b>",
+            f"🗂 유형 <b>{esc(', '.join(types) or '없음')}</b> · 평형 <b>{esc(areas)}</b>"
             + (" · ⏰ <b>마감 D-1</b>" if prefs.deadline_d1 else ""),
-            f"🗓 매일 08:00 최대 <b>{DAILY_DIGEST_LIMIT}</b>건 (자격 미달 제외, 이미 받은 공고 제외)",
+            f"🗓 매일 08:00 최대 <b>{DAILY_DIGEST_LIMIT}</b>건 (내 자격과 무관한 시장 필터, 이미 받은 공고 제외)",
         ]
         if not types:
             lines.append("⏰ 유형을 모두 끄면 <b>내일 마감</b> 공고만 보내요." if prefs.deadline_d1
@@ -1161,14 +1402,39 @@ class ChungyakInteractiveBot:
 
         chosen = set(prefs.areas or [])
         kb = [
+            [_btn("🗺 지역 선택", "cy:rr:menu"), _btn("💰 금액 상한", "cy:rp:menu")],
             [_btn(f"{mark(prefs.moosunwi)} 무순위(줍줍)", "cy:rt:m"), _btn(f"{mark(prefs.public)} 공공분양", "cy:rt:p")],
             [_btn(f"{mark(prefs.general)} 일반APT", "cy:rt:g"), _btn(f"{mark(prefs.deadline_d1)} 마감 D-1", "cy:rt:d")],
             [_btn(f"{mark(a in chosen)} {AREA_BUCKET_LABELS[a]}", f"cy:ra:{a}") for a in AREA_BUCKETS],
             [_btn(f"{mark(not chosen)} 전체 면적", "cy:ra:X")],
             [_btn(f"📰 정기 {'끄기' if reg_on else '켜기'}", f"cy:reg:{'off' if reg_on else 'onv'}")],
-            [_btn("📋 오늘 공고", "cy:list"), _btn("⬅️ 내 조건", "cy:home")],
+            [_btn("📋 오늘 공고", "cy:list"), _btn("🏠 홈", "cy:home")],
         ]
         return "\n".join(lines), {"inline_keyboard": kb}
+
+    def render_regular_regions(self, chat_id: str) -> tuple[str, dict[str, Any]]:
+        """정기알림 지역 필터 (`cy:rr:<SIDO>` 토글, `cy:rr:X` = 전국). 맞춤 관심지역과 별개."""
+        prefs = self.db.get_regular_prefs(chat_id)
+        chosen = set(prefs.regions or [])
+        codes = list(SIDO_CODES.items())
+        rows = [
+            [_btn(("✅" if name in chosen else "") + name, f"cy:rr:{code}") for code, name in codes[i:i + 4]]
+            for i in range(0, len(codes), 4)
+        ]
+        rows.append([_btn(("✅ " if not chosen else "") + "🌏 전국", "cy:rr:X"), _btn("⬅️ 정기알림", "cy:regular")])
+        picked = ", ".join(prefs.regions) if prefs.regions else "전국"
+        return (f"🗺 <b>정기알림 지역</b> (여러 개 선택, 미선택 = 전국)\n선택: <b>{esc(picked)}</b>",
+                {"inline_keyboard": rows})
+
+    def render_regular_price(self, chat_id: str) -> tuple[str, dict[str, Any]]:
+        """정기알림 최저 분양가 상한 (`cy:rp:<억>` / `cy:rp:U` = 제한없음). 맞춤 예산과 별개."""
+        prefs = self.db.get_regular_prefs(chat_id)
+        cur = "제한없음" if prefs.max_price_eok is None else decimal_text(prefs.max_price_eok) + "억"
+        opts = REGULAR_PRICE_CHOICES + [("♾ 제한없음", "U")]
+        rows = [[_btn(label, f"cy:rp:{val}") for label, val in opts[i:i + 3]] for i in range(0, len(opts), 3)]
+        rows.append([_btn("⬅️ 정기알림", "cy:regular")])
+        return (f"💰 <b>정기알림 금액 상한</b> (최저 분양가 기준)\n지금: <b>{esc(cur)}</b> · 분양가 미공개 공고는 포함돼요.",
+                {"inline_keyboard": rows})
 
 
 def build_demo_dispatcher() -> SafeTelegramDispatcher:

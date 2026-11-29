@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from chungyak_brief.models import (
+    AccountType,
     ChungyakNotice,
     EligibilityResult,
     EligibilityStatus,
@@ -97,6 +98,25 @@ class EligibilityEngine:
         if profile.residence_sido in self._capital and notice.region_sido in self._capital:
             return "AREA"
         return "NONE"
+
+    @staticmethod
+    def _account_type_failures(notice: ChungyakNotice, profile: UserProfile) -> list[str]:
+        """통장 종류 하드 제외 사유. 공공=종합·저축 / 민영=종합·예금·부금(부금은 전용 85㎡ 이하) / 무순위=무관."""
+        atype = profile.account_type
+        if atype is None or notice.notice_type == NoticeType.MOOSUNWI:
+            return []
+        fails: list[str] = []
+        if notice.notice_type == NoticeType.PUBLIC:
+            if atype in (AccountType.DEPOSIT, AccountType.INSTALLMENT):
+                fails.append("청약예금·부금은 공공분양 불가")
+        elif notice.notice_type == NoticeType.APT_GENERAL:
+            if atype == AccountType.SAVINGS:
+                fails.append("청약저축은 민영주택 불가")
+            elif atype == AccountType.INSTALLMENT:
+                area = notice.max_area_m2 if notice.max_area_m2 is not None else notice.min_area_m2
+                if area is not None and area > Decimal("85"):
+                    fails.append("청약부금은 전용 85㎡ 이하만 가능")
+        return fails
 
     # ------------------------------------------------------------------ main
     def evaluate(self, notice: ChungyakNotice, profile: UserProfile) -> EligibilityResult:
@@ -197,6 +217,11 @@ class EligibilityEngine:
                     elif profile.is_household_head is False:
                         general_fail.append("규제지역 1순위 세대주 요건")
 
+        # 5-1) 청약통장 종류 (결정적 규칙; 무순위는 통장 무관, 미입력은 unknown 으로만 취급)
+        hard.extend(self._account_type_failures(notice, profile))
+        if profile.account_type is None and notice.notice_type in (NoticeType.PUBLIC, NoticeType.APT_GENERAL):
+            unknown.append("통장 종류")
+
         # 6) 특별공급 (본인 신고 유형 ∩ 공고 유형, 무주택 필수)
         special_matches: list[str] = []
         user_sp = set(profile.special_types or [])
@@ -294,11 +319,11 @@ class EligibilityEngine:
             )
         eligible = result.status == EligibilityStatus.ELIGIBLE
 
-        # 1) 무순위(사후접수) 공고
+        # 1) 무순위(사후접수) 공고 — [DATA-01] ELIGIBLE 만 MATCHED, PARTIAL_UNKNOWN 은 POSSIBLE.
         if notice.notice_type == NoticeType.MOOSUNWI:
             return StrategyRecommendation(
                 track="MOOSUNWI",
-                state=StrategyState.MATCHED,
+                state=StrategyState.MATCHED if eligible else StrategyState.POSSIBLE,
                 label="무순위(줍줍) 신청",
                 reasons=("무순위 공고 · 우선 검토",),
                 unknowns=unknowns,
@@ -332,11 +357,13 @@ class EligibilityEngine:
         priority = "UNKNOWN" if profile.is_empty() else (
             result.residence_priority or self.residence_priority(notice, profile)
         )
+        # 가점은 표시 전용 (커트라인 필드가 없으므로 가점으로 공고를 제외하지 않는다).
+        score_suffix = f" · 가점 {profile.chungyak_score}점" if profile.chungyak_score is not None else ""
         if priority == "LOCAL":
             return StrategyRecommendation(
                 track="GENERAL_LOCAL",
                 state=StrategyState.MATCHED if (eligible and profile.residence_sido) else StrategyState.POSSIBLE,
-                label="1순위 해당지역(시·도 기준)",
+                label="1순위 해당지역(시·도 기준)" + score_suffix,
                 reasons=("거주 시·도 = 공급 지역",),
                 unknowns=unknowns,
             )
@@ -345,7 +372,7 @@ class EligibilityEngine:
             return StrategyRecommendation(
                 track="GENERAL_OTHER",
                 state=StrategyState.MATCHED if eligible else StrategyState.POSSIBLE,
-                label="1순위 기타지역(광역/전국)",
+                label="1순위 기타지역(광역/전국)" + score_suffix,
                 reasons=("전국 신청 가능",) if nationwide else ("기타지역(광역권)",),
                 unknowns=unknowns,
             )

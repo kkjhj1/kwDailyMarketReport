@@ -2938,6 +2938,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           + `<div>선호 지역: ${cyList(cyProfile.preferred_regions)}</div>`
           + `<div>무주택: ${cyProfile.is_homeless === true ? '예' : cyProfile.is_homeless === false ? '아니오' : '-'}</div>`
           + `<div>최대 분양가: ${botContextValue(cyProfile.max_price_eok)}억 · 희망 면적: ${botContextValue(cyProfile.desired_area_m2)}㎡</div>`
+          + `<div>🎯 ${esc(chungyakCustomLine(cyProfile))}</div>`
           + `<div>맞춤 알림: <b>${cyProfile.alert_enabled === false ? 'OFF' : 'ON'}</b></div>`
         : '<div>맞춤 조건 설정이 없습니다.</div>';
       const cySub = chungyak.regular_sub;
@@ -4508,7 +4509,25 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         .filter(([, on]) => on).map(([label]) => label);
       const areas = Array.isArray(r.sub_areas_json) && r.sub_areas_json.length
         ? r.sub_areas_json.map(a => CHUNGYAK_AREA_LABELS[a] || String(a)).join(', ') : '전체';
-      return `정기 ${r.is_enabled ? 'ON' : 'OFF'} · 유형 ${types.join(', ') || '없음'} · 면적 ${areas}${r.sub_deadline_d1 ? ' · 마감 D-1' : ''}`;
+      // 정기알림 시장 필터: 지역(NULL=전국) · 금액(서버 Decimal 텍스트 그대로, 숫자 변환 금지)
+      const regions = Array.isArray(r.sub_regions_json) && r.sub_regions_json.length
+        ? r.sub_regions_json.map(String).join(', ') : '전국';
+      const price = r.sub_max_price_eok ? String(r.sub_max_price_eok) + '억 이하' : '제한없음';
+      return `정기 ${r.is_enabled ? 'ON' : 'OFF'} · 지역 ${regions} · 금액 ${price} · 유형 ${types.join(', ') || '없음'} · 평형 ${areas}${r.sub_deadline_d1 ? ' · 마감 D-1' : ''}`;
+    }
+
+    // Custom (맞춤) qualification details — separate from the regular market filters. Plain text; caller esc()'s.
+    const CHUNGYAK_ACCOUNT_LABELS = {
+      COMPREHENSIVE: '주택청약종합저축', SAVINGS: '청약저축', DEPOSIT: '청약예금', INSTALLMENT: '청약부금',
+    };
+    function chungyakCustomLine(p) {
+      if (!p) return '맞춤 미설정';
+      const atype = p.account_type ? (CHUNGYAK_ACCOUNT_LABELS[p.account_type] || String(p.account_type)) : '미입력';
+      const score = (p.chungyak_score === null || p.chungyak_score === undefined) ? '미입력' : String(p.chungyak_score) + '점';
+      const ramt = (p.recognized_amount_manwon === null || p.recognized_amount_manwon === undefined)
+        ? '미입력' : String(p.recognized_amount_manwon) + '만';
+      const birth = (p.birth_year === null || p.birth_year === undefined) ? '미입력' : String(p.birth_year) + '년생';
+      return `통장종류 ${atype} · 가점 ${score} · 인정금액 ${ramt} · 출생 ${birth}`;
     }
 
     async function loadChungyakPanel() {
@@ -4555,6 +4574,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             </div>
             <div class="hist-diff-line">무주택 ${esc(chungyakTri(p.is_homeless, '예', '아니오'))} · 세대주 ${esc(chungyakTri(p.is_household_head, '예', '아니오'))} · 예산 ${esc(p.max_price_eok ? p.max_price_eok + '억' : '제한없음')}</div>
             <div class="hist-meta">관심지역 ${esc(regions)} · 특공 ${esc(specials)} · 입력 ${esc(p.answered_fields)}항목${p.is_empty ? ' (미입력 → 정보 부족)' : ''}</div>
+            <div class="hist-meta chungyak-custom">🎯 ${esc(chungyakCustomLine(p))} · 예치금 ${esc(p.deposit_manwon === null || p.deposit_manwon === undefined ? '미입력' : String(p.deposit_manwon) + '만')}</div>
             <div class="hist-meta chungyak-regular">📰 ${esc(chungyakRegularLine(p.regular))}</div>
           </div>`;
         }).join('') || '<div class="hist-meta">등록된 맞춤 조건이 없습니다.</div>';
