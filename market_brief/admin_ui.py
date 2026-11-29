@@ -4391,7 +4391,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         if (w.watch_mode) parts.push(w.watch_mode);
         if (w.notify_mode) parts.push(w.notify_mode);
         if (w.time_window_text) parts.push(`⏱ ${w.time_window_text}`);
-        if (Number(w.nudge_muted) === 1) parts.push('🔕 안내끔(muted)');
+        if (w.nudge_muted === 1 || w.nudge_muted === '1' || w.nudge_muted === true) parts.push('🔕 안내끔(muted)');
         return parts.join(' · ');
       }
       const parts = [`${w.condition_type || '-'} ${w.direction || ''} ${w.threshold_value || '-'} ${w.threshold_unit || ''}`.trim()];
