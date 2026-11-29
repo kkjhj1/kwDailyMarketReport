@@ -84,7 +84,7 @@ from .projects import (
     risk_exceeds,
     scan_workspace_projects,
 )
-from .win_job import SESSION_IMAGE_WHITELIST, ProcessInspector, ProcessSample
+from .win_job import SESSION_KILL_IMAGES, SESSION_MONITOR_IMAGES, ProcessInspector, ProcessSample
 from .presets import (
     PRESET_ALIAS_RE,
     PRESET_POLICY_VERSION,
@@ -139,6 +139,10 @@ SESSION_QUIET_WINDOW = 120.0  # zero CPU-time delta for this long => 🔴 무응
 SESSION_CPU_EPSILON = 0.05  # seconds of CPU time
 SESSION_SHORT_SAMPLE = 1.0  # first sighting: one short second sample (never enough to call it stalled)
 MAX_SESSION_ROWS = 12
+MAX_SESSION_SCAN = 512  # hard cap on raw OS samples inspected per refresh (ownership matched before display cut)
+SESSION_AI_IMAGES = frozenset({"codex.exe", "claude.exe", "gemini.exe", "agy.exe"})
+SESSION_NOISE_IMAGES = frozenset({"python.exe", "pythonw.exe"})  # unowned ones are summarized, never listed
+MAX_PENDING_QA_PER_CHAT = 5
 MAX_CALLBACK_BYTES = 64
 LOGS_DEFAULT_LINES = 20
 LOGS_MAX_LINES = 80
@@ -1294,7 +1298,7 @@ HELP_TEXT = (
     "/menu — 버튼 메뉴 (작업·세션·일시정지) · /sessions — 실행 중 AI 프로세스\n"
     "/projects [scan] · /board · /backlog [add &lt;제목&gt;|scope &lt;id&gt; &lt;a,b&gt;] — 멀티 프로젝트\n"
     "/bots — 봇 프리셋 선택 (✅ unlocked / 🔒 locked)\n"
-    "봇 선택 후 자연어로 질문·수정 요청 (질문=읽기 전용 답변, 수정=L2 작업)\n"
+    "자연어 질문=저장소 전체 읽기 전용 답변 · 수정 요청=봇 선택 후 L2 작업\n"
     "/ask [preset] &lt;질문&gt; — 읽기 전용 질문\n"
     "/clear — 선택한 봇 해제\n"
     "/do &lt;preset&gt; &lt;request&gt; — L2 task scoped by the preset\n"
@@ -1314,13 +1318,17 @@ BOT_COMMANDS: tuple[dict[str, str], ...] = (
 )
 # Persistent bottom shortcut bar: 1 row, 3 buttons. Tapping sends the label as plain text.
 SHORTCUT_STATUS = "\U0001f4ca 현황"
+SHORTCUT_SESSIONS = "\U0001f5a5️ 전체 세션"
+# Same label without the VS16 variation selector (some clients strip it).
+SHORTCUT_SESSIONS_ALT = "\U0001f5a5 전체 세션"
+# Legacy bar label still pinned on existing clients until their next /start: keeps routing to /bots.
 SHORTCUT_BOTS = "\U0001f916 봇 선택"
 SHORTCUT_MENU = NAV_HOME
 # Pre-unification label still pinned on existing clients until their next /start.
 SHORTCUT_MENU_LEGACY = "\U0001f3e0 메뉴"
-SHORTCUT_LABELS: tuple[str, ...] = (SHORTCUT_STATUS, SHORTCUT_BOTS, SHORTCUT_MENU)
+SHORTCUT_LABELS: tuple[str, ...] = (SHORTCUT_STATUS, SHORTCUT_SESSIONS, SHORTCUT_MENU)
 SHORTCUT_REPLY_KEYBOARD: dict[str, Any] = {
-    "keyboard": [[{"text": SHORTCUT_STATUS}, {"text": SHORTCUT_BOTS}, {"text": SHORTCUT_MENU}]],
+    "keyboard": [[{"text": SHORTCUT_STATUS}, {"text": SHORTCUT_SESSIONS}, {"text": SHORTCUT_MENU}]],
     "resize_keyboard": True,
     "is_persistent": True,
 }
@@ -1548,7 +1556,10 @@ class DevBot:
             shortcut = text.strip()
             if shortcut == SHORTCUT_STATUS:
                 return self._cmd_status(chat_id, "")
-            if shortcut == SHORTCUT_BOTS:
+            if shortcut in (SHORTCUT_SESSIONS, SHORTCUT_SESSIONS_ALT):
+                self._send(chat_id, *self._sessions_view(chat_id, from_id))
+                return "cmd:sessions"
+            if shortcut == SHORTCUT_BOTS:  # legacy pinned bar
                 return self._cmd_bots(chat_id)
             if shortcut in (SHORTCUT_MENU, SHORTCUT_MENU_LEGACY):
                 self._send(chat_id, *self._hub_view(chat_id, from_id))
@@ -1830,8 +1841,20 @@ class DevBot:
             return "text:invalid"
         live = self._live_focus(chat_id)
         if live is None:
-            self._prompt_pick_bot(chat_id)
-            return "text:no_focus"
+            # Bot-free mode: questions go to repo-wide READ-ONLY Q&A; edits stay fail-closed.
+            if classify_intent(clean) != "ask":
+                self._prompt_pick_bot(chat_id)
+                return "text:no_focus"
+            open_qa = sum(1 for r in self.db.list_qa_requests(("PENDING", "RUNNING"))
+                          if int(r.get("chat_id") or 0) == int(chat_id))
+            if open_qa >= MAX_PENDING_QA_PER_CHAT:
+                self._send(chat_id, f"⏳ 답변 대기 중인 질문이 {open_qa}개 있습니다 "
+                                    f"(최대 {MAX_PENDING_QA_PER_CHAT}개). 답변이 도착한 뒤 다시 질문해 주세요.",
+                           reply_to=reply_to)
+                return "text:ask:limit"
+            qa_id, created = self._enqueue_qa(chat_id, None, clean)
+            self._reply_qa_queued(chat_id, qa_id, None, created, reply_to=reply_to)
+            return f"text:ask:{'queued' if created else 'duplicate'}:{qa_id}"
         raw, focus = live
         refreshed = dict(focus, expires_at=self.db.clock() + FOCUS_TTL)
         if not self.db.refresh_focus_cas(chat_id, raw, json.dumps(refreshed, sort_keys=True)):
@@ -2401,17 +2424,18 @@ class DevBot:
             f"진행 중 작업 {len(open_tasks)}개 · 승인 대기 {waiting}개",
             "아래 버튼으로 바로 조작하세요 (명령 목록: /help).",
         ]
-        # Mobile (~360px): max 2 buttons per row, short labels; pause/resume is a full-width last row.
-        rows: list[list[dict[str, str] | None]] = [
-            [af3_button("\U0001f4ca 진행 현황", "nav", "tasks"), af3_button("\U0001f5a5️ 실행 세션", "nav", "sess")],
-            [af3_button("\U0001f4c1 프로젝트", "nav", "proj"), af3_button("\U0001f4cb 보드·백로그", "nav", "board")],
-            [af3_button("\U0001f916 봇 선택", "nav", "bots"), af3_button("❓ 도움말", "nav", "help")],
-        ]
+        # Mobile (~360px): max 2 buttons per row, short labels. Bot picking is no longer a hub entry
+        # (plain questions go to repo-wide Q&A); /bots and af3|nav|bots still work.
         if stopped:
             tok = self.db.issue_af3_token("RS", chat_id, user_id, {"action": "resume"})
-            rows.append([self._resume_button(chat_id, user_id, "▶️ 지금 재개하기", tok)])
+            control = self._resume_button(chat_id, user_id, "▶️ 지금 재개하기", tok)
         else:
-            rows.append([af3_button("⏸️ 전체 일시정지", "pz", "all")])
+            control = af3_button("⏸️ 전체 일시정지", "pz", "all")
+        rows: list[list[dict[str, str] | None]] = [
+            [af3_button("\U0001f4ca 진행 현황", "nav", "tasks"), af3_button("\U0001f5a5️ 전체 세션", "nav", "sess")],
+            [af3_button("\U0001f4c1 프로젝트", "nav", "proj"), af3_button("\U0001f4cb 보드·백로그", "nav", "board")],
+            [af3_button("❓ 도움말", "nav", "help"), control],
+        ]
         return "\n".join(lines), f.markup([r for r in ([b for b in r if b] for r in rows) if r])
 
     def _tasks_view(self) -> tuple[str, dict | None]:
@@ -3038,12 +3062,10 @@ class DevBot:
         return f"callback:af3:backlog:{to.lower()}"
 
     # -------------------------------------------------------- sessions
-    def _session_owner(self, s: ProcessSample) -> str | None:
-        """Task id whose worker recorded this process (or one of its verified ancestors) as its
-        running child, with a live lease in OUR coordinator DB. None = not provably ours."""
-        if not s.accessible or s.creation_time is None:
-            return None
-        ids = [(s.pid, float(s.creation_time))] + [(int(p), float(t)) for p, t in s.ancestry]
+    def _owned_children(self) -> list[tuple[str, int, float]]:
+        """(task_id, pid, proc_start_time) of every running child recorded by a worker holding a
+        live lease in OUR coordinator DB. Computed once per view (not once per process)."""
+        out: list[tuple[str, int, float]] = []
         now = self.db.clock()
         for t in self.db.list_tasks():
             if t["state"] in TERMINAL_STATES or not TASK_ID_RE.match(t["id"]):
@@ -3058,17 +3080,46 @@ class DevBot:
             if (not isinstance(lp, int) or isinstance(lp, bool) or not isinstance(lct, (int, float))
                     or isinstance(lct, bool)):
                 continue
-            if any(pid == lp and abs(ct - float(lct)) < 0.01 for pid, ct in ids):
-                return t["id"]
+            out.append((t["id"], lp, float(lct)))
+        return out
+
+    def _session_owner(self, s: ProcessSample,
+                       children: list[tuple[str, int, float]] | None = None) -> str | None:
+        """Task id whose worker recorded this process (or one of its verified ancestors) as its
+        running child, with a live lease in OUR coordinator DB. None = not provably ours."""
+        if not s.accessible or s.creation_time is None:
+            return None
+        ids = [(s.pid, float(s.creation_time))] + [(int(p), float(t)) for p, t in s.ancestry]
+        for tid, lp, lct in (self._owned_children() if children is None else children):
+            if any(pid == lp and abs(ct - lct) < 0.01 for pid, ct in ids):
+                return tid
         return None
 
+    def _order_sessions(self, samples: list[ProcessSample]) -> list[tuple[ProcessSample, str | None]]:
+        """[(sample, owner)] owned first, then unowned AI CLI/IDE, then unowned python (noise)."""
+        children = self._owned_children()
+        pairs = [(s, self._session_owner(s, children)) for s in samples]
+
+        def rank(p: tuple[ProcessSample, str | None]) -> tuple[int, str, int]:
+            s, owner = p
+            img = s.image_name.lower()
+            tier = 0 if owner is not None else (1 if img in SESSION_AI_IMAGES else 2)
+            return tier, img, int(s.pid)
+
+        return sorted(pairs, key=rank)
+
     def _sample_sessions(self) -> list[ProcessSample]:
-        """Whitelisted samples; a first sighting gets one short second sample (non-cached delta)."""
+        """All monitored samples (read-only), ordered: owned by OUR coordinator first, then unowned
+        AI CLI/IDE, then unowned python noise. The raw snapshot is filtered by image BEFORE any cap, so
+        a flood of unrelated processes can never push an owned session out of view. A first
+        sighting gets one short second sample (non-cached delta)."""
         def snap() -> list[ProcessSample]:
             out = []
-            for s in list(self.inspector.snapshot() or [])[:64]:
-                if isinstance(s, ProcessSample) and s.image_name.lower() in SESSION_IMAGE_WHITELIST:
+            for s in list(self.inspector.snapshot() or []):
+                if isinstance(s, ProcessSample) and s.image_name.lower() in SESSION_MONITOR_IMAGES:
                     out.append(s)
+                    if len(out) >= MAX_SESSION_SCAN:
+                        break
             return out
 
         samples = snap()
@@ -3083,7 +3134,7 @@ class DevBot:
         live = {(s.pid, s.creation_time) for s in samples}
         for key in [k for k in self._session_cpu if k not in live]:
             del self._session_cpu[key]
-        return samples
+        return [s for s, _ in self._order_sessions(samples)]
 
     def _classify_session(self, s: ProcessSample, now: float) -> str:
         """ACTIVE | QUIET | STALLED | READONLY from the CPU-time delta over a quiet window."""
@@ -3110,18 +3161,37 @@ class DevBot:
     def _sessions_view(self, chat_id: int, user_id: int, notice: str = "") -> tuple[str, dict | None]:
         """`notice` must already be escaped HTML. Never shows command lines or environments."""
         f = self.fmt
-        samples = self._sample_sessions()
+        ordered = self._order_sessions(self._sample_sessions())
         now = self.session_clock()
-        lines = ["<b>\U0001f5a5️ 실행 세션 / 프로세스</b>"]
+        # Unowned python.exe / pythonw.exe are summarized by image (never listed one by one).
+        noise: dict[str, int] = {}
+        listed: list[tuple[ProcessSample, str | None]] = []
+        for s, owner in ordered:
+            img = s.image_name.lower()
+            if owner is None and img in SESSION_NOISE_IMAGES:
+                noise[img] = noise.get(img, 0) + 1
+            else:
+                listed.append((s, owner))
+        head = ["<b>\U0001f5a5️ 전체 실행 세션 / 프로세스</b>"]
         if notice:
-            lines.append(notice)
-        lines.append(f"codex.exe · claude.exe 만 표시 · CPU 시간 {int(self.session_quiet_window)}초 무변화 시 \U0001f534")
-        if not samples:
-            lines.append("실행 중인 codex/claude 프로세스가 없습니다.")
+            head.append(notice)
+        head.append(f"AI CLI·IDE·Python 읽기 전용 모니터 · CPU 시간 {int(self.session_quiet_window)}초 무변화 시 \U0001f534")
+        head.append("강제 종료는 이 개발봇이 실행한 codex/claude 작업만 가능합니다.")
+        if not ordered:
+            head.append("실행 중인 AI 세션 / Python 프로세스가 없습니다.")
+        tail = [f"• {f.code(img, 20)} ×{n} (읽기 전용)" for img, n in sorted(noise.items())]
+
+        def fits(candidate: list[str]) -> bool:  # [TG-01] reserve check while building
+            text = "\n".join(candidate)
+            return SafeHtmlFormatter.visible_len(text) <= MAX_VISIBLE and len(text) <= MAX_HTML
+
+        body: list[str] = []
         rows: list[list[dict[str, str]]] = []
-        for s in samples[:MAX_SESSION_ROWS]:
+        shown = 0
+        for s, owner in listed[:MAX_SESSION_ROWS]:
             st = self._classify_session(s, now)
-            owner = self._session_owner(s) if st != "READONLY" else None
+            if st == "READONLY":
+                owner = None
             parts = [f.code(f"{s.image_name} (PID {int(s.pid)})", 40), self._SESSION_BADGES[st]]
             if st != "READONLY":
                 parts.append(f"CPU {float(s.cpu_time):.1f}s")
@@ -3129,17 +3199,31 @@ class DevBot:
                     parts.append("외부 세션 · 종료 불가")
                 else:
                     parts.append(f"작업 {f.code(owner, 64)}")
-                    if not s.can_terminate:
+                    if s.image_name.lower() not in SESSION_KILL_IMAGES:
+                        parts.append("읽기 전용")
+                    elif not s.can_terminate:
                         parts.append("권한 없음 · 종료 불가")
-            lines.append("• " + " · ".join(parts))
-            if st == "STALLED" and owner is not None and s.can_terminate:
+            line = "• " + " · ".join(parts)
+            remaining = len(listed) - shown - 1
+            reserve = [f"+{remaining} more"] if remaining > 0 else []
+            if not fits(head + body + [line] + tail + reserve):
+                break
+            body.append(line)
+            shown += 1
+            if (st == "STALLED" and owner is not None and s.can_terminate
+                    and s.image_name.lower() in SESSION_KILL_IMAGES):
                 tok = self.db.issue_af3_token("sk", chat_id, user_id, {
                     "pid": int(s.pid), "ct": float(s.creation_time), "img": s.image_name, "tag": owner})
                 b = af3_button(f"\U0001f6d1 강제 종료 · PID {int(s.pid)}", "sk", tok)
                 if b is not None:
                     rows.append([b])
-        if len(samples) > MAX_SESSION_ROWS:
-            lines.append(f"+{len(samples) - MAX_SESSION_ROWS} more")
+        lines = head + body
+        if len(listed) > shown:
+            lines.append(f"+{len(listed) - shown} more")
+        if fits(lines + tail):
+            lines += tail
+        elif noise:
+            lines.append(f"Python ×{sum(noise.values())} (읽기 전용)")
         rows.append([b for b in (af3_button("\U0001f504 새로고침", "nav", "sess"), self._back_to_hub()) if b])
         return "\n".join(lines), f.markup(rows)
 
@@ -3147,9 +3231,9 @@ class DevBot:
         """Fresh re-sample: same pid + creation_time + image, still ours, still stalled, terminable."""
         pid, ct, img, tag = payload.get("pid"), payload.get("ct"), payload.get("img"), payload.get("tag")
         if (not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not isinstance(ct, (int, float))
-                or isinstance(ct, bool) or not isinstance(img, str) or img not in SESSION_IMAGE_WHITELIST
+                or isinstance(ct, bool) or not isinstance(img, str) or img not in SESSION_KILL_IMAGES
                 or not isinstance(tag, str) or not TASK_ID_RE.match(tag)):
-            return "BAD_PAYLOAD"
+            return "BAD_PAYLOAD"  # python.exe / gemini.exe / agy.exe are monitor-only: never killable
         match = None
         for s in list(self.inspector.snapshot() or []):
             if (isinstance(s, ProcessSample) and s.pid == pid and s.image_name == img

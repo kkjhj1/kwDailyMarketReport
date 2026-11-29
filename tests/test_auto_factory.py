@@ -3935,13 +3935,40 @@ class TestConversationalParsing:
 
 class TestConversationalBot:
     def test_plain_text_without_focus_prompts_bot_pick(self, tmp_path, repo, db):
+        # Bot-free: edits / ambiguous text stay fail-closed (pick a bot), nothing is queued.
         bot, tr = make_bot(tmp_path, repo, db, unlocked_presets={"kids", "yolo"})
-        assert bot.handle_update(upd_msg("해열제 안내는 어디에 있어?")) == "text:no_focus"
-        btns = [b["callback_data"] for row in tr.sent[-1]["reply_markup"]["inline_keyboard"] for b in row]
-        assert btns == [f"af2|p|{encode_preset_token(a)}" for a in ("kids", "yolo")]
+        for text in ("해열제 안내 문구 다듬어줘", "해열제 문구"):
+            assert bot.handle_update(upd_msg(text)) == "text:no_focus"
+            btns = [b["callback_data"] for row in tr.sent[-1]["reply_markup"]["inline_keyboard"] for b in row]
+            assert btns == [f"af2|p|{encode_preset_token(a)}" for a in ("kids", "yolo")]
         assert db.list_qa_requests() == [] and db.list_tasks() == []
         bot2, tr2 = make_bot(tmp_path, repo, db)
-        assert bot2.handle_update(upd_msg("질문?")) == "text:no_focus" and tr2.sent[-1]["reply_markup"] is None
+        assert bot2.handle_update(upd_msg("please fix the typo")) == "text:no_focus"
+        assert tr2.sent[-1]["reply_markup"] is None
+        assert db.list_qa_requests() == [] and db.list_tasks() == []
+
+    def test_plain_question_without_focus_queues_repo_wide_qa(self, tmp_path, repo, db):
+        woke = []
+        bot, tr = make_bot(tmp_path, repo, db, on_wake=lambda: woke.append(1))  # zero unlocked presets
+        r = bot.handle_update(upd_msg("해열제 안내는 어디에 있어?"))
+        assert r.startswith("text:ask:queued:q") and woke == [1]
+        row = db.get_qa_request(r.rsplit(":", 1)[1])
+        assert row["preset_alias"] is None and row["chat_id"] == ADMIN and row["question"] == "해열제 안내는 어디에 있어?"
+        assert "저장소 전체" in tr.sent[-1]["text"] and tr.sent[-1]["reply_to_message_id"] == _UPD[0]
+        assert bot.handle_update(upd_msg("해열제 안내는 어디에 있어?")) == f"text:ask:duplicate:{row['id']}"
+        assert db.list_tasks() == [] and len(db.list_qa_requests()) == 1
+
+    def test_focusless_qa_per_chat_pending_cap(self, tmp_path, repo, db):
+        bot, tr = make_bot(tmp_path, repo, db)
+        cap = dev_bot_mod.MAX_PENDING_QA_PER_CHAT
+        for i in range(cap):
+            assert bot.handle_update(upd_msg(f"질문 {i} 은 뭐야?")).startswith("text:ask:queued:")
+        assert bot.handle_update(upd_msg("하나 더 물어봐도 돼?")) == "text:ask:limit"
+        assert "최대" in tr.sent[-1]["text"] and len(db.list_qa_requests()) == cap
+        assert db.list_tasks() == []
+        # Another chat is not affected by this chat's open questions.
+        db.create_qa_request(OTHER, None, "x?", "h-other", ttl=60)
+        assert sum(1 for r in db.list_qa_requests(("PENDING", "RUNNING")) if r["chat_id"] == ADMIN) == cap
 
     def test_focused_ask_enqueues_qa_and_dedupes(self, tmp_path, repo, db):
         woke = []
@@ -4064,8 +4091,10 @@ class TestConversationalBot:
         r = bot.handle_update(upd_msg("/ask 포커스 기본값?"))
         assert db.get_qa_request(r.rsplit(":", 1)[1])["preset_alias"] == "kids"
         assert bot.handle_update(upd_msg("/clear")) == "cmd:clear" and db.get_kv(f"focus:{ADMIN}") is None
-        assert bot.handle_update(upd_msg("질문?")) == "text:no_focus"
-        assert len(db.list_qa_requests()) == 3 and db.list_tasks() == []
+        r = bot.handle_update(upd_msg("질문?"))  # no focus: repo-wide read-only Q&A
+        assert r.startswith("text:ask:queued:") and db.get_qa_request(r.rsplit(":", 1)[1])["preset_alias"] is None
+        assert bot.handle_update(upd_msg("해열제 문구 고쳐줘")) == "text:no_focus"
+        assert len(db.list_qa_requests()) == 4 and db.list_tasks() == []
 
     def test_expired_focus_and_unlocked_change(self, tmp_path, repo):
         d, clk = _qa_db(tmp_path)
@@ -4073,10 +4102,15 @@ class TestConversationalBot:
             bot, tr = make_bot(tmp_path, repo, d, unlocked_presets={"kids"})
             bot.handle_update(upd_cb("p", encode_preset_token("kids")))
             clk.t += 901
-            assert bot.handle_update(upd_msg("질문?")) == "text:no_focus"
+            assert bot.handle_update(upd_msg("문구 고쳐줘")) == "text:no_focus"
+            r = bot.handle_update(upd_msg("질문?"))  # expired focus: question goes repo-wide, never to kids
+            assert r.startswith("text:ask:queued:") and d.get_qa_request(r.rsplit(":", 1)[1])["preset_alias"] is None
             bot.handle_update(upd_cb("p", encode_preset_token("kids")))
             bot2, _ = make_bot(tmp_path, repo, d, unlocked_presets={"yolo"})
-            assert bot2.handle_update(upd_msg("질문?")) == "text:no_focus"  # alias no longer unlocked
+            assert bot2.handle_update(upd_msg("문구 고쳐줘")) == "text:no_focus"  # alias no longer unlocked
+            r = bot2.handle_update(upd_msg("다른 질문?"))
+            assert r.startswith("text:ask:queued:") and d.get_qa_request(r.rsplit(":", 1)[1])["preset_alias"] is None
+            assert d.list_tasks() == []
         finally:
             d.close()
 
@@ -5031,6 +5065,9 @@ from auto_factory.db import TRANSITIONS as _TRANSITIONS
 from auto_factory.db import cancel_requested_nowait
 from auto_factory.dev_bot import AF3_CALLBACK_RE, CALLBACK_RE, af3_button, status_badge
 from auto_factory.win_job import ProcessInspector, ProcessSample, terminate_verified
+from auto_factory.win_job import (SESSION_IMAGE_WHITELIST, SESSION_KILL_IMAGES, SESSION_MONITOR_IMAGES,
+                                  list_session_processes)
+import inspect as _inspect
 
 
 def upd_raw(data, frm=ADMIN, chat=ADMIN, message_id=7):
@@ -5121,9 +5158,11 @@ class TestMainHub:
             kb = tr.sent[-1]["reply_markup"]["inline_keyboard"]
             assert [b["callback_data"] for b in kb[0]] == ["af3|nav|tasks", "af3|nav|sess"]
             assert [b["callback_data"] for b in kb[1]] == ["af3|nav|proj", "af3|nav|board"]
-            assert [b["callback_data"] for b in kb[2]] == ["af3|nav|bots", "af3|nav|help"]
-            assert [b["callback_data"] for b in kb[3]] == ["af3|pz|all"]
-            assert kb[3][0]["text"] == "⏸️ 전체 일시정지"
+            assert [b["callback_data"] for b in kb[2]] == ["af3|nav|help", "af3|pz|all"]
+            assert len(kb) == 3 and kb[0][1]["text"] == "\U0001f5a5️ 전체 세션"
+            assert kb[2][1]["text"] == "⏸️ 전체 일시정지"
+            assert "af3|nav|bots" not in _cbs(tr.sent[-1])  # bot pick is no longer a hub entry
+            assert all("봇 선택" not in b["text"] for row in kb for b in row)
             _assert_mobile_markup(tr.sent[-1])
         assert bot.handle_update(upd_msg("/help")) == "cmd:help" and tr.sent[-1]["text"] == dev_bot_mod.HELP_TEXT
         h = dev_bot_mod.HELP_TEXT
@@ -5145,7 +5184,8 @@ class TestMainHub:
         assert bot.stop_flag.exists()
         hub = tr.edits[-1]
         assert "개발봇 일시정지됨" in hub["text"] and \
-            hub["reply_markup"]["inline_keyboard"][-1][0]["text"] == "▶️ 지금 재개하기"
+            hub["reply_markup"]["inline_keyboard"][-1][-1]["text"] == "▶️ 지금 재개하기"
+        _assert_mobile_markup(hub)
         assert "af3|pz|all" not in _cbs(hub)
         assert bot.handle_update(upd_raw(f"af3|PZ|{pz}")) == "callback:af3:rejected:REPLAY"
         rs = _af3_tok(hub, "RS")
@@ -5538,7 +5578,7 @@ class TestSessions:
 
     def test_real_inspector_is_read_only_and_refuses_non_whitelisted(self):
         samples = ProcessInspector().snapshot()
-        assert all(isinstance(s, ProcessSample) and s.image_name in ("codex.exe", "claude.exe") for s in samples)
+        assert all(isinstance(s, ProcessSample) and s.image_name in SESSION_MONITOR_IMAGES for s in samples)
         me, ct = os.getpid(), process_start_time(os.getpid())
         if IS_WINDOWS:
             assert terminate_verified(me, ct, "python.exe") == "MISMATCH"  # not whitelisted: never touched
@@ -5546,7 +5586,80 @@ class TestSessions:
             assert terminate_verified(me, (ct or 0) + 5, "codex.exe") == "MISMATCH"
         else:
             assert terminate_verified(me, ct, "codex.exe") == "UNSUPPORTED"
+        # Kill set is hard-enforced: a widened whitelist can never authorize a monitor-only image.
+        for img in ("python.exe", "pythonw.exe", "gemini.exe", "agy.exe", "PYTHON.EXE"):
+            assert terminate_verified(me, ct, img, SESSION_MONITOR_IMAGES) == "MISMATCH"
+            assert ProcessInspector().terminate(me, ct, img) == "MISMATCH"
         assert process_start_time(me) == ct  # we are still alive
+
+    def test_monitor_vs_kill_sets(self):
+        assert SESSION_KILL_IMAGES == frozenset({"codex.exe", "claude.exe"})
+        assert SESSION_IMAGE_WHITELIST is SESSION_KILL_IMAGES  # backward-compatible alias
+        assert SESSION_MONITOR_IMAGES == frozenset(
+            {"codex.exe", "claude.exe", "gemini.exe", "agy.exe", "python.exe", "pythonw.exe"})
+        assert SESSION_KILL_IMAGES < SESSION_MONITOR_IMAGES
+        assert ProcessInspector().whitelist == SESSION_MONITOR_IMAGES
+        assert _inspect.signature(list_session_processes).parameters["whitelist"].default is SESSION_MONITOR_IMAGES
+        assert _inspect.signature(terminate_verified).parameters["whitelist"].default is SESSION_KILL_IMAGES
+
+    def test_monitor_only_images_never_get_kill_token(self, tmp_path, repo, db):
+        # Owned (verified ancestry -> recorded child) monitor-only images, stalled and terminable:
+        # shown with the task tag, but never a 🛑 button and never a verified kill target.
+        imgs = ("python.exe", "pythonw.exe", "gemini.exe", "agy.exe")
+        procs = [_proc(6000 + i, img, ct=2000.0, ancestry=[(5000, 1234.5)]) for i, img in enumerate(imgs)]
+        bot, tr, insp, now, _, tid = self._setup(tmp_path, repo, db, procs)
+        bot.handle_update(upd_msg("/sessions"))
+        now[0] += 130
+        bot.handle_update(upd_msg("/sessions"))
+        msg = tr.sent[-1]
+        assert msg["text"].count("\U0001f534 무응답 멈춤 의심") == 4
+        for i, img in enumerate(imgs):
+            line = next(ln for ln in msg["text"].split("\n") if f"{img} (PID {6000 + i})" in ln)
+            assert f"작업 <code>{tid}</code>" in line and "읽기 전용" in line
+        assert not any(d.startswith("af3|sk|") for d in _cbs(msg))
+        for i, img in enumerate(imgs):
+            payload = {"pid": 6000 + i, "ct": 2000.0, "img": img, "tag": tid}
+            assert bot._verify_kill_target(payload) == "BAD_PAYLOAD"
+            tok = db.issue_af3_token("SK", ADMIN, ADMIN, payload)
+            assert bot.handle_update(upd_raw(f"af3|SK|{tok}")) == "callback:af3:kill:refused:BAD_PAYLOAD"
+        assert insp.killed == []
+        _all_html_ok(tr)
+
+    def test_owned_first_python_noise_summarized_and_budget(self, tmp_path, repo, db):
+        # 300 unrelated python processes + many external AI CLIs come BEFORE the owned session in the
+        # raw OS order: the owned one must still be found, listed first and keep its kill button.
+        noise = [_proc(20000 + i, "python.exe", ct=10.0 + i) for i in range(300)]
+        noise += [_proc(30000 + i, "pythonw.exe", ct=10.0 + i) for i in range(7)]
+        ext = [_proc(40000 + i, ("gemini.exe", "agy.exe", "claude.exe")[i % 3], ct=10.0 + i) for i in range(40)]
+        procs = noise + ext + [_proc(5000)]
+        bot, tr, insp, now, _, tid = self._setup(tmp_path, repo, db, procs)
+        bot.handle_update(upd_msg("/sessions"))
+        now[0] += 130
+        bot.handle_update(upd_msg("/sessions"))
+        msg = tr.sent[-1]
+        text = msg["text"]
+        assert "전체 실행 세션 / 프로세스" in text
+        rows = [ln for ln in text.split("\n") if ln.startswith("• ")]
+        assert "codex.exe (PID 5000)" in rows[0] and f"작업 <code>{tid}</code>" in rows[0]
+        assert all("python" not in ln for ln in rows if "PID" in ln)  # unowned python is never listed
+        assert "<code>python.exe</code> ×300 (읽기 전용)" in text
+        assert "<code>pythonw.exe</code> ×7 (읽기 전용)" in text
+        assert _re.search(r"\+\d+ more", text)
+        assert len([d for d in _cbs(msg) if d.startswith("af3|sk|")]) == 1
+        assert SafeHtmlFormatter.visible_len(text) <= 1800 and len(text) <= 3500
+        _all_html_ok(tr)
+
+    def test_sessions_view_respects_tg01_budget_with_long_owner_ids(self, tmp_path, repo, db):
+        bot, tr, insp, now, _, tid = self._setup(tmp_path, repo, db, [])
+        long_tid = "t" + "x" * 63
+        insp.procs = [_proc(41000 + i, "claude.exe", ct=10.0 + i) for i in range(40)]
+        monkey_owner = lambda s, children=None: long_tid  # noqa: E731 - every row carries a 64-char tag
+        bot._session_owner = monkey_owner
+        notice = "⚠️ " + "가" * 600
+        text, markup = bot._sessions_view(ADMIN, ADMIN, notice)
+        assert SafeHtmlFormatter.visible_len(text) <= 1800 and len(text) <= 3500
+        assert SafeHtmlFormatter().finalize(text) == text
+        assert _re.search(r"\+\d+ more", text)
 
 
 # ######################################################################## MULTI-PROJECT (Phase A)
@@ -6196,12 +6309,15 @@ class TestShortcutKeyboard:
     def test_shortcut_labels_route_directly(self, tmp_path, repo, db):
         bot, tr = make_bot(tmp_path, repo, db, unlocked_presets={"kids"})
         assert bot.handle_update(upd_cb("p", encode_preset_token("kids"))) == "callback:preset:kids"
-        assert dev_bot_mod.SHORTCUT_LABELS == ("📊 현황", "🤖 봇 선택", "🏠 홈")
+        assert dev_bot_mod.SHORTCUT_LABELS == ("📊 현황", "\U0001f5a5️ 전체 세션", "🏠 홈")
         calls = []
         orig = bot._on_plain_text
         bot._on_plain_text = lambda *a, **k: calls.append(a) or orig(*a, **k)
         assert bot.handle_update(upd_msg("📊 현황")) == "cmd:status"
-        assert bot.handle_update(upd_msg("  🤖 봇 선택 ")) == "cmd:bots:1"
+        for label in ("\U0001f5a5️ 전체 세션", " \U0001f5a5 전체 세션 "):  # with / without VS16
+            assert bot.handle_update(upd_msg(label)) == "cmd:sessions"
+            assert "전체 실행 세션 / 프로세스" in tr.sent[-1]["text"]
+        assert bot.handle_update(upd_msg("  🤖 봇 선택 ")) == "cmd:bots:1"  # legacy pinned label still routes
         assert bot.handle_update(upd_msg("🏠 메뉴")) == "cmd:menu"  # legacy pinned label still routes
         assert bot.handle_update(upd_msg("🏠 홈")) == "cmd:menu"
         kb = tr.sent[-1]["reply_markup"]["inline_keyboard"]
@@ -6221,7 +6337,7 @@ class TestShortcutKeyboard:
         assert greet["text"] == dev_bot_mod.SHORTCUT_GREETING
         assert rk == dev_bot_mod.SHORTCUT_REPLY_KEYBOARD
         assert rk["resize_keyboard"] is True and rk["is_persistent"] is True
-        assert [[b["text"] for b in row] for row in rk["keyboard"]] == [["📊 현황", "🤖 봇 선택", "🏠 홈"]]
+        assert [[b["text"] for b in row] for row in rk["keyboard"]] == [["📊 현황", "\U0001f5a5️ 전체 세션", "🏠 홈"]]
         assert "inline_keyboard" in hub["reply_markup"]
         n = tr.send_attempts  # /menu stays inline-only (single message)
         assert bot.handle_update(upd_msg("/menu")) == "cmd:menu" and tr.send_attempts == n + 1

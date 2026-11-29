@@ -500,7 +500,11 @@ class JobRunner:
 # ============================================================ session monitor
 # Read-only inspection of provider CLI processes (`/sessions`). Pure ctypes: no tasklist/wmic
 # shell-outs, never reads command lines or environment blocks. Only whitelisted image names.
-SESSION_IMAGE_WHITELIST = frozenset({"codex.exe", "claude.exe"})
+# MONITOR set = what may be *inspected* (read-only); KILL set = the only images that may ever be
+# terminated. The kill set is hard-enforced in `terminate_verified` regardless of the caller.
+SESSION_MONITOR_IMAGES = frozenset({"codex.exe", "claude.exe", "gemini.exe", "agy.exe", "python.exe", "pythonw.exe"})
+SESSION_KILL_IMAGES = frozenset({"codex.exe", "claude.exe"})
+SESSION_IMAGE_WHITELIST = SESSION_KILL_IMAGES  # backward-compatible alias
 _EPOCH_AS_FILETIME = 116444736000000000
 
 if IS_WINDOWS:
@@ -623,7 +627,7 @@ def _sample_process(pid: int, exe: str, parents: dict[int, int]) -> ProcessSampl
     return ProcessSample(pid, exe, ident[0], ident[1], True, bool(th), _ancestry(pid, ident[0], parents))
 
 
-def list_session_processes(whitelist: frozenset[str] = SESSION_IMAGE_WHITELIST) -> list[ProcessSample]:
+def list_session_processes(whitelist: frozenset[str] = SESSION_MONITOR_IMAGES) -> list[ProcessSample]:
     """Whitelisted provider processes (exact, case-insensitive basename). Read-only; [] off Windows."""
     if not IS_WINDOWS:
         return []
@@ -650,18 +654,21 @@ def list_session_processes(whitelist: frozenset[str] = SESSION_IMAGE_WHITELIST) 
 
 
 def terminate_verified(
-    pid: int, creation_time: float, image_name: str, whitelist: frozenset[str] = SESSION_IMAGE_WHITELIST,
+    pid: int, creation_time: float, image_name: str, whitelist: frozenset[str] = SESSION_KILL_IMAGES,
 ) -> str:
     """Terminate ONE process (never a tree) after re-verifying identity on the very handle used.
 
     Returns TERMINATED | GONE | MISMATCH | DENIED | FAILED | UNSUPPORTED. The handle pins the
     process object, so a PID reused between verification and TerminateProcess is impossible.
+    `whitelist` can only NARROW the kill set: images outside SESSION_KILL_IMAGES (python.exe,
+    gemini.exe, agy.exe, ...) are always refused, whatever the caller passes.
     """
+    img = (image_name or "").lower()
+    if (img not in SESSION_KILL_IMAGES or img not in {n.lower() for n in whitelist}
+            or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0):
+        return "MISMATCH"
     if not IS_WINDOWS:
         return "UNSUPPORTED"
-    img = (image_name or "").lower()
-    if img not in {n.lower() for n in whitelist} or not isinstance(pid, int) or pid <= 0:
-        return "MISMATCH"
     ph = _kernel32.OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not ph:
         return "GONE" if ctypes.get_last_error() == ERROR_INVALID_PARAMETER else "DENIED"
@@ -679,8 +686,8 @@ def terminate_verified(
 class ProcessInspector:
     """Injectable facade (tests substitute a fake with the same two methods)."""
 
-    def __init__(self, whitelist: frozenset[str] = SESSION_IMAGE_WHITELIST) -> None:
-        self.whitelist = frozenset(n.lower() for n in whitelist)
+    def __init__(self, whitelist: frozenset[str] = SESSION_MONITOR_IMAGES) -> None:
+        self.whitelist = frozenset(n.lower() for n in whitelist)  # monitor (read-only) set
 
     def snapshot(self) -> list[ProcessSample]:
         try:
