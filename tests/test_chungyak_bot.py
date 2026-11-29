@@ -1362,5 +1362,319 @@ class AdminRegularPrefsApiTests(unittest.TestCase):
         self.assertNotIn("onclick", js)
 
 
+# =========================================================================================================
+# 청약 경쟁률 (ApplyhomeInfoCmpetRtSvc): volatile sidecar fields, Fail-Open, no content_hash impact
+# =========================================================================================================
+from chungyak_brief import collector as cy_collector  # noqa: E402
+from chungyak_brief.storage.db import NOTICE_MIGRATIONS  # noqa: E402
+
+APT_DETAIL_REC = {
+    "HOUSE_MANAGE_NO": "2026990001", "PBLANC_NO": "2026990001", "HOUSE_NM": "경쟁률 테스트 단지",
+    "HOUSE_SECD": "01", "HOUSE_SECD_NM": "APT", "HOUSE_DTL_SECD": "01", "SUBSCRPT_AREA_CODE_NM": "경기",
+    "HSSPLY_ADRES": "경기도 화성시 오산동 1", "TOT_SUPLY_HSHLDCO": "100",
+    "RCRIT_PBLANC_DE": "2026-11-20", "RCEPT_BGNDE": "2026-12-01", "RCEPT_ENDDE": "2026-12-03",
+    "PBLANC_URL": "https://www.applyhome.co.kr", "MIN_PRICE_EOK": "5.0",
+}
+
+
+class _FakeFetch:
+    """Endpoint-routed fake for both 청약홈 detail and 경쟁률 endpoints. Records every call."""
+
+    def __init__(self, cmpet_rows=None, cmpet_error: Exception | None = None, cmpet_payload=None):
+        self.calls: list[str] = []
+        self.cmpet_rows = cmpet_rows or []
+        self.cmpet_error = cmpet_error
+        self.cmpet_payload = cmpet_payload
+
+    def __call__(self, endpoint: str, params: dict) -> dict:
+        self.calls.append(endpoint)
+        if endpoint in cy_collector.CMPET_ENDPOINTS.values():
+            if self.cmpet_error is not None:
+                raise self.cmpet_error
+            if self.cmpet_payload is not None:
+                return self.cmpet_payload
+            return {"data": list(self.cmpet_rows) if endpoint == "getAPTLttotPblancCmpet" else []}
+        if endpoint == cy_collector.ENDPOINTS["APT"]:
+            return {"data": [dict(APT_DETAIL_REC)]}
+        return {"data": []}
+
+
+class CompetitionRateTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = contextlib.ExitStack()
+        self.stack.enter_context(patch.object(socket.socket, "connect", side_effect=AssertionError("network used")))
+        self.stack.enter_context(patch("urllib.request.urlopen", side_effect=AssertionError("network used")))
+
+    def tearDown(self):
+        self.stack.close()
+
+    def rows(self, *rates):
+        return [{"HOUSE_MANAGE_NO": "2026990001", "PBLANC_NO": "2026990001", "CMPET_RATE": r} for r in rates]
+
+    def test_hash_payload_excludes_competition_fields(self):
+        a = make_notice("H1")
+        b = make_notice("H1", max_cmpet_rate=Decimal("99.9"), cmpet_summary="최고 99.9:1")
+        self.assertNotIn("max_cmpet_rate", a.hash_payload())
+        self.assertNotIn("cmpet_summary", a.hash_payload())
+        self.assertEqual(a.content_hash, b.content_hash)
+
+    def test_decimal_max_not_string_max_and_invalid_tokens_ignored(self):
+        idx = cy_collector.build_cmpet_index(self.rows("9.5", "12.40", "(△3)", "-", "", None, "NaN", True))
+        self.assertEqual(idx[("2026990001", "2026990001")], Decimal("12.40"))
+        self.assertIsInstance(idx[("2026990001", "2026990001")], Decimal)
+        self.assertEqual(max(["9.5", "12.40"]), "9.5")  # the string-max bug we must avoid
+        self.assertEqual(cy_collector.parse_cmpet_rate({"CMPET_RATE": "1,234.5:1"}), Decimal("1234.5"))
+        self.assertEqual(cy_collector.parse_cmpet_rate({"REQ_CNT": "1,530", "SUPLY_HSHLDCO": "120"}),
+                         Decimal("12.75"))
+        self.assertIsNone(cy_collector.parse_cmpet_rate({"REQ_CNT": "5", "SUPLY_HSHLDCO": "0"}))
+        self.assertIsNone(cy_collector.parse_cmpet_rate({"REQ_CNT": "x", "SUPLY_HSHLDCO": "3"}))
+        self.assertEqual(cy_collector.format_cmpet_summary(Decimal("12.40")), "최고 12.4:1")
+
+    def test_index_never_keyed_by_house_name(self):
+        idx = cy_collector.build_cmpet_index([
+            {"HOUSE_NM": "경쟁률 테스트 단지", "CMPET_RATE": "50"},
+            {"HOUSE_MANAGE_NO": "2026990001", "CMPET_RATE": "40"},  # missing PBLANC_NO
+            {"HOUSE_MANAGE_NO": "2026990001", "PBLANC_NO": "OTHER", "CMPET_RATE": "30"},
+        ])
+        self.assertEqual(list(idx), [("2026990001", "OTHER")])
+
+    def test_collector_has_no_float_calls(self):
+        import ast
+
+        tree = ast.parse((ROOT / "chungyak_brief" / "collector.py").read_text(encoding="utf-8"))
+        floats = [n for n in ast.walk(tree)
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "float"]
+        self.assertEqual(floats, [])
+
+    def test_fetch_batches_competition_once_per_endpoint(self):
+        fake = _FakeFetch(cmpet_rows=self.rows("9.5", "12.40"))
+        notices = ChungyakCollector(fetch_json=fake).fetch()
+        self.assertEqual(len(notices), 1)
+        n = notices[0]
+        self.assertEqual(n.max_cmpet_rate, Decimal("12.40"))
+        self.assertEqual(n.cmpet_summary, "최고 12.4:1")
+        for ep in cy_collector.CMPET_ENDPOINTS.values():
+            self.assertEqual(fake.calls.count(ep), 1)
+        # Separate dedicated competition fetcher is honoured too.
+        detail, cmpet = _FakeFetch(), _FakeFetch(cmpet_rows=self.rows("3"))
+        n2 = ChungyakCollector(fetch_json=detail, fetch_cmpet_json=cmpet).fetch()[0]
+        self.assertEqual(n2.max_cmpet_rate, Decimal("3"))
+        self.assertFalse(set(detail.calls) & set(cy_collector.CMPET_ENDPOINTS.values()))
+
+    def test_fail_open_on_api_error_invalid_json_and_missing_key(self):
+        for fake in (_FakeFetch(cmpet_error=RuntimeError("quota")),
+                     _FakeFetch(cmpet_error=json.JSONDecodeError("bad", "x", 0)),
+                     _FakeFetch(cmpet_payload=["not", "a", "dict"]),
+                     _FakeFetch(cmpet_payload={"data": "garbage"})):
+            with self.subTest(fake=fake.cmpet_error or fake.cmpet_payload):
+                with self.assertLogs("chungyak_brief.collector", level="WARNING"):
+                    notices = ChungyakCollector(fetch_json=fake).fetch()
+                self.assertEqual(len(notices), 1)
+                self.assertIsNone(notices[0].max_cmpet_rate)
+                self.assertEqual(notices[0].cmpet_summary, "")
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CHUNGYAK_COMPETITION_API_KEY", "CHUNGYAK_API_KEY", "DATA_GO_KR_SERVICE_KEY")}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(cy_collector.get_competition_service_key(), "")
+            collector = ChungyakCollector(fetch_json=_FakeFetch())
+            collector.fetch_cmpet_json = cy_collector.default_cmpet_fetch_json
+            with self.assertLogs("chungyak_brief.collector", level="WARNING") as logs:
+                notices = collector.fetch()
+            self.assertEqual(len(notices), 1)
+            self.assertIsNone(notices[0].max_cmpet_rate)
+            self.assertTrue(any("Fail-Open" in m for m in logs.output))
+
+    def test_competition_key_priority_and_never_logged(self):
+        with patch.dict(os.environ, {"CHUNGYAK_COMPETITION_API_KEY": "cmp-secret", "CHUNGYAK_API_KEY": "main",
+                                     "DATA_GO_KR_SERVICE_KEY": "dg"}):
+            self.assertEqual(cy_collector.get_competition_service_key(), "cmp-secret")
+            with self.assertLogs("chungyak_brief.collector", level="WARNING") as logs:
+                ChungyakCollector(fetch_json=_FakeFetch(cmpet_error=RuntimeError("boom cmp-secret"))).fetch()
+            self.assertFalse(any("cmp-secret" in m for m in logs.output))
+        with patch.dict(os.environ, {"CHUNGYAK_COMPETITION_API_KEY": "", "CHUNGYAK_API_KEY": "main"}):
+            self.assertEqual(cy_collector.get_competition_service_key(), "main")
+
+    def test_sample_and_parse_record_make_no_competition_calls(self):
+        with patch.object(cy_collector, "default_cmpet_fetch_json", side_effect=AssertionError("called")), \
+                patch.object(cy_collector, "default_fetch_json", side_effect=AssertionError("called")):
+            ns = cy_collector.sample_notices()
+            self.assertTrue(ns)
+            self.assertTrue(all(n.max_cmpet_rate is None and n.cmpet_summary == "" for n in ns))
+            self.assertIsNotNone(cy_collector.parse_record("APT", dict(APT_DETAIL_REC)))
+
+    def test_rate_update_is_unchanged_keeps_revision_and_ledger_suppresses(self):
+        db = ChungyakDatabase(":memory:")
+        try:
+            base = make_notice("R1")
+            self.assertEqual(db.upsert_notice(base), "NEW")
+            h0 = base.content_hash
+            lease = db.reserve_delivery(chat_id="c1", notice_key=base.notice_key, content_hash=h0,
+                                        channel=ChannelType.CUSTOM_MATCH, trigger_context="CRON_TICK")
+            db.finalize_delivery(lease["delivery_key"], lease["lease_token"], DeliveryStatus.SENT)
+
+            upd = make_notice("R1", max_cmpet_rate=Decimal("12.40"), cmpet_summary="최고 12.4:1")
+            self.assertEqual(db.upsert_notice(upd), "UNCHANGED")
+            stored = db.get_notice(base.notice_key)
+            self.assertEqual((stored.revision, stored.content_hash), (1, h0))
+            self.assertEqual(stored.max_cmpet_rate, Decimal("12.4"))
+            self.assertEqual(stored.cmpet_summary, "최고 12.4:1")
+            self.assertTrue(db.is_notice_delivered("c1", base.notice_key, upd.content_hash))
+            self.assertIsNone(db.reserve_delivery(chat_id="c1", notice_key=base.notice_key,
+                                                  content_hash=upd.content_hash, channel=ChannelType.CUSTOM_MATCH,
+                                                  trigger_context="CRON_TICK"))
+            self.assertIsNone(db.reserve_delivery(chat_id="c1", notice_key=base.notice_key,
+                                                  content_hash=upd.content_hash, channel=ChannelType.REGULAR_DAILY,
+                                                  trigger_context="CRON_TICK"))
+
+            # Competition API failed next tick -> incoming empty -> DB values preserved, not NULLed.
+            failed = make_notice("R1")
+            self.assertEqual(db.upsert_notice(failed), "UNCHANGED")
+            kept = db.get_notice(base.notice_key)
+            self.assertEqual((kept.max_cmpet_rate, kept.cmpet_summary), (Decimal("12.4"), "최고 12.4:1"))
+            self.assertEqual(failed.cmpet_summary, "최고 12.4:1")  # copied back for rendering
+
+            # A real amendment with empty competition still preserves the stored rate.
+            amended = make_notice("R1", receipt_end=date(2027, 1, 5))
+            self.assertEqual(db.upsert_notice(amended), "AMENDED")
+            am = db.get_notice(base.notice_key)
+            self.assertEqual((am.revision, am.cmpet_summary), (2, "최고 12.4:1"))
+        finally:
+            db.close()
+
+    def test_end_to_end_fetch_store_with_failing_competition_preserves_db(self):
+        db = ChungyakDatabase(":memory:")
+        try:
+            res1 = ChungyakCollector.store(db, ChungyakCollector(fetch_json=_FakeFetch(cmpet_rows=self.rows("7"))).fetch())
+            self.assertEqual(len(res1["NEW"]), 1)
+            key = res1["NEW"][0].notice_key
+            with self.assertLogs("chungyak_brief.collector", level="WARNING"):
+                res2 = ChungyakCollector.store(
+                    db, ChungyakCollector(fetch_json=_FakeFetch(cmpet_error=RuntimeError("x"))).fetch())
+            self.assertEqual(len(res2["UNCHANGED"]), 1)
+            self.assertEqual(db.get_notice(key).max_cmpet_rate, Decimal("7"))
+        finally:
+            db.close()
+
+    def test_card_escapes_and_clips_summary_within_limits(self):
+        n = make_notice("X1", cmpet_summary=XSS * 20)
+        block = render_notice_block(n)
+        self.assertNotIn("<script>", block)
+        self.assertIn("📊 경쟁률 <b>", block)
+        line = [ln for ln in block.split("\n") if ln.startswith("📊")][0]
+        inner = line[len("📊 경쟁률 <b>"):-len("</b>")]
+        import html as _html
+        self.assertLessEqual(len(_html.unescape(inner)), 28)
+        self.assertTrue(within_limits(block))
+        self.assertNotIn("📊", render_notice_block(make_notice("X2")))
+        blocks = [render_notice_block(make_notice(f"L{i}", house_name=XSS * 10, cmpet_summary=XSS * 20))
+                  for i in range(30)]
+        for text, _ in split_blocks("<b>청약</b>", blocks):
+            v, h = measure_message(text)
+            self.assertLessEqual(v, MAX_VISIBLE_CHARS)
+            self.assertLessEqual(h, MAX_HTML_CHARS)
+
+    def test_notice_migration_is_idempotent_on_legacy_notices_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "chungyak_brief.sqlite3"
+            _make_legacy_notices(path)
+            for _ in range(2):
+                ChungyakDatabase(path).close()
+            conn = sqlite3.connect(path)
+            try:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(chungyak_notices)").fetchall()}
+            finally:
+                conn.close()
+            self.assertTrue({c for c, _ in NOTICE_MIGRATIONS} <= cols)
+            db = ChungyakDatabase(path)
+            try:
+                legacy = db.get_notice("APT_GENERAL:OLD:OLD")
+                self.assertIsNone(legacy.max_cmpet_rate)
+                self.assertEqual(legacy.cmpet_summary, "")
+            finally:
+                db.close()
+
+    def test_demo_shows_competition_without_network(self):
+        import chungyak_bot_runner as runner
+
+        out = io.StringIO()
+        with patch.object(cy_collector, "default_cmpet_fetch_json", side_effect=AssertionError("network")), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(runner.run_demo(), 0)
+        self.assertIn("경쟁률=2건", out.getvalue())  # (△2) row is ignored, not counted
+
+
+def _make_legacy_notices(path: Path) -> None:
+    """Pre-competition `chungyak_notices` schema (no max_cmpet_rate / cmpet_summary)."""
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("""CREATE TABLE chungyak_notices (
+            notice_key TEXT PRIMARY KEY, notice_type TEXT NOT NULL, house_type TEXT NOT NULL DEFAULT 'APT',
+            house_manage_no TEXT NOT NULL DEFAULT '', pblanc_no TEXT NOT NULL DEFAULT '', house_name TEXT NOT NULL,
+            region_sido TEXT, region_sigungu TEXT, address TEXT NOT NULL DEFAULT '', supply_households INTEGER,
+            announce_date TEXT, receipt_start TEXT, receipt_end TEXT, winner_date TEXT,
+            homepage_url TEXT NOT NULL DEFAULT '', min_area_m2 TEXT, max_area_m2 TEXT, min_price_eok TEXT,
+            is_regulated INTEGER, special_supply_types TEXT NOT NULL DEFAULT '[]', is_sample INTEGER NOT NULL DEFAULT 0,
+            content_hash TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, first_seen_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL)""")
+        conn.execute("INSERT INTO chungyak_notices (notice_key, notice_type, house_name, content_hash, first_seen_at, "
+                     "updated_at) VALUES ('APT_GENERAL:OLD:OLD', 'APT_GENERAL', '레거시 단지', 'h', "
+                     "'2026-11-01 00:00:00', '2026-11-01 00:00:00')")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class AdminCompetitionApiTests(unittest.TestCase):
+    def setUp(self):
+        from fastapi.testclient import TestClient
+
+        from admin_server import create_admin_app
+
+        os.environ.pop("ADMIN_API_TOKEN", None)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.client = TestClient(create_admin_app(db_path=str(self.dir / "alerts.sqlite3"),
+                                                  env_path=self.dir / "empty.env"))
+        self.sidecar = self.dir / "chungyak_brief.sqlite3"
+
+    def tearDown(self):
+        try:
+            self.tmp.cleanup()
+        except Exception:
+            pass
+
+    def test_old_sidecar_returns_none_and_is_not_migrated(self):
+        _make_legacy_notices(self.sidecar)
+        notices = self.client.get("/api/chungyak/notices").json()
+        self.assertEqual(len(notices), 1)
+        self.assertIsNone(notices[0]["max_cmpet_rate"])
+        self.assertIsNone(notices[0]["cmpet_summary"])
+        conn = sqlite3.connect(self.sidecar)
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(chungyak_notices)").fetchall()}
+        finally:
+            conn.close()
+        self.assertNotIn("max_cmpet_rate", cols)
+
+    def test_migrated_sidecar_returns_exact_decimal_text(self):
+        cdb = ChungyakDatabase(self.sidecar)
+        cdb.upsert_notice(make_notice("C1", max_cmpet_rate=Decimal("1234.56789012345678"),
+                                      cmpet_summary="최고 1234.56789012345678:1"))
+        cdb.upsert_notice(make_notice("C2"))
+        cdb.close()
+        by_key = {n["notice_key"]: n for n in self.client.get("/api/chungyak/notices").json()}
+        c1 = by_key["APT_GENERAL:C1:C1"]
+        self.assertEqual(c1["max_cmpet_rate"], "1234.56789012345678")
+        self.assertIsInstance(c1["max_cmpet_rate"], str)
+        self.assertEqual(c1["cmpet_summary"], "최고 1234.56789012345678:1")
+        self.assertIsNone(by_key["APT_GENERAL:C2:C2"]["max_cmpet_rate"])
+        self.assertIsNone(by_key["APT_GENERAL:C2:C2"]["cmpet_summary"])
+
+    def test_admin_ui_escapes_cmpet_summary(self):
+        from market_brief.admin_ui import ADMIN_DASHBOARD_HTML as html
+
+        self.assertIn("esc(n.cmpet_summary)", html)
+
+
 if __name__ == "__main__":
     unittest.main()

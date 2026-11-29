@@ -112,6 +112,8 @@ def render_notice_block(
         money.append(f"{esc(area)}㎡~")
     if money:
         lines.append("💰 " + " · ".join(money))
+    if notice.cmpet_summary:
+        lines.append(f"📊 경쟁률 <b>{esc(_clip(notice.cmpet_summary, 28))}</b>")
     if result is not None:
         why = " · ".join(_clip(r, 28) for r in result.reasons[:2])
         lines.append(f"{esc(result.status.badge)}" + (f" · {esc(why)}" if why else ""))

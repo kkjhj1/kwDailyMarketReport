@@ -4561,7 +4561,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <span><b>${esc(n.house_name)}</b> <span class="hist-meta">${esc(n.notice_type)}</span></span>
               <span class="hist-meta">rev ${esc(n.revision)}</span>
             </div>
-            <div class="hist-meta">${esc(n.region_sido || '-')} · 접수 ${esc(n.receipt_start || '미정')}~${esc(n.receipt_end || '미정')} · 최저 ${esc(n.min_price_eok ? n.min_price_eok + '억' : '-')}</div>
+            <div class="hist-meta">${esc(n.region_sido || '-')} · 접수 ${esc(n.receipt_start || '미정')}~${esc(n.receipt_end || '미정')} · 최저 ${esc(n.min_price_eok ? n.min_price_eok + '억' : '-')}${n.cmpet_summary ? ' · 경쟁률 ' + esc(n.cmpet_summary) : ''}</div>
           </div>`).join('') || '<div class="hist-meta">수집된 청약 공고가 없습니다.</div>';
       } catch (e) {
         statsEl.innerHTML = '';
