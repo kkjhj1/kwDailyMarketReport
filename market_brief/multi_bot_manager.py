@@ -400,6 +400,7 @@ OFFICIAL_BOT_COMMANDS: dict[str, list[dict[str, str]]] = {
         {"command": "custom", "description": "🎯 내 맞춤 청약 조건"},
         {"command": "today", "description": "📋 오늘 진행중 공고"},
         {"command": "regular", "description": "📰 08:00 정기 다이제스트"},
+        {"command": "cal", "description": "📅 청약 캘린더"},
         {"command": "help", "description": "❓ 이용 가이드"},
     ],
 }

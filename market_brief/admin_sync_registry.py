@@ -144,7 +144,7 @@ ADMIN_SYNC_REGISTRY: dict[str, dict[str, Any]] = {
     "chungyak_notices": {
         "bot_id": "chungyak_bot",
         "db_file": "chungyak_brief.sqlite3",
-        "admin_api": ["GET /api/chungyak/notices"],
+        "admin_api": ["GET /api/chungyak/notices", "GET /api/chungyak/calendar"],
         "db_reader": "MarketBriefDatabase.list_chungyak_notices",
         "description": "청약봇 청약홈 공고(정정 revision·content_hash) — 맞춤 발송 이력 > 청약 알림 현황",
     },

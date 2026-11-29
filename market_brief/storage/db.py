@@ -1820,6 +1820,111 @@ class MarketBriefDatabase:
             })
         return items
 
+    # Public web calendar (`GET /api/chungyak/calendar`): public notice fields only (zero PII).
+    _CHUNGYAK_CAL_BASE_COLS = (
+        "notice_key", "notice_type", "house_type", "house_name", "region_sido", "region_sigungu",
+        "supply_households", "receipt_start", "receipt_end", "winner_date", "homepage_url", "min_price_eok",
+    )
+    _CHUNGYAK_CAL_OPTIONAL_COLS = ("max_cmpet_rate", "cmpet_summary")
+    _CHUNGYAK_CAL_EVENT_COLS = ("receipt_start", "receipt_end", "winner_date")
+    _CHUNGYAK_NOTICE_TYPE_LABELS = {
+        "APT_GENERAL": "APT 일반",
+        "MOOSUNWI": "무순위",
+        "IMUI": "임의공급",
+        "CANCEL_RE": "취소후재공급",
+        "PUBLIC": "공공분양",
+    }
+
+    @staticmethod
+    def normalize_calendar_month(month: str | None = None) -> str:
+        """`YYYY-MM` (validated) or the current KST month when empty. Raises ValueError when malformed."""
+        raw = (month or "").strip()
+        if not raw:
+            return datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m")
+        if len(raw) != 7 or raw[4] != "-" or not (raw[:4].isdigit() and raw[5:].isdigit()):
+            raise ValueError("month must be YYYY-MM")
+        if not 1 <= int(raw[5:]) <= 12 or int(raw[:4]) < 2000:
+            raise ValueError("month must be YYYY-MM")
+        return raw
+
+    def list_chungyak_calendar_events(self, month: str | None = None) -> dict[str, Any]:
+        """Read-only chungyak sidecar calendar for one month (never instantiates the chungyak DB class).
+
+        Returns {"month", "items", "events_by_date"}; missing file/table -> empty items. Competition columns are
+        selected only when present (pre-migration sidecars -> None). Decimal TEXT stays exact strings.
+        """
+        month_str = self.normalize_calendar_month(month)
+        year, mon = int(month_str[:4]), int(month_str[5:])
+        first = f"{month_str}-01"
+        nxt = f"{year + 1:04d}-01-01" if mon == 12 else f"{year:04d}-{mon + 1:02d}-01"
+        empty: dict[str, Any] = {"month": month_str, "items": [], "events_by_date": {}}
+        conn = self._open_readonly_sidecar(self.CHUNGYAK_DB_FILE)
+        if conn is None:
+            return empty
+        try:
+            if not self._table_exists(conn, "chungyak_notices"):
+                return empty
+            present = self._table_columns(conn, "chungyak_notices")
+            cols = [c for c in self._CHUNGYAK_CAL_BASE_COLS if c in present]
+            cols += [c for c in self._CHUNGYAK_CAL_OPTIONAL_COLS if c in present]
+            if "notice_key" not in cols:
+                return empty
+            in_month = " OR ".join(f"({c} >= ? AND {c} < ?)" for c in self._CHUNGYAK_CAL_EVENT_COLS if c in present)
+            if not in_month:
+                return empty
+            params: list[Any] = []
+            for c in self._CHUNGYAK_CAL_EVENT_COLS:
+                if c in present:
+                    params.extend([first, nxt])
+            sample_filter = " AND is_sample = 0" if "is_sample" in present else ""
+            order_col = "receipt_start" if "receipt_start" in present else "notice_key"
+            sql = (
+                f"SELECT {', '.join(cols)} FROM chungyak_notices WHERE ({in_month}){sample_filter} "
+                f"ORDER BY COALESCE({order_col}, '9999-12-31'), notice_key LIMIT 500"
+            )
+            rows = [dict(r) for r in conn.execute(sql, tuple(params)).fetchall()]
+        except sqlite3.Error:
+            return empty
+        finally:
+            conn.close()
+
+        items: list[dict[str, Any]] = []
+        events_by_date: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            url = str(r.get("homepage_url") or "").strip()
+            ntype = str(r.get("notice_type") or "")
+            summary = r.get("cmpet_summary")
+            item = {
+                "notice_key": r.get("notice_key"),
+                "notice_type": ntype,
+                "notice_type_label": self._CHUNGYAK_NOTICE_TYPE_LABELS.get(ntype, ntype),
+                "house_type": r.get("house_type"),
+                "house_name": r.get("house_name"),
+                "region_sido": r.get("region_sido"),
+                "region_sigungu": r.get("region_sigungu"),
+                "supply_households": r.get("supply_households"),
+                "receipt_start": r.get("receipt_start"),
+                "receipt_end": r.get("receipt_end"),
+                "winner_date": r.get("winner_date"),
+                "min_price_eok": self._fmt_decimal_text(r.get("min_price_eok")),
+                "max_cmpet_rate": self._fmt_decimal_text(r.get("max_cmpet_rate")),
+                "cmpet_summary": str(summary) if summary else None,
+                "homepage_url": url if url.lower().startswith("https://") else None,
+            }
+            items.append(item)
+            for kind in self._CHUNGYAK_CAL_EVENT_COLS:
+                day = str(r.get(kind) or "")[:10]
+                if first <= day < nxt:
+                    events_by_date.setdefault(day, []).append({"type": kind, "notice_key": item["notice_key"]})
+        order = {k: i for i, k in enumerate(self._CHUNGYAK_CAL_EVENT_COLS)}
+        for evs in events_by_date.values():
+            evs.sort(key=lambda e: order[e["type"]])
+        return {
+            "month": month_str,
+            "items": items,
+            "events_by_date": {d: events_by_date[d] for d in sorted(events_by_date)},
+        }
+
     def list_chungyak_user_profiles(self, limit: int = 100) -> list[dict[str, Any]]:
         """Custom-match conditions per user. chat_id is masked (full ids only via the fail-closed PII API)."""
         limit = max(1, min(int(limit or 100), 500))

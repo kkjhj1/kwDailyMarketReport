@@ -16,16 +16,22 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import logging
+import os
 import re
 import secrets
 import threading
 import time as _time
 from typing import Any, Callable, Optional
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from chungyak_brief.channels.telegram import (
+    MAX_HTML_CHARS,
+    MAX_VISIBLE_CHARS,
+    _clip,
     callback_ok,
     esc,
+    measure_message,
     render_notice_block,
     split_blocks,
 )
@@ -521,6 +527,7 @@ HELP_TEXT = (
     "⚙️ /start · /custom — 내 맞춤 조건 설정\n"
     "📋 /today — 오늘 진행중 공고\n"
     "📰 /regular — 08:00 정기 다이제스트\n"
+    "📅 /cal — 청약 캘린더 (접수·마감·발표)\n"
     "🔔 /settings — 알림 설정\n"
     "🌙 22:00~07:30 맞춤 알림은 08:00에 모아 보내요.\n"
     + DISCLAIMER
@@ -529,7 +536,60 @@ LOCKED_TEXT = "🔒 청약 알림봇 구독 후 이용할 수 있어요. 메뉴�
 COMMANDS_HOME = ("/start", "/custom", "/profile", "/프로필", "/조건", "/맞춤")
 COMMANDS_TODAY = ("/today", "/list", "/공고", "/오늘")
 COMMANDS_REGULAR = ("/regular", "/정기")
-COMMANDS_ALL = COMMANDS_HOME + COMMANDS_TODAY + COMMANDS_REGULAR + ("/settings", "/설정", "/help", "/도움말")
+COMMANDS_CAL = ("/cal", "/일정", "/캘린더")
+COMMANDS_ALL = (
+    COMMANDS_HOME + COMMANDS_TODAY + COMMANDS_REGULAR + COMMANDS_CAL + ("/settings", "/설정", "/help", "/도움말")
+)
+
+# ---------------------------------------------------------------------------------------------------------
+# Calendar (/cal): state-preserving callback `cy:cal:<week>:<filter>`
+#   week   "0" = today..today+6d, "1" = today+7d..today+13d (KST)
+#   filter "a" = all open/upcoming notices, "m" = matched only (EligibilityEngine, INELIGIBLE excluded)
+# ---------------------------------------------------------------------------------------------------------
+CAL_WEEKS = ("0", "1")
+CAL_FILTERS = ("a", "m")
+CAL_EVENT_KINDS: tuple[tuple[str, str], ...] = (
+    ("receipt_start", "🟢 접수시작"),
+    ("receipt_end", "🔴 접수마감"),
+    ("winner_date", "🎉 당첨발표"),
+)
+# Winner announcements follow receipt end by ~1~3 weeks: look back far enough that a notice whose receipt
+# already closed still contributes its upcoming 당첨발표 event to the 14-day window.
+CAL_LOOKBACK_DAYS = 45
+CAL_QUERY_LIMIT = 500
+CAL_NAME_CLIP = 22
+CAL_WEB_PATH = "/chungyak/calendar"
+CAL_MORE_TEXT = "… 외 <b>{n}</b>건 (웹 캘린더에서 전체 확인)"
+_WEEKDAYS_KO = ("월", "화", "수", "목", "금", "토", "일")
+_MONTH_RE = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
+
+
+def calendar_web_url(month: Optional[str] = None, environ: Optional[dict[str, str]] = None) -> Optional[str]:
+    """Public web calendar URL from an explicitly configured `REPORT_BASE_URL` (origin only), else None.
+
+    No default/fallback host is ever used: unset, non-http(s), credentialed or non-public bases -> None."""
+    env = os.environ if environ is None else environ
+    base = str(env.get("REPORT_BASE_URL", "") or "").strip()
+    if not base or not base.lower().startswith(("https://", "http://")):
+        return None
+    try:
+        parsed = urlparse(base)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if parsed.username or parsed.password:
+            return None
+    except ValueError:
+        return None
+    if (not host or "." not in host or host in {"127.0.0.1", "0.0.0.0"}
+            or host.endswith((".localhost", ".local", ".invalid"))):
+        return None
+    url = f"{parsed.scheme.lower()}://{parsed.netloc}{CAL_WEB_PATH}"
+    if month and _MONTH_RE.fullmatch(month):
+        url += f"?month={month}"
+    return url
+
+
+def _cal_day_label(d: date) -> str:
+    return f"{d.strftime('%m.%d')} ({_WEEKDAYS_KO[d.weekday()]})"
 
 
 def _btn(text: str, data: str) -> dict[str, str]:
@@ -596,6 +656,8 @@ class ChungyakInteractiveBot:
             html_text, markup = self.render_list(self.db.get_profile(chat_id) or UserProfile(chat_id=chat_id))
         elif cmd in COMMANDS_REGULAR:
             html_text, markup = self.render_regular(self.db.ensure_profile(chat_id))
+        elif cmd in COMMANDS_CAL:
+            html_text, markup = self.render_calendar(self.db.get_profile(chat_id) or UserProfile(chat_id=chat_id))
         elif cmd in ("/settings", "/설정"):
             html_text, markup = self.render_settings(self.db.ensure_profile(chat_id))
         elif cmd in ("/help", "/도움말"):
@@ -736,6 +798,10 @@ class ChungyakInteractiveBot:
             view = self.render_question(profile, "rg")
         elif action == "list":
             view = self.render_list(profile)
+        elif action == "cal":
+            week = arg if arg in CAL_WEEKS else "0"
+            filt = parts[3] if len(parts) > 3 and parts[3] in CAL_FILTERS else "a"
+            view = self.render_calendar(profile, week, filt)
         elif action == "set":
             view = self.render_settings(profile)
         elif action == "regv":
@@ -851,6 +917,7 @@ class ChungyakInteractiveBot:
             [_btn("⚡ 30초 빠른 설정", "cy:wiz:1"), _btn("🎯 원클릭 프리셋", "cy:pre:menu")],
             [_btn("📰 정기 알림 설정", "cy:regv"), _btn("📋 진행중 공고", "cy:list")],
             [_btn("⚙️ 상세 조건 더 입력", "cy:adv"), _btn("🔔 알림·초기화", "cy:set")],
+            [_btn("📅 청약 캘린더", "cy:cal:0:a")],
         ]
         return "\n".join(lines), {"inline_keyboard": kb}
 
@@ -968,12 +1035,89 @@ class ChungyakInteractiveBot:
         order = {EligibilityStatus.ELIGIBLE: 0, EligibilityStatus.PARTIAL_UNKNOWN: 1, EligibilityStatus.INELIGIBLE: 2}
         scored.sort(key=lambda x: (order[x[1].status], x[0].receipt_start or date.max))
         shown = [x for x in scored if x[1].status != EligibilityStatus.INELIGIBLE][:LIST_VIEW_LIMIT]
-        kb = {"inline_keyboard": [[_btn("⬅️ 내 조건", "cy:home"), _btn("🔄 새로고침", "cy:list")]]}
+        kb = {"inline_keyboard": [
+            [_btn("⬅️ 내 조건", "cy:home"), _btn("🔄 새로고침", "cy:list")],
+            [_btn("📅 청약 캘린더", "cy:cal:0:m")],
+        ]}
         if not shown:
             return "📋 <b>진행중 공고</b>\n지금 조건에 맞는 공고가 없어요.", kb
         blocks = [render_notice_block(n, r) for n, r in shown]
         header = f"📋 <b>진행중 공고</b> · <b>{len(shown)}</b>건"
         return split_blocks(header, blocks, DISCLAIMER)[0][0], kb
+
+    def calendar_events(
+        self, profile: UserProfile, week: str = "0", filt: str = "a"
+    ) -> tuple[date, date, list[tuple[date, int, str, ChungyakNotice]]]:
+        """(start, end, events) for the 7-day KST window; events = (date, kind order, label, notice), sorted."""
+        week = week if week in CAL_WEEKS else "0"
+        filt = filt if filt in CAL_FILTERS else "a"
+        today = self.today_provider()
+        start = today + timedelta(days=7 * int(week))
+        end = start + timedelta(days=6)
+        notices = self.db.list_open_notices(
+            today - timedelta(days=CAL_LOOKBACK_DAYS), include_samples=self.include_samples, limit=CAL_QUERY_LIMIT
+        )
+        if filt == "m":
+            notices = [n for n in notices if self.engine.evaluate(n, profile).status != EligibilityStatus.INELIGIBLE]
+        events: list[tuple[date, int, str, ChungyakNotice]] = []
+        for n in notices:
+            for order, (attr, label) in enumerate(CAL_EVENT_KINDS):
+                d = getattr(n, attr)
+                if d is not None and start <= d <= end:
+                    events.append((d, order, label, n))
+        events.sort(key=lambda e: (e[0], e[1], e[3].receipt_start or date.max, e[3].notice_key))
+        return start, end, events
+
+    def render_calendar(self, profile: UserProfile, week: str = "0", filt: str = "a") -> tuple[str, dict[str, Any]]:
+        """[TG-01] compact 1-line-per-event calendar. Never truncates silently: events beyond the size budget
+        are summarized as `… 외 N건 (웹 캘린더에서 전체 확인)`."""
+        week = week if week in CAL_WEEKS else "0"
+        filt = filt if filt in CAL_FILTERS else "a"
+        start, end, events = self.calendar_events(profile, week, filt)
+        period = "이번 주" if week == "0" else "다음 주"
+        scope = "🎯 내 조건 맞춤" if filt == "m" else "📋 전체 공고"
+        lines = [
+            f"📅 <b>청약 캘린더</b> · {period} <b>{start.strftime('%m.%d')}~{end.strftime('%m.%d')}</b>",
+            f"{scope} · 일정 <b>{len(events)}</b>건",
+        ]
+        footer = [DISCLAIMER]
+        if not events:
+            lines.append("🗓 이 기간에는 접수·마감·발표 일정이 없어요.")
+        else:
+            shown = 0
+            cur_day: Optional[date] = None
+            for d, _order, label, n in events:
+                add: list[str] = []
+                if d != cur_day:
+                    add.append(f"\n<b>{esc(_cal_day_label(d))}</b>")
+                item = f"{label} {esc(_clip(n.house_name, CAL_NAME_CLIP))}"
+                region = _clip(n.region_sido or "", 6)
+                if region:
+                    item += f" <i>{esc(region)}</i>"
+                add.append(item)
+                remaining = len(events) - shown - 1
+                tail = [CAL_MORE_TEXT.format(n=remaining)] if remaining > 0 else []
+                visible, raw = measure_message("\n".join(lines + add + tail + footer))
+                if visible > MAX_VISIBLE_CHARS or raw > MAX_HTML_CHARS:
+                    break
+                lines.extend(add)
+                cur_day = d
+                shown += 1
+            hidden = len(events) - shown
+            if hidden > 0:
+                lines.append(CAL_MORE_TEXT.format(n=hidden))
+        text = "\n".join(lines + footer)
+
+        nav = [
+            _btn("다음 주 ▶", f"cy:cal:1:{filt}") if week == "0" else _btn("◀ 이번 주", f"cy:cal:0:{filt}"),
+            _btn("🎯 맞춤만" if filt == "a" else "📋 전체", f"cy:cal:{week}:{'m' if filt == 'a' else 'a'}"),
+        ]
+        kb: list[list[dict[str, str]]] = [nav]
+        web = calendar_web_url(start.strftime("%Y-%m"))
+        if web:
+            kb.append([{"text": "🌐 웹 캘린더", "url": web}])
+        kb.append([_btn("⬅️ 내 조건", "cy:home"), _btn("📋 진행중 공고", "cy:list")])
+        return text, {"inline_keyboard": kb}
 
     def render_settings(self, profile: UserProfile) -> tuple[str, dict[str, Any]]:
         reg_on = self.db.get_regular_sub(profile.chat_id) is True
@@ -1034,6 +1178,8 @@ def build_demo_dispatcher() -> SafeTelegramDispatcher:
 
 __all__ = [
     "COMMANDS_ALL",
+    "COMMANDS_CAL",
+    "calendar_web_url",
     "ChungyakAlertService",
     "ChungyakInteractiveBot",
     "build_demo_dispatcher",

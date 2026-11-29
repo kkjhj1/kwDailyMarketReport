@@ -1614,6 +1614,26 @@ def create_admin_app(
         items, _has_more = db.list_chungyak_deliveries(status=status_norm or None, limit=limit)
         return items
 
+    # Public mobile calendar (linked from the chungyak bot's /cal): public notice fields only, zero PII,
+    # read-only sidecar. Missing DB / table -> 200 + {"items": []}.
+    @app.get("/api/chungyak/calendar")
+    def get_chungyak_calendar_api(month: str = ""):
+        try:
+            month_norm = MarketBriefDatabase.normalize_calendar_month(month)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="month는 YYYY-MM 형식이어야 합니다.")
+        return db.list_chungyak_calendar_events(month_norm)
+
+    @app.get("/chungyak/calendar", response_class=HTMLResponse)
+    def get_chungyak_calendar_page(month: str = ""):
+        from chungyak_brief.web_calendar import render_chungyak_calendar_html
+
+        try:
+            month_norm = MarketBriefDatabase.normalize_calendar_month(month)
+        except ValueError:
+            month_norm = MarketBriefDatabase.normalize_calendar_month(None)
+        return HTMLResponse(content=render_chungyak_calendar_html(month_norm))
+
     @app.get("/api/settings")
     def get_settings():
         thresholds_raw = db.get_setting("thresholds")

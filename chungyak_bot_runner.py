@@ -115,6 +115,12 @@ def run_demo(now_kst: Optional[datetime] = None) -> int:
     bot.handle_update({"callback_query": {"id": "cb_save", "data": save_cb,
                                           "message": {"chat": {"id": chat}, "message_id": 10}}})
     print(f"[2c] 저장 후 관심지역={db.get_profile(chat).preferred_regions} 면적={db.get_regular_prefs(chat).areas}")
+    bot.handle_update({"message": {"chat": {"id": chat}, "text": "/cal"}})
+    cal = channel.call_log[-1][1]
+    cal_cbs = [b.get("callback_data") or "url" for row in cal["reply_markup"]["inline_keyboard"] for b in row]
+    print("-" * 72)
+    print(f"[2d] /cal 청약 캘린더 (visible={measure_message(cal['text'])[0]}, html={measure_message(cal['text'])[1]}) "
+          f"buttons={cal_cbs}\n{cal['text']}")
 
     db.set_regular_sub(chat, True)
     db.ensure_profile("demo_chat_2")  # empty profile -> PARTIAL_UNKNOWN only (no custom alert)
