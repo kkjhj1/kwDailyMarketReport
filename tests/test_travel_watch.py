@@ -3001,3 +3001,110 @@ def test_nudge_card_escaped_short_and_callbacks_fit():
     assert all_callbacks(mk) == ["trv:w:ny:@JP", "trv:w:nm:@JP"]
     _t, mk = build_watch_nudge_card(watch, mk_live(price=250_000), None, {})
     assert "바닥가" not in _t and all_callbacks(mk) == ["trv:w:ny:FUK", "trv:w:nm:FUK"]
+
+
+# ----------------------------------------------------------------------
+# Above-target observation fallback (deadline-aware `_verify`)
+# ----------------------------------------------------------------------
+def _fallback_engine(pg_deals):
+    eng = MagicMock()
+    eng.live_naver = True
+    eng.search_watch_deals.return_value = list(pg_deals)
+    eng.search_deals.return_value = list(pg_deals)
+    seen: list[list[int]] = []
+
+    def verify(deals, **kw):
+        seen.append([d.price_krw for d in deals])
+        return [_dc_replace(d, data_source="LIVE_SSE") for d in deals]
+
+    eng.ensure_deals_sse_verified.side_effect = verify
+    return eng, seen
+
+
+def _pg(day, price, freshness="FRESH"):
+    return mk_live(dep=f"2027-01-{day:02d}", ret=f"2027-01-{day + 3:02d}", price=price, source="LIVE_PG",
+                   freshness=freshness)
+
+
+def _mono_seq(*values):
+    """Fake monotonic clock: yields `values` in order, then repeats the last one."""
+    state = {"i": 0}
+
+    def _mono():
+        i = min(state["i"], len(values) - 1)
+        state["i"] += 1
+        return values[i]
+
+    return _mono
+
+
+def test_verify_fallback_sse_checks_only_cheapest_above_target_pg():
+    eng, seen = _fallback_engine([_pg(7, 300_000), _pg(8, 260_000), _pg(14, 280_000), _pg(15, 240_000, "STALE")])
+    fetch = make_live_quote_fetcher(eng)
+    out = fetch("FUK", None, 150_000, WatchFetchSpec(3, "ANY", 3))
+    assert seen == [[260_000]]  # exactly one SSE call, single cheapest FRESH PG above target (STALE ignored)
+    assert "live_deadline" in eng.ensure_deals_sse_verified.call_args.kwargs
+    assert [(d.price_krw, d.data_source) for d in out if d.data_source == "LIVE_SSE"] == [(260_000, "LIVE_SSE")]
+    # legacy (spec=None) path: fallback too, with the legacy call shape (no deadline kwarg)
+    seen.clear()
+    fetch("FUK", None, 150_000)
+    assert seen == [[260_000]]
+    assert "live_deadline" not in eng.ensure_deals_sse_verified.call_args.kwargs
+
+
+def test_verify_under_target_pg_skips_fallback():
+    eng, seen = _fallback_engine([_pg(7, 100_000), _pg(8, 260_000), _pg(14, 120_000)])
+    make_live_quote_fetcher(eng)("FUK", None, 150_000, WatchFetchSpec(3, "ANY", 3))
+    assert seen == [[100_000, 120_000]]  # under-target slots only; above-target never added
+
+
+def test_verify_no_fresh_pg_makes_zero_sse_calls():
+    eng, seen = _fallback_engine([_pg(7, 300_000, "STALE"), mk_live(price=280_000)])
+    make_live_quote_fetcher(eng)("FUK", None, 150_000, WatchFetchSpec(3, "ANY", 3))
+    assert seen == [] and eng.ensure_deals_sse_verified.call_count == 0
+
+
+def test_verify_expired_deadline_makes_zero_sse_calls():
+    eng, seen = _fallback_engine([_pg(7, 300_000)])
+    fetch = make_live_quote_fetcher(eng)
+    # deadline elapses during the search -> fetch() returns before verification
+    with patch("travel_brief.watch_engine.time.monotonic", _mono_seq(1000.0, 1e9)):
+        fetch("FUK", None, 150_000, WatchFetchSpec(3, "ANY", 3))
+    # search returns in time but the deadline elapses before `_verify` -> `_verify` re-checks and skips SSE
+    with patch("travel_brief.watch_engine.time.monotonic", _mono_seq(1000.0, 1000.0, 1e9)):
+        fetch("FUK", None, 150_000, WatchFetchSpec(3, "ANY", 3))
+    assert seen == [] and eng.ensure_deals_sse_verified.call_count == 0
+
+
+def test_verify_cap_zero_makes_zero_sse_calls():
+    eng, seen = _fallback_engine([_pg(7, 300_000), _pg(8, 100_000)])
+    make_live_quote_fetcher(eng, sse_verify_top=0)("FUK", None, 150_000, WatchFetchSpec(3, "ANY", 3))
+    make_live_quote_fetcher(eng)("FUK", None, 150_000, WatchFetchSpec(3, "ANY", 0))
+    make_live_quote_fetcher(eng, sse_verify_top=0)("FUK", None, 150_000)
+    assert seen == [] and eng.ensure_deals_sse_verified.call_count == 0
+
+
+def test_fallback_sse_updates_observation_and_nudges_without_drop(mem_db):
+    wid = _nudge_watch(mem_db, chat="fb1", target=150_000)
+    eng, seen = _fallback_engine([_pg(7, 300_000), _pg(8, 250_000)])
+    sender = Recorder()
+    res = WatchCheckEngine(mem_db, make_live_quote_fetcher(eng), sender=sender,
+                           now_fn=kst_clock(2026, 12, 10, 12, 30)).run_once()
+    assert seen == [[250_000]]
+    w = mem_db.get_travel_watch("fb1", "FUK")
+    assert w["last_seen_price_krw"] == 250_000 and w["last_seen_at"]
+    assert (res.nudge_count, res.triggered_count, res.sent_count) == (1, 0, 1)
+    assert [e["kind"] for e in res.events] == ["NUDGE"]
+    assert _kinds(mem_db, wid) == [("NUDGE", "SENT")]
+
+
+def test_flex_drop_never_drop_alerts_above_target_after_fallback(mem_db):
+    seed_recipient(mem_db, "fb2")
+    w = mem_db.upsert_travel_watch("fb2", "FUK", 150_000)  # FLEX + DROP
+    eng, _seen = _fallback_engine([_pg(8, 250_000)])
+    for clock in (kst_clock(2026, 12, 10, 7, 30), kst_clock(2026, 12, 10, 12, 30), kst_clock(2026, 12, 10, 18, 30)):
+        res = WatchCheckEngine(mem_db, make_live_quote_fetcher(eng), sender=Recorder(), now_fn=clock).run_once()
+        assert res.triggered_count == 0
+        assert all(e.get("kind") != "DROP" for e in res.events)
+    assert mem_db.get_travel_watch("fb2", "FUK")["last_seen_price_krw"] == 250_000
+    assert all(k != "DROP" for k, _s in _kinds(mem_db, w["watch_id"]))

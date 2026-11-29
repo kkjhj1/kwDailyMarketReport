@@ -487,20 +487,30 @@ def make_live_quote_fetcher(engine: FlightEngine, sse_verify_top: int = SSE_VERI
     watch horizon / weekday slot set in its own cache namespace under a 45s collection deadline."""
     from travel_brief.naver_live import WATCH_COLLECTION_DEADLINE_SECONDS
 
-    def _verify(code: str, custom: Optional[dict], deals: list[FlightDeal], max_target: int, cap: int) -> list[FlightDeal]:
+    def _verify(code: str, custom: Optional[dict], deals: list[FlightDeal], max_target: int, cap: int,
+                deadline: Optional[float] = None) -> list[FlightDeal]:
         if not getattr(engine, "live_naver", False) or cap <= 0:
             return deals
-        pg = sorted(
-            (d for d in deals if d.data_source == "LIVE_PG" and d.freshness == "FRESH" and d.price_krw <= max_target),
+        if deadline is not None and time.monotonic() >= deadline:
+            return deals
+        fresh_pg = sorted(
+            (d for d in deals if d.data_source == "LIVE_PG" and d.freshness == "FRESH"),
             key=lambda d: d.price_krw,
-        )[:cap]
+        )
+        pg = [d for d in fresh_pg if d.price_krw <= max_target][:cap]
+        if not pg:
+            # Above-target observation fallback: SSE-verify only the single cheapest fresh PG slot so the
+            # watch's last_seen price still updates and NUDGE can fire. DROP stays gated by target downstream.
+            pg = fresh_pg[:1]
         if not pg:
             return deals
+        kwargs: dict[str, Any] = {}
+        if custom:
+            kwargs["custom_destinations"] = custom
+        if deadline is not None:
+            kwargs["live_deadline"] = deadline
         try:
-            if custom:
-                verified = engine.ensure_deals_sse_verified(pg, custom_destinations=custom)
-            else:
-                verified = engine.ensure_deals_sse_verified(pg)
+            verified = engine.ensure_deals_sse_verified(pg, **kwargs)
         except Exception as exc:
             logger.warning("Watch SSE verification failed for %s: %s", code, exc)
             return deals
@@ -558,7 +568,7 @@ def make_live_quote_fetcher(engine: FlightEngine, sse_verify_top: int = SSE_VERI
                 out.partial_coverage = True
                 return out
             return deals
-        verified = _verify(code, custom, deals, max_target, min(sse_verify_top, spec.sse_cap))
+        verified = _verify(code, custom, deals, max_target, min(sse_verify_top, spec.sse_cap), deadline=deadline)
         if not coverage:
             return verified
         ceiling = int(spec.price_ceiling_krw or max_target)
