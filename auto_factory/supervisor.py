@@ -45,6 +45,7 @@ from .dev_bot import (
     load_dev_env_file,
     run_check,
 )
+from .ops_monitor import OpsHealthMonitor, validate_healthz_url
 from .worker import PipelineWorker, add_status_args, resolve_state_paths, status_from_args
 from .worktree import SUPERVISOR_LOCK_NAME, SupervisorLocked, _FileLock
 
@@ -76,6 +77,9 @@ class Supervisor:
         log: Callable[[str], None] | None = None,
         worker_kwargs: Mapping[str, Any] | None = None,
         bot_kwargs: Mapping[str, Any] | None = None,
+        ops_healthz_url: str | None = None,
+        ops_monitor_interval: float = 300.0,
+        ops_fetcher: Any = None,
     ) -> None:
         self.repo = Path(repo)
         self.db_path = Path(db_path)
@@ -99,6 +103,11 @@ class Supervisor:
         self.log = log or (lambda msg: None)
         self.worker_kwargs = dict(worker_kwargs or {})
         self.bot_kwargs = dict(bot_kwargs or {})
+        # Ops /healthz monitor: explicit opt-in only (never read from os.environ here).
+        self.ops_healthz_url = ops_healthz_url or None
+        self.ops_monitor_interval = ops_monitor_interval
+        self.ops_fetcher = ops_fetcher
+        self.ops_monitor: OpsHealthMonitor | None = None
         self.lock = _FileLock(Path(lock_path) if lock_path else self.db_path.parent / SUPERVISOR_LOCK_NAME,
                               role="supervisor")
         self.stop_event = threading.Event()
@@ -137,6 +146,13 @@ class Supervisor:
                 gate_runner=self.gate_runner, sleep_fn=self._sleep, auto_audit_l2=self.auto_audit_l2,
                 external_stop=self.stop_event.is_set, **self.worker_kwargs,
             )
+            if self.ops_healthz_url:
+                self.ops_monitor = OpsHealthMonitor(
+                    self.worker_db, self.admin_chat_id,
+                    unlocked_presets=self.bot_kwargs.get("unlocked_presets", ()),
+                    healthz_url=self.ops_healthz_url, interval_s=self.ops_monitor_interval,
+                    fetcher=self.ops_fetcher, on_wake=self.wake_event.set, log=self.log,
+                )
             bot_report = self.bot.boot()
             recovered = self.worker.recover_on_boot()
             self.boot_report = {"bot": bot_report, "recovered": recovered}
@@ -162,6 +178,16 @@ class Supervisor:
         handled = self.bot.poll_once(timeout=self.poll_timeout if poll_timeout is None else poll_timeout)
         self.bot.dispatch_once()
         return handled
+
+    def ops_tick(self) -> None:
+        """One throttled /healthz probe; suppressed by stop_event / STOP.flag; never kills the worker."""
+        if self.ops_monitor is None:
+            return
+        stop_requested = self.stop_event.is_set() or self.stop_flag.exists()
+        try:
+            self.ops_monitor.tick(stop_requested=stop_requested)
+        except Exception as exc:
+            self.log(f"ops_monitor failed: {type(exc).__name__}")
 
     def worker_step(self) -> dict[str, Any]:
         self.wake_event.clear()
@@ -191,6 +217,7 @@ class Supervisor:
             if self.max_cycles is not None and self.worker_cycles >= self.max_cycles:
                 self.stop()
                 break
+            self.ops_tick()  # before worker_step: a freshly opened ticket is picked up this cycle
             try:
                 summary = self.worker_step()
             except Exception as exc:
@@ -266,6 +293,7 @@ class Supervisor:
         if self.bot is None:
             self.open()
         handled = self.bot_step(poll_timeout=0)
+        self.ops_tick()
         summary = self.worker_step()
         self.bot.dispatch_once()
         return {"handled": handled, "worker": summary, "boot": self.boot_report}
@@ -432,6 +460,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load_dev_env_file(env_file)
         layout = resolve_state_paths(args.repo, args.db, args.artifacts, args.worktrees, args.stop_flag)
+        ops_url = os.environ.get("AUTO_FACTORY_OPS_HEALTHZ_URL") or None  # live --run/--poll-once only
+        if ops_url:
+            ops_url = validate_healthz_url(ops_url)
     except (ConfigError, ValueError) as exc:
         print(f"[supervisor] FAIL-CLOSED: {exc}", file=sys.stderr)
         return EXIT_LOCAL
@@ -446,6 +477,7 @@ def main(argv: list[str] | None = None) -> int:
         idle_sleep=args.idle_sleep, max_cycles=args.max_cycles,
         log=lambda m: print(f"[supervisor] {m}", file=sys.stderr),
         bot_kwargs={"unlocked_presets": cfg.unlocked_presets},
+        ops_healthz_url=ops_url,
     )
     try:
         sup.open()

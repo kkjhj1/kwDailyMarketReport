@@ -122,6 +122,9 @@ _OUTBOX_TABLES = frozenset({"tg_outbox", "qa_outbox"})
 QA_STATUSES = ("PENDING", "RUNNING", "ANSWERED", "FAILED", "EXPIRED")
 QA_ACTIVE_STATUSES = ("PENDING", "RUNNING")
 QA_TTL = 1800.0
+# Ops incident tickets: a task in one of these states no longer blocks a new episode ticket.
+OPS_DEDUPE_TERMINAL_STATES = frozenset({"MERGED", "CANCELLED", "DISCARDED", "BLOCKED", "FAILED"})
+OPS_INCIDENT_PREFIX = "ops_incident:"
 _QA_CLEAR_LEASE = "lease_owner=NULL, pid=NULL, proc_start_time=NULL, lease_expires_at=NULL"
 MERGE_INTENT_STATUSES = ("PREPARING", "GIT_MERGED", "COMPLETED", "ABORTED", "BLOCKED", "ORPHAN_CLEANUP")
 OPEN_MERGE_INTENT = ("PREPARING", "GIT_MERGED")
@@ -1552,6 +1555,22 @@ class CoordinatorDB:
                 )
             return cur.rowcount == 1
 
+    def list_kv(self, prefix: str) -> dict[str, str]:
+        """All `bot_kv` rows whose key starts with `prefix` (LIKE wildcards escaped), ordered by key."""
+        with self._lock:
+            rows = self._scan_kv(self._conn, prefix)
+        return {row["k"]: row["v"] for row in rows}
+
+    @staticmethod
+    def _scan_kv(c: sqlite3.Connection, prefix: str) -> list[sqlite3.Row]:
+        """Prefix scan: escaped LIKE for the index + exact (case-sensitive) substr check."""
+        prefix = str(prefix)
+        escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return c.execute(
+            "SELECT k, v FROM bot_kv WHERE k LIKE ? ESCAPE '\\' AND substr(k, 1, ?) = ? ORDER BY k",
+            (escaped + "%", len(prefix), prefix),
+        ).fetchall()
+
     def delete_kv(self, key: str) -> bool:
         with self._tx() as c:
             return c.execute("DELETE FROM bot_kv WHERE k=?", (key,)).rowcount == 1
@@ -1682,8 +1701,11 @@ class CoordinatorDB:
     # ------------------------------------------------------------ Q&A requests
     def _create_qa_in_tx(
         self, c: sqlite3.Connection, chat_id: int, preset_alias: str | None, question: str,
-        request_hash: str, ttl: float, max_attempts: int, now: float,
+        request_hash: str, ttl: float = QA_TTL, max_attempts: int = 3, now: float | None = None,
     ) -> tuple[str, bool]:
+        """Insert a PENDING Q&A row inside the caller's tx; an active unexpired twin (same hash) is reused."""
+        if now is None:
+            now = self.clock()
         row = c.execute(
             "SELECT id FROM qa_requests WHERE request_hash=? AND status IN ('PENDING','RUNNING')"
             " AND expires_at>? ORDER BY created_at, id LIMIT 1",
@@ -1716,6 +1738,128 @@ class CoordinatorDB:
         now = self.clock()
         with self._tx() as c:
             return self._create_qa_in_tx(c, chat_id, preset_alias, question, request_hash, ttl, max_attempts, now)
+
+    # ------------------------------------------------------- ops incidents
+    @staticmethod
+    def _fresh_ops_state() -> dict[str, Any]:
+        return {"consecutive_failures": 0, "episode": 1, "last_ticket_id": None, "last_ticket_kind": None,
+                "last_ticket_at": None, "last_error": ""}
+
+    @classmethod
+    def _load_ops_state(cls, raw: str | None) -> tuple[dict[str, Any], bool]:
+        """Parse an `ops_incident:*` value; (state, was_valid). Corrupt/missing -> fresh state."""
+        if raw is None:
+            return cls._fresh_ops_state(), False
+        try:
+            state = json.loads(raw)
+        except ValueError:
+            return cls._fresh_ops_state(), False
+        if not isinstance(state, dict):
+            return cls._fresh_ops_state(), False
+        fresh = cls._fresh_ops_state()
+        ok = True
+        cf = state.get("consecutive_failures")
+        ep = state.get("episode")
+        if type(cf) is not int or cf < 0:
+            ok = False
+            cf = 0
+        if type(ep) is not int or ep < 1:
+            ok = False
+            ep = 1
+        fresh["consecutive_failures"] = cf
+        fresh["episode"] = ep
+        tid, kind, at = state.get("last_ticket_id"), state.get("last_ticket_kind"), state.get("last_ticket_at")
+        if isinstance(tid, str) and kind in ("task", "qa") and isinstance(at, (int, float)) \
+                and not isinstance(at, bool):
+            fresh.update(last_ticket_id=tid, last_ticket_kind=kind, last_ticket_at=float(at))
+        elif tid is not None or kind is not None or at is not None:
+            ok = False
+        fresh["last_error"] = str(state.get("last_error") or "")[:300]
+        return fresh, ok
+
+    @staticmethod
+    def _ops_ticket_active(c: sqlite3.Connection, ticket_id: str | None, kind: str | None) -> bool:
+        if ticket_id is None:
+            return False
+        if kind == "task":
+            row = c.execute("SELECT state FROM tasks WHERE id=?", (ticket_id,)).fetchone()
+            return row is not None and row["state"] not in OPS_DEDUPE_TERMINAL_STATES
+        if kind == "qa":
+            row = c.execute("SELECT status FROM qa_requests WHERE id=?", (ticket_id,)).fetchone()
+            return row is not None and row["status"] in QA_ACTIVE_STATUSES
+        return False
+
+    def record_ops_incident(
+        self,
+        incident_key: str,
+        error_summary: str,
+        *,
+        min_consecutive_failures: int = 2,
+        cooldown_s: float = 21600.0,
+        ticket_builder: Callable[[str], tuple[str, dict[str, Any]]],
+    ) -> tuple[str | None, str | None, bool]:
+        """Count one failed probe for `incident_key` and maybe open ONE deduplicated ticket (single tx).
+
+        A ticket opens once `min_consecutive_failures` is reached, no earlier ticket of this incident is
+        still active and `cooldown_s` has elapsed since the last one. A finished earlier ticket starts a
+        new episode (`ops:<key>:ep<N>` idempotency key). Returns `(ticket_id, kind, created)`.
+        """
+        key = f"{OPS_INCIDENT_PREFIX}{incident_key}"
+        now = self.clock()
+        with self._tx() as c:
+            row = c.execute("SELECT v FROM bot_kv WHERE k=?", (key,)).fetchone()
+            state, _ = self._load_ops_state(row["v"] if row else None)
+            state["consecutive_failures"] += 1
+            state["last_error"] = str(error_summary)[:300]
+            active = self._ops_ticket_active(c, state["last_ticket_id"], state["last_ticket_kind"])
+            last_at = state["last_ticket_at"]
+            should_open = (
+                state["consecutive_failures"] >= int(min_consecutive_failures)
+                and not active
+                and (last_at is None or now - float(last_at) >= float(cooldown_s))
+            )
+            if not should_open:
+                self._upsert_kv(c, key, json.dumps(state, sort_keys=True), now)
+                return None, None, False
+            if state["last_ticket_id"] is not None:
+                state["episode"] += 1
+            idem_key = f"ops:{incident_key}:ep{state['episode']}"
+            kind, spec = ticket_builder(idem_key)
+            if kind == "task":
+                tid, created = self._create_task_in_tx(
+                    c, spec["request"], spec["risk_level"], list(spec["allowed_paths"]), spec["acceptance_spec"],
+                    idempotency_key=idem_key,
+                )
+            elif kind == "qa":
+                question = spec["question"]
+                if not isinstance(question, str) or not question.strip():
+                    raise ValueError("empty question")
+                tid, created = self._create_qa_in_tx(
+                    c, spec["chat_id"], spec.get("preset_alias"), question, request_hash=sha256_text(idem_key),
+                    now=now,
+                )
+            else:
+                raise ValueError(f"unknown ops ticket kind: {kind!r}")
+            state.update(last_ticket_id=tid, last_ticket_kind=kind, last_ticket_at=now)
+            self._upsert_kv(c, key, json.dumps(state, sort_keys=True), now)
+            return tid, kind, created
+
+    def reset_ops_incidents(self, active_keys: Iterable[str]) -> int:
+        """Zero the failure streak of every recorded incident NOT in `active_keys` (ticket history kept)."""
+        active = {f"{OPS_INCIDENT_PREFIX}{k}" for k in active_keys}
+        now = self.clock()
+        n = 0
+        with self._tx() as c:
+            for row in self._scan_kv(c, OPS_INCIDENT_PREFIX):
+                if row["k"] in active:
+                    continue
+                state, ok = self._load_ops_state(row["v"])
+                if ok and state["consecutive_failures"] == 0:
+                    continue
+                state["consecutive_failures"] = 0
+                self._upsert_kv(c, row["k"], json.dumps(state, sort_keys=True), now)
+                n += 1
+        return n
 
     @staticmethod
     def _qa_dict(row: sqlite3.Row) -> dict[str, Any]:
