@@ -1057,7 +1057,8 @@ class UxFlowTests(unittest.TestCase):
     def test_home_is_compact_and_advanced_holds_granular_buttons(self):
         profile = self.db.ensure_profile("u1")
         text, kb = self.bot.render_home(profile)
-        self.assertEqual(self.datas(kb), ["cy:wiz:1", "cy:pre:menu", "cy:regv", "cy:list", "cy:adv", "cy:set"])
+        self.assertEqual(self.datas(kb), ["cy:wiz:1", "cy:pre:menu", "cy:regv", "cy:list", "cy:adv", "cy:set",
+                                          "cy:cal:0:a"])
         self.assertTrue(within_limits(text))
         _t, adv = self.bot.render_advanced(profile)
         asks = [d for d in self.datas(adv) if d.startswith("cy:ask:")]
@@ -1674,6 +1675,292 @@ class AdminCompetitionApiTests(unittest.TestCase):
         from market_brief.admin_ui import ADMIN_DASHBOARD_HTML as html
 
         self.assertIn("esc(n.cmpet_summary)", html)
+
+
+# =========================================================================================================
+# 청약 캘린더: Telegram /cal + cy:cal:<week>:<filter>, sidecar calendar reader, public web calendar
+# =========================================================================================================
+CAL_TODAY = date(2026, 12, 1)  # Tuesday
+
+
+class CalendarBotTests(unittest.TestCase):
+    def setUp(self):
+        self._env = patch.dict(os.environ, {}, clear=False)
+        self._env.start()
+        os.environ.pop("REPORT_BASE_URL", None)
+        self.db = ChungyakDatabase(":memory:")
+        self.channel = ChungyakTelegramChannel(token="", dry_run=True)
+        self.bot = ChungyakInteractiveBot(db=self.db, channel=self.channel, today_provider=lambda: CAL_TODAY)
+        # A: receipt 12.02~12.04 (week 0), winner 12.10 (week 1)
+        self.db.upsert_notice(make_notice("A", receipt_start=date(2026, 12, 2), receipt_end=date(2026, 12, 4),
+                                          winner_date=date(2026, 12, 10)))
+        # B: receipt already closed; only its 12.03 winner announcement falls in week 0 (lookback)
+        self.db.upsert_notice(make_notice("B", receipt_start=date(2026, 11, 20), receipt_end=date(2026, 11, 25),
+                                          winner_date=date(2026, 12, 3)))
+        # S: Seoul notice -> INELIGIBLE for a 경기-only profile (filter "m" must drop it)
+        self.db.upsert_notice(make_notice("S", region_sido="서울", region_sigungu="강남구",
+                                          receipt_start=date(2026, 12, 2), receipt_end=date(2026, 12, 9)))
+
+    def tearDown(self):
+        self.db.close()
+        self._env.stop()
+
+    def cb(self, data: str, chat: str = "u1"):
+        return self.bot.handle_update({"callback_query": {"id": "q", "data": data,
+                                                          "message": {"chat": {"id": chat}, "message_id": 7}}})
+
+    def last_view(self) -> dict:
+        return [p for m, p in self.channel.call_log if m in ("editMessageText", "sendMessage")][-1]
+
+    @staticmethod
+    def datas(markup: dict) -> list[str]:
+        return [b["callback_data"] for row in markup["inline_keyboard"] for b in row if "callback_data" in b]
+
+    @staticmethod
+    def urls(markup: dict) -> list[str]:
+        return [b["url"] for row in markup["inline_keyboard"] for b in row if "url" in b]
+
+    def test_cal_commands_registered_and_routed(self):
+        from market_brief.multi_bot_manager import OFFICIAL_BOT_COMMANDS
+
+        self.assertEqual(ib.COMMANDS_CAL, ("/cal", "/일정", "/캘린더"))
+        self.assertTrue(set(ib.COMMANDS_CAL) <= set(ib.COMMANDS_ALL))
+        self.assertIn({"command": "cal", "description": "📅 청약 캘린더"}, OFFICIAL_BOT_COMMANDS["chungyak_bot"])
+        for cmd in ib.COMMANDS_CAL:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.bot.handle_update({"message": {"chat": {"id": "u1"}, "text": cmd}}), cmd)
+                self.assertIn("청약 캘린더", self.last_view()["text"])
+        self.assertIsNone(self.db.get_profile("u1"))  # /cal is read-only (no profile row created)
+
+    def test_home_and_list_have_calendar_button(self):
+        profile = self.db.ensure_profile("u1")
+        self.assertIn("cy:cal:0:a", self.datas(self.bot.render_home(profile)[1]))
+        self.assertIn("cy:cal:0:m", self.datas(self.bot.render_list(profile)[1]))
+
+    def test_week_window_grouping_and_order(self):
+        self.bot.handle_update({"message": {"chat": {"id": "u1"}, "text": "/cal"}})
+        text = self.last_view()["text"]
+        self.assertIn("12.01~12.07", text)
+        self.assertIn("<b>12.02 (수)</b>", text)
+        self.assertIn("<b>12.03 (목)</b>", text)
+        self.assertIn("🟢 접수시작 테스트 단지 A", text)
+        self.assertIn("🔴 접수마감 테스트 단지 A", text)
+        self.assertIn("🎉 당첨발표 테스트 단지 B", text)  # closed-receipt notice still shows its winner date
+        self.assertNotIn("12.10", text)
+        self.assertLess(text.index("12.02 (수)"), text.index("12.03 (목)"))
+        self.assertLess(text.index("12.03 (목)"), text.index("12.04 (금)"))
+        self.assertTrue(within_limits(text))
+
+        self.cb("cy:cal:1:a")
+        text1 = self.last_view()["text"]
+        self.assertIn("12.08~12.14", text1)
+        self.assertIn("🎉 당첨발표 테스트 단지 A", text1)
+        self.assertIn("🔴 접수마감 테스트 단지 S", text1)
+        self.assertNotIn("12.02", text1)
+
+    def test_state_preserving_callbacks(self):
+        self.db.ensure_profile("u1")
+        self.db.update_profile("u1", preferred_regions=["경기"])
+        self.cb("cy:cal:0:m")
+        view = self.last_view()
+        self.assertIn("내 조건 맞춤", view["text"])
+        self.assertNotIn("테스트 단지 S", view["text"])  # INELIGIBLE excluded
+        self.assertEqual(self.datas(view["reply_markup"])[:2], ["cy:cal:1:m", "cy:cal:0:a"])
+        self.cb("cy:cal:1:m")  # week moves, filter is preserved
+        view = self.last_view()
+        self.assertEqual(self.datas(view["reply_markup"])[:2], ["cy:cal:0:m", "cy:cal:1:a"])
+        self.assertNotIn("테스트 단지 S", view["text"])
+        self.cb("cy:cal:1:a")  # filter flips, week is preserved
+        view = self.last_view()
+        self.assertIn("전체 공고", view["text"])
+        self.assertIn("테스트 단지 S", view["text"])
+        self.assertEqual(self.datas(view["reply_markup"])[:2], ["cy:cal:0:a", "cy:cal:1:m"])
+        self.cb("cy:cal:9:z")  # tampered state -> safe defaults
+        self.assertEqual(self.datas(self.last_view()["reply_markup"])[:2], ["cy:cal:1:a", "cy:cal:0:m"])
+        for data in self.datas(view["reply_markup"]):
+            self.assertTrue(callback_ok(data), data)
+
+    def test_callback_is_acked_first(self):
+        self.cb("cy:cal:0:a")
+        self.assertEqual(self.channel.call_log[0][0], "answerCallbackQuery")
+
+    def test_empty_window(self):
+        bot = ChungyakInteractiveBot(db=self.db, channel=self.channel, today_provider=lambda: date(2027, 6, 1))
+        text, _kb = bot.render_calendar(UserProfile(chat_id="u1"), "0", "a")
+        self.assertIn("일정이 없어요", text)
+        self.assertNotIn("외 ", text)
+
+    def test_overflow_appends_more_notice_within_limits(self):
+        for i in range(80):
+            self.db.upsert_notice(make_notice(f"X{i:02d}", house_name=f"아주 긴 이름의 대단지 아파트 {i:02d}" + "가" * 30,
+                                              receipt_start=date(2026, 12, 2 + i % 5),
+                                              receipt_end=date(2026, 12, 3 + i % 4)))
+        text, _kb = self.bot.render_calendar(UserProfile(chat_id="u1"), "0", "a")
+        visible, raw = measure_message(text)
+        self.assertLessEqual(visible, MAX_VISIBLE_CHARS)
+        self.assertLessEqual(raw, MAX_HTML_CHARS)
+        _start, _end, events = self.bot.calendar_events(UserProfile(chat_id="u1"), "0", "a")
+        shown = sum(text.count(label) for _attr, label in ib.CAL_EVENT_KINDS)
+        hidden = len(events) - shown
+        self.assertGreater(hidden, 0)
+        self.assertIn(f"… 외 <b>{hidden}</b>건 (웹 캘린더에서 전체 확인)", text)  # no silent truncation
+        self.assertIn(f"일정 <b>{len(events)}</b>건", text)
+
+    def test_xss_in_house_name_is_escaped(self):
+        self.db.upsert_notice(make_notice("Z", house_name=XSS, receipt_start=date(2026, 12, 5)))
+        text, _kb = self.bot.render_calendar(UserProfile(chat_id="u1"), "0", "a")
+        self.assertNotIn("<script>", text)
+        self.assertIn("&lt;script&gt;", text)
+
+    def test_web_button_only_when_report_base_url_configured(self):
+        _t, kb = self.bot.render_calendar(UserProfile(chat_id="u1"), "0", "a")
+        self.assertEqual(self.urls(kb), [])  # unset -> no default fallback URL
+        for bad in ("ftp://example.com", "javascript:alert(1)", "http://localhost:8002", "   "):
+            with self.subTest(bad=bad), patch.dict(os.environ, {"REPORT_BASE_URL": bad}):
+                self.assertEqual(self.urls(self.bot.render_calendar(UserProfile(chat_id="u1"), "0", "a")[1]), [])
+        with patch.dict(os.environ, {"REPORT_BASE_URL": "https://reports.example.com/reports/"}):
+            _t, kb = self.bot.render_calendar(UserProfile(chat_id="u1"), "1", "a")
+        self.assertEqual(self.urls(kb), ["https://reports.example.com/chungyak/calendar?month=2026-12"])
+        self.assertIsNone(ib.calendar_web_url(environ={}))
+        self.assertEqual(ib.calendar_web_url(environ={"REPORT_BASE_URL": "http://161.33.196.211:8002/reports/"}),
+                         "http://161.33.196.211:8002/chungyak/calendar")
+
+
+class CalendarSidecarAndWebTests(unittest.TestCase):
+    def setUp(self):
+        from fastapi.testclient import TestClient
+
+        from admin_server import create_admin_app
+        from market_brief.storage.db import MarketBriefDatabase
+
+        os.environ.pop("ADMIN_API_TOKEN", None)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.alerts = str(self.dir / "alerts.sqlite3")
+        self.client = TestClient(create_admin_app(db_path=self.alerts, env_path=self.dir / "empty.env"))
+        self.mdb = MarketBriefDatabase(self.alerts)
+        self.sidecar = self.dir / "chungyak_brief.sqlite3"
+
+    def tearDown(self):
+        try:
+            self.tmp.cleanup()
+        except Exception:
+            pass
+
+    def _seed(self):
+        cdb = ChungyakDatabase(self.sidecar)
+        cdb.upsert_notice(make_notice("C1", receipt_start=date(2026, 12, 2), receipt_end=date(2026, 12, 4),
+                                      winner_date=date(2027, 1, 8), min_price_eok=Decimal("12.3400000000000001"),
+                                      max_cmpet_rate=Decimal("1234.56789012345678"),
+                                      cmpet_summary="최고 1234.56789012345678:1", house_name=XSS,
+                                      homepage_url="https://www.applyhome.co.kr/x"))
+        cdb.upsert_notice(make_notice("C2", receipt_start=date(2026, 11, 28), receipt_end=date(2026, 12, 1),
+                                      homepage_url="javascript:alert(1)"))
+        cdb.upsert_notice(make_notice("OUT", receipt_start=date(2027, 2, 1), receipt_end=date(2027, 2, 3)))
+        cdb.upsert_notice(make_notice("SMP", is_sample=True, receipt_start=date(2026, 12, 2)))
+        cdb.close()
+
+    def test_missing_db_returns_empty_and_creates_nothing(self):
+        res = self.mdb.list_chungyak_calendar_events("2026-12")
+        self.assertEqual(res, {"month": "2026-12", "items": [], "events_by_date": {}})
+        api = self.client.get("/api/chungyak/calendar?month=2026-12")
+        self.assertEqual((api.status_code, api.json()["items"]), (200, []))
+        self.assertFalse(self.sidecar.exists())
+        # table missing in an existing file -> still empty
+        sqlite3.connect(self.sidecar).close()
+        self.assertEqual(self.mdb.list_chungyak_calendar_events("2026-12")["items"], [])
+
+    def test_default_month_and_validation(self):
+        from market_brief.storage.db import MarketBriefDatabase
+
+        now_month = datetime.now(KST).strftime("%Y-%m")
+        self.assertEqual(self.client.get("/api/chungyak/calendar").json()["month"], now_month)
+        self.assertEqual(MarketBriefDatabase.normalize_calendar_month(""), now_month)
+        for bad in ("2026-13", "2026-1", "26-12", "2026/12", "abcd-ef", "2026-12-01"):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.client.get("/api/chungyak/calendar", params={"month": bad}).status_code, 400)
+
+    def test_old_db_without_competition_columns(self):
+        _make_legacy_notices(self.sidecar)
+        conn = sqlite3.connect(self.sidecar)
+        conn.execute("UPDATE chungyak_notices SET receipt_start = '2026-12-05', min_price_eok = '7.10'")
+        conn.commit()
+        conn.close()
+        res = self.client.get("/api/chungyak/calendar?month=2026-12").json()
+        self.assertEqual(len(res["items"]), 1)
+        item = res["items"][0]
+        self.assertIsNone(item["max_cmpet_rate"])
+        self.assertIsNone(item["cmpet_summary"])
+        self.assertEqual(item["min_price_eok"], "7.10")
+        self.assertEqual(res["events_by_date"], {"2026-12-05": [{"type": "receipt_start",
+                                                                 "notice_key": "APT_GENERAL:OLD:OLD"}]})
+        conn = sqlite3.connect(self.sidecar)
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(chungyak_notices)").fetchall()}
+        finally:
+            conn.close()
+        self.assertNotIn("cmpet_summary", cols)  # never migrated by the admin reader
+
+    def test_normal_db_month_filter_exact_strings_and_no_pii(self):
+        self._seed()
+        res = self.mdb.list_chungyak_calendar_events("2026-12")
+        by_key = {i["notice_key"]: i for i in res["items"]}
+        self.assertEqual(set(by_key), {"APT_GENERAL:C1:C1", "APT_GENERAL:C2:C2"})  # OUT/sample excluded
+        c1 = by_key["APT_GENERAL:C1:C1"]
+        self.assertEqual(c1["min_price_eok"], "12.3400000000000001")
+        self.assertEqual(c1["max_cmpet_rate"], "1234.56789012345678")
+        self.assertIsInstance(c1["max_cmpet_rate"], str)
+        self.assertEqual(c1["homepage_url"], "https://www.applyhome.co.kr/x")
+        self.assertEqual(c1["house_name"], XSS)  # raw in JSON; escaped by the page's esc()
+        self.assertIsNone(by_key["APT_GENERAL:C2:C2"]["homepage_url"])  # non-https dropped
+        self.assertEqual(sorted(res["events_by_date"]), ["2026-12-01", "2026-12-02", "2026-12-04"])
+        self.assertNotIn("2027-01-08", res["events_by_date"])
+        self.assertNotIn("2026-11-28", res["events_by_date"])
+        self.assertEqual(res["events_by_date"]["2026-12-01"], [{"type": "receipt_end",
+                                                               "notice_key": "APT_GENERAL:C2:C2"}])
+        allowed = {"notice_key", "notice_type", "notice_type_label", "house_type", "house_name", "region_sido",
+                   "region_sigungu", "supply_households", "receipt_start", "receipt_end", "winner_date",
+                   "min_price_eok", "max_cmpet_rate", "cmpet_summary", "homepage_url"}
+        for item in res["items"]:
+            self.assertEqual(set(item), allowed)
+        jan = self.client.get("/api/chungyak/calendar?month=2027-01").json()
+        self.assertEqual(jan["events_by_date"], {"2027-01-08": [{"type": "winner_date",
+                                                                 "notice_key": "APT_GENERAL:C1:C1"}]})
+
+    def test_calendar_page_and_mobile_safety(self):
+        from chungyak_brief.web_calendar import render_chungyak_calendar_html
+
+        res = self.client.get("/chungyak/calendar?month=2026-12")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("text/html", res.headers["content-type"])
+        page = res.text
+        self.assertIn('data-month="2026-12"', page)
+        self.assertIn("fetch('/api/chungyak/calendar?month='", page)
+        self.assertIn("overflow-x:hidden", page)
+        self.assertIn("box-sizing:border-box", page)
+        self.assertIn("min-height:44px", page)
+        self.assertIn("min-width:44px", page)
+        self.assertIn("minmax(0,1fr)", page)
+        self.assertIn('name="viewport"', page)
+        self.assertIn("data-date=", page)
+        self.assertIn("addEventListener('click'", page)
+        self.assertNotIn("onclick=", page.lower())
+        self.assertNotIn("Number(", page)
+        self.assertNotIn("parseFloat(", page)
+        for field in ("house_name", "notice_type_label", "min_price_eok", "cmpet_summary"):
+            self.assertIn(f"esc(it.{field}", page)
+        self.assertIn("/^https:\\/\\//i.test(u)", page)
+        # tampered month never reaches the page unescaped; it falls back to the current KST month
+        bad = self.client.get("/chungyak/calendar", params={"month": '"><script>alert(1)</script>'})
+        self.assertEqual(bad.status_code, 200)
+        self.assertNotIn("<script>alert(1)", bad.text)
+        self.assertIn(f'data-month="{datetime.now(KST).strftime("%Y-%m")}"', bad.text)
+        self.assertIn('data-month="2027-03"', render_chungyak_calendar_html("2027-03", today="2027-03-02"))
+
+    def test_registry_lists_calendar_api(self):
+        from market_brief.admin_sync_registry import ADMIN_SYNC_REGISTRY
+
+        self.assertIn("GET /api/chungyak/calendar", ADMIN_SYNC_REGISTRY["chungyak_notices"]["admin_api"])
 
 
 if __name__ == "__main__":

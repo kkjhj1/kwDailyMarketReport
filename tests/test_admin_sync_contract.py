@@ -174,6 +174,40 @@ class AdminSyncContractTests(unittest.TestCase):
                         self.assertEqual((res.status_code, res.json()), (200, []))
                 self.assertFalse((Path(tmp) / "chungyak_brief.sqlite3").exists())
 
+    def test_chungyak_calendar_api_registered_readonly_and_empty_without_sidecar(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+
+        from fastapi.testclient import TestClient
+
+        from admin_server import create_admin_app
+        from market_brief.admin_sync_registry import ADMIN_FAIL_CLOSED_PII_APIS
+        from market_brief.storage.db import MarketBriefDatabase
+
+        self.assertIn("GET /api/chungyak/calendar", ADMIN_SYNC_REGISTRY["chungyak_notices"]["admin_api"])
+        self.assertNotIn("GET /api/chungyak/calendar", ADMIN_FAIL_CLOSED_PII_APIS)  # public notice fields only
+        self.assertTrue(callable(getattr(MarketBriefDatabase, "list_chungyak_calendar_events", None)))
+        reader = (ROOT / "market_brief/storage/db.py").read_text(encoding="utf-8")
+        start = reader.index("def list_chungyak_calendar_events")
+        body = reader[start:reader.index("\n    def ", start + 10)]
+        self.assertIn("_open_readonly_sidecar", body)
+        self.assertIn('_table_exists(conn, "chungyak_notices")', body)
+        self.assertNotIn("ChungyakDatabase", body)
+        self.assertNotIn("float(", body)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("ADMIN_API_TOKEN", None)
+                client = TestClient(create_admin_app(db_path=str(Path(tmp) / "a.sqlite3"),
+                                                     env_path=Path(tmp) / "empty.env"))
+                res = client.get("/api/chungyak/calendar?month=2026-12")
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.json(), {"month": "2026-12", "items": [], "events_by_date": {}})
+                page = client.get("/chungyak/calendar")
+                self.assertEqual(page.status_code, 200)
+                self.assertIn("text/html", page.headers["content-type"])
+            self.assertFalse((Path(tmp) / "chungyak_brief.sqlite3").exists())
+
     def test_registered_admin_apis_exist_on_app(self):
         import tempfile
 
