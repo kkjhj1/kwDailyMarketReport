@@ -609,6 +609,8 @@ def render_guide_card(
             slim.append(f"{badge} {html.escape(step[:120])}")
         if curation.checklist:
             slim.append("🎒 " + " · ".join(html.escape(c[:30]) for c in curation.checklist[:4]))
+        if curation.timeline:
+            slim.append("🕒 " + " → ".join(f"{html.escape(t.time)} {html.escape(t.spot[:18])}" for t in curation.timeline[:3]))
         if curation.solo_secrets:
             slim.append(f"🤫 {html.escape(curation.solo_secrets[:140])}")
         full_html = "\n".join(slim)

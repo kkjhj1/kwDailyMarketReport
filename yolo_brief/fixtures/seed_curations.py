@@ -37,9 +37,14 @@ def _youtube_search(query: str) -> str:
     return f"https://www.youtube.com/results?search_query={quote(query)}"
 
 
+def _web_search(query: str) -> str:
+    """Naver web search results for event schedules, tickets, and products."""
+    return f"https://search.naver.com/search.naver?query={quote(query)}"
+
+
 def _coupang_search(query: str) -> str:
-    """Coupang product search results (never the bare shop home)."""
-    return f"https://www.coupang.com/np/search?q={quote(query)}"
+    """Product search results (uses Naver search to avoid mobile 403 blocks)."""
+    return _web_search(query)
 
 
 _BASE_SEED_CURATIONS: list[YoloCuration] = [
@@ -55,7 +60,7 @@ _BASE_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.OUTDOOR,
         location_name="여의도 한강공원",
         cost_or_duration="참가비 4만원 · 2시간",
-        action_url="https://www.marathon.pe.kr/",
+        action_url=_web_search("여의도 벚꽃 마라톤 대회 일정"),
         archetypes=(SoloArchetype.ACTIVE_CHALLENGER,),
         solo_tags=("#1인참가환영", "#개인물품보관", "#기록칩제공"),
         priority=120,
@@ -100,7 +105,7 @@ _BASE_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.OUTDOOR,
         location_name="강원 양양 죽도해변",
         cost_or_duration="6만 5천원 · 3시간",
-        action_url="https://visitgangwon.or.kr/",
+        action_url=_naver_search("양양 죽도해변 서핑 강습"),
         archetypes=(SoloArchetype.ACTIVE_CHALLENGER, SoloArchetype.ROAD_NOMAD),
         solo_tags=("#1인강습90%", "#슈트보드대여", "#개인샤워부스"),
         location_area_code="5100000000",
@@ -116,7 +121,7 @@ _BASE_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.OUTDOOR,
         location_name="잠실종합운동장~서울 도심",
         cost_or_duration="참가비 5만원 · 2~4시간",
-        action_url="https://www.marathon.pe.kr/",
+        action_url=_web_search("가을 마라톤 대회 일정 접수"),
         archetypes=(SoloArchetype.ACTIVE_CHALLENGER,),
         solo_tags=("#1인접수", "#완주메달각인", "#페이서운영"),
         priority=130,
@@ -214,7 +219,7 @@ _BASE_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.INDOOR,
         location_name="서울 송파구 올림픽수영장",
         cost_or_duration="자유수영 6천원 · 2시간",
-        action_url="https://www.ksponco.or.kr/",
+        action_url=_naver_search("올림픽공원 올림픽수영장"),
         archetypes=(SoloArchetype.ACTIVE_CHALLENGER,),
         solo_tags=("#1인자유수영", "#실내전천후", "#개인락커"),
         is_fallback=True,
@@ -310,7 +315,7 @@ _BASE_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.INDOOR,
         location_name="여의도·광화문",
         cost_or_duration="영화 1만원 · 3시간",
-        action_url="https://www.indiespace.kr/",
+        action_url=_naver_search("더현대 서울 인디스페이스"),
         archetypes=(SoloArchetype.URBAN_HIPSTER,),
         solo_tags=("#1인관람80%", "#실내복합문화", "#혼영명당"),
         priority=120,
@@ -360,7 +365,7 @@ _BASE_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.OUTDOOR,
         location_name="강원 정선·영월",
         cost_or_duration="기차+숙박 12만원 · 1박2일",
-        action_url="https://korean.visitkorea.or.kr/",
+        action_url=_naver_search("민둥산 정선 북스테이"),
         archetypes=(SoloArchetype.ROAD_NOMAD,),
         solo_tags=("#1인스테이환영", "#조용한독서공간", "#역세권픽업"),
         location_area_code="5100000000",
@@ -407,7 +412,7 @@ _BASE_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.OUTDOOR,
         location_name="강원 속초시",
         cost_or_duration="고속버스+온천 6만원 · 당일",
-        action_url="https://www.sokchotour.com/",
+        action_url=_naver_search("설악 척산온천 속초중앙시장"),
         archetypes=(SoloArchetype.ROAD_NOMAD,),
         solo_tags=("#우등버스1인석", "#1인온천욕", "#중앙시장1인포장"),
         location_area_code="5100000000",
@@ -427,7 +432,7 @@ _BASE_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.INDOOR,
         location_name="서울 용산·파주 북시티",
         cost_or_duration="2만 5천원 · 4시간",
-        action_url="https://korean.visitkorea.or.kr/",
+        action_url=_naver_search("서울 1인 히노끼 스파 북카페"),
         archetypes=(SoloArchetype.ROAD_NOMAD,),
         solo_tags=("#1인릴렉스룸", "#실내전천후", "#혼밥레스토랑내장"),
         is_fallback=True,
@@ -558,7 +563,7 @@ _BASE_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.INDOOR,
         location_name="나만의 홈 스파",
         cost_or_duration="입욕제 1만원 · 90분",
-        action_url="https://www.oliveyoung.co.kr/",
+        action_url=_web_search("유자 히노끼 입욕제 추천"),
         archetypes=(SoloArchetype.WELLNESS_DEEPDIVER,),
         solo_tags=("#1인홈스파", "#아로마테라피", "#완벽한휴식"),
         priority=125,
@@ -1310,7 +1315,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.OUTDOOR,
         location_name="서울 중구 서울로7017",
         cost_or_duration="식사 1.2만원 · 90분",
-        action_url="https://seoullo7017.seoul.go.kr/",
+        action_url=_naver_search("서울로7017"),
         archetypes=(SoloArchetype.ROAD_NOMAD,),
         solo_tags=("#혼자산책", "#1인석라멘", "#도심노을"),
         priority=103,
