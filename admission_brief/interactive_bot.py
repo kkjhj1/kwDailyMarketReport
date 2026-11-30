@@ -44,7 +44,7 @@ from admission_brief.storage.db import AdmissionDatabase
 logger = logging.getLogger(__name__)
 
 EVENTS_PAGE_SIZE = 3
-GLOSSARY_COLUMNS = 3
+GLOSSARY_COLUMNS = 2
 CALLBACK_MAX_BYTES = 64
 GUIDE_MENU_TEXT = "📚 학습 가이드"
 GLOSSARY_MENU_TEXT = "📖 1초 입시용어 사전"
@@ -93,8 +93,10 @@ def build_persistent_reply_keyboard() -> dict[str, Any]:
     return build_remove_reply_keyboard()
 
 
-ESSENTIALS_MENU_TEXT = "📅 지금 우리 아이 필수"
-EVENTS_MENU_TEXT = "🎪 설명회·모집일정"
+ESSENTIALS_MENU_TEXT = "📅 아이 필수"
+EVENTS_MENU_TEXT = "🎪 설명회·일정"
+# Legacy reply-keyboard labels still typed/tapped by existing users.
+LEGACY_ESSENTIALS_MENU_TEXTS = ("📅 지금 우리 아이 필수",)
 KNOWLEDGE_MENU_TEXT = "📖 용어·팩트체크"
 
 
@@ -124,7 +126,7 @@ def build_essentials_keyboard() -> dict[str, Any]:
     return {
         "inline_keyboard": [
             [
-                {"text": "📚 학년별 학습 가이드", "callback_data": cb("adm:guide:menu")},
+                {"text": "📚 학년 가이드", "callback_data": cb("adm:guide:menu")},
                 {"text": "🔄 학년 변경", "callback_data": cb("menu:grade")},
             ],
             [
@@ -268,7 +270,7 @@ def build_glossary_detail_keyboard(entry: GlossaryEntry) -> dict[str, Any]:
         "inline_keyboard": [
             [{"text": "📲 카톡 공유용 요약", "callback_data": cb(f"adm:sh:gl:{entry.code}")}],
             [
-                {"text": "📚 다른 용어 보기", "callback_data": cb("adm:gl:menu")},
+                {"text": "📚 다른 용어", "callback_data": cb("adm:gl:menu")},
                 {"text": "📖 용어·팩트체크", "callback_data": cb("adm:knowledge")},
             ],
             [{"text": NAV_HOME, "callback_data": cb("adm:main")}],
@@ -334,9 +336,11 @@ def build_stage_inline_keyboard(include_back: bool = False) -> dict[str, Any]:
         [
             {"text": "기존 분류: 중등", "callback_data": cb("grade:MIDDLE")},
             {"text": "고1~고2", "callback_data": cb("grade:HIGH_1_2")},
-            {"text": "고3/N수", "callback_data": cb("grade:HIGH_3_N")},
         ],
-        [{"text": "기존 분류: 전체", "callback_data": cb("grade:ALL")}],
+        [
+            {"text": "고3/N수", "callback_data": cb("grade:HIGH_3_N")},
+            {"text": "기존 분류: 전체", "callback_data": cb("grade:ALL")},
+        ],
     ]
     if include_back:
         rows.append([{"text": "⚙️ 설정으로 돌아가기", "callback_data": cb("adm:settings")}])
@@ -486,7 +490,7 @@ class AdmissionInteractiveBot:
             self._cmd_start(chat_id, first_name)
         elif clean_text.startswith("/"):
             self._route_slash_command(chat_id, clean_text, first_name)
-        elif clean_text == ESSENTIALS_MENU_TEXT:
+        elif clean_text == ESSENTIALS_MENU_TEXT or clean_text in LEGACY_ESSENTIALS_MENU_TEXTS:
             self._cmd_essentials(chat_id)
         elif clean_text == KNOWLEDGE_MENU_TEXT:
             self._cmd_knowledge(chat_id)
@@ -627,11 +631,11 @@ class AdmissionInteractiveBot:
         rows: list[list[dict[str, Any]]] = [
             [
                 {"text": "🎓 학년 변경하기", "callback_data": cb("menu:grade")},
-                {"text": "📍 지역/온라인 변경하기", "callback_data": cb("menu:region")},
+                {"text": "📍 지역·온라인", "callback_data": cb("menu:region")},
             ],
             [
-                {"text": "📋 주간 가이드 켜기/끄기", "callback_data": cb("adm:pref:weekly")},
-                {"text": "⏰ 행사 D-Day 켜기/끄기", "callback_data": cb("adm:pref:dday")},
+                {"text": "📋 주간 가이드", "callback_data": cb("adm:pref:weekly")},
+                {"text": "⏰ 행사 D-Day", "callback_data": cb("adm:pref:dday")},
             ],
             [{"text": "🚨 정책·긴급 알림 켜기/끄기", "callback_data": cb("adm:pref:policy")}],
         ]
@@ -841,7 +845,7 @@ class AdmissionInteractiveBot:
             "inline_keyboard": [
                 [
                     {"text": "⚡ 핫 행사 TOP 3", "callback_data": cb("adm:hot")},
-                    {"text": "🎪 설명회·박람회 전체보기", "callback_data": cb("adm:menu")},
+                    {"text": "🎪 설명회·박람회", "callback_data": cb("adm:menu")},
                 ]
             ]
         }
@@ -913,8 +917,8 @@ class AdmissionInteractiveBot:
         help_text = (
             "📌 <b>에듀브리프 (EduBrief) 간편 사용 안내</b>\n\n"
             "타자를 치실 필요 없이, 아래 메뉴 버튼을 손가락으로 누르시면 됩니다!\n\n"
-            "▪ <b>📅 지금 우리 아이 필수</b>: 자녀 학년별 이번 주 To-Do + 학년별 학습 가이드\n"
-            "▪ <b>🎪 설명회·모집일정</b>: 박람회·대형 설명회·테마 세미나 일정 + 핫 행사 TOP 3\n"
+            "▪ <b>📅 아이 필수</b>: 자녀 학년별 이번 주 To-Do + 학년별 학습 가이드\n"
+            "▪ <b>🎪 설명회·일정</b>: 박람회·대형 설명회·테마 세미나 일정 + 핫 행사 TOP 3\n"
             "▪ <b>📖 용어·팩트체크</b>: 최신 입시 팩트체크(So-What) + 1초 입시용어 사전\n"
             "▪ <b>⚙️ 내 설정</b>: 자녀 학년·지역, 알림 켜기/끄기, 자녀 추가·전환\n\n"
             "🏛 <i>모든 정보는 교육부, 대교협, 교육청 등 100% 공인 출처에 기반합니다.</i>"
@@ -1188,14 +1192,14 @@ class AdmissionInteractiveBot:
                     "🎉 <b>모든 맞춤 설정이 완료되었습니다!</b>\n\n"
                     f"• <b>자녀 학년</b>: {html.escape(grade.label)}\n"
                     f"• <b>희망 지역</b>: {html.escape(target_region.label)}\n\n"
-                    "📋 아래 <b>[정보보기]</b> 버튼 및 자녀 맞춤 <b>이번 주 To-Do</b>를 바로 확인해 보세요 👇"
+                    "📋 아래 <b>[직전 맞춤 브리핑]</b> 버튼 및 자녀 맞춤 <b>이번 주 To-Do</b>를 바로 확인해 보세요 👇"
                 )
                 region_done_markup = {
                     "inline_keyboard": [
-                        [{"text": "📋 직전 발송 맞춤 브리핑(To-Do) 정보보기", "callback_data": cb("adm:todo")}],
+                        [{"text": "📋 직전 맞춤 브리핑", "callback_data": cb("adm:todo")}],
                         [
-                            {"text": "⚡ 핫 행사 TOP 3 보기", "callback_data": cb("adm:hot")},
-                            {"text": "🎪 설명회·박람회 전체보기", "callback_data": cb("adm:menu")},
+                            {"text": "⚡ 핫 행사 TOP 3", "callback_data": cb("adm:hot")},
+                            {"text": "🎪 설명회·박람회", "callback_data": cb("adm:menu")},
                         ],
                     ]
                 }

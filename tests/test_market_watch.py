@@ -552,8 +552,8 @@ class TestRichAlertCard(unittest.TestCase):
         self.assertEqual([b["callback_data"] for b in single[1]], ["mbw:s:KOSPI"])
         self.assertEqual(single[1][0]["text"], "⚙️ 코스피 타겟 변경")
         two = render_watch_alert_card([_item("KOSPI"), _item("KOSPI"), _item("USDKRW")], T0)["inline_keyboard"]
-        self.assertEqual(len(two), 1)  # no report URL -> row omitted
-        self.assertEqual([b["callback_data"] for b in two[0]], ["mbw:s:KOSPI", "mbw:s:USDKRW"])
+        self.assertEqual(len(two), 2)  # no report URL -> row omitted; one 1-col row per symbol
+        self.assertEqual([[b["callback_data"] for b in row] for row in two], [["mbw:s:KOSPI"], ["mbw:s:USDKRW"]])
         many = render_watch_alert_card([_item("KOSPI"), _item("KOSDAQ"), _item("USDKRW")], T0)["inline_keyboard"]
         self.assertEqual(many, [[{"text": "⚙️ 타겟 설정 변경", "callback_data": "mbw:m"}]])
         for sym in ASSET_CATALOG:

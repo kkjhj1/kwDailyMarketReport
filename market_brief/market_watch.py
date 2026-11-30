@@ -503,9 +503,8 @@ def build_watch_alert_keyboard(items: list[dict[str, Any]], report_url: str | No
         if sym in ASSET_CATALOG and sym not in symbols:
             symbols.append(sym)
     if 1 <= len(symbols) <= 2:
-        kb.append([
-            {"text": f"⚙️ {ASSET_CATALOG[s].label} 타겟 변경", "callback_data": _cb(f"mbw:s:{s}")} for s in symbols
-        ])
+        for s in symbols:
+            kb.append([{"text": f"⚙️ {ASSET_CATALOG[s].label} 타겟 변경", "callback_data": _cb(f"mbw:s:{s}")}])
     else:
         kb.append([{"text": "⚙️ 타겟 설정 변경", "callback_data": _cb("mbw:m")}])
     return kb

@@ -442,7 +442,7 @@ def test_v2_three_item_card_within_caps_and_has_magazine_button(
 
     first_row = markup["inline_keyboard"][0]
     assert first_row == [
-        {"text": "🌐 감성 사진 & 나홀로 풀코스 매거진 보기", "url": WEB_MAGAZINE_URL}
+        {"text": "🌐 나홀로 풀코스 매거진", "url": WEB_MAGAZINE_URL}
     ]
     assert "callback_data" not in first_row[0]
     # Original callback rows are preserved below the URL row

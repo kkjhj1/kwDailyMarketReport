@@ -181,6 +181,42 @@ def parse_watch_date_range(text: str, today: Optional[Any] = None) -> tuple[Opti
     return dep, ret, None
 
 
+_ZERO_WIDTH_CODEPOINTS = frozenset({0xFE0F, 0xFE0E, 0x200D, 0x200B})
+# 360px mobile per-button width cap (display units) by column count.
+_BUTTON_UNITS_BY_COLS = {1: 34, 2: 16, 3: 10}
+
+
+def _button_units(text: str) -> int:
+    """Approximate rendered width of a button label (Hangul/emoji = 2, ASCII = 1, FE0F/ZWJ = 0)."""
+    units = 0
+    for ch in text:
+        code = ord(ch)
+        if code in _ZERO_WIDTH_CODEPOINTS or unicodedata.combining(ch):
+            continue
+        units += 2 if code > 0x2600 or unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return units
+
+
+def _adaptive_button_rows(buttons: list[dict[str, Any]], max_cols: int = 3) -> list[list[dict[str, Any]]]:
+    """Order-preserving rows: a button joins the current row only if every member still fits
+    the per-column cap (3 cols <= 10u, 2 cols <= 16u, else 1 col). Short-name pages stay 3x3."""
+    rows: list[list[dict[str, Any]]] = []
+    row: list[dict[str, Any]] = []
+    for btn in buttons:
+        candidate = row + [btn]
+        cols = len(candidate)
+        cap = _BUTTON_UNITS_BY_COLS.get(cols, 0)
+        if cols <= max_cols and all(_button_units(str(b.get("text", ""))) <= cap for b in candidate):
+            row = candidate
+            continue
+        if row:
+            rows.append(row)
+        row = [btn]
+    if row:
+        rows.append(row)
+    return rows
+
+
 def _short_iso(value: Optional[str]) -> str:
     from datetime import date as _date
 
@@ -351,7 +387,8 @@ WATCH_COMMANDS = {"/watch", "/알림"}
 SETTINGS_COMMANDS = {"/settings", "/설정"}
 # Main-menu navigation callbacks (`trv:m:<sub>`); anything else is rejected, never routed to search.
 MENU_SUBS = frozenset({"home", "search", "watch", "settings", "popular", "help"})
-POPULAR_CITY_ROWS = (("NRT", "KIX", "FUK"), ("TPE", "DAD", "BKK"))
+# 360px: flag labels (8~13u) fit 2 columns, not 3.
+POPULAR_CITY_ROWS = (("NRT", "KIX"), ("FUK", "TPE"), ("DAD", "BKK"))
 ALL_WORDS = {"전체", "all", "전체특가", "top3"}
 
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -766,13 +803,19 @@ class TravelInteractiveHandler:
         def mark(selected: bool, text: str) -> str:
             return f"✅ {text}" if selected else text
 
-        region_btn = "🧭 권역 고르기" if region == "ALL" else f"✅ {REGION_LABELS[region]} (변경)"
+        # 360px: "✅ 🇨🇳 중국·몽골" (13u) fits a 2-column row; the button still opens the region picker.
+        region_btn = "🧭 권역 고르기" if region == "ALL" else f"✅ {REGION_LABELS[region]}"
+        if _button_units(region_btn) > _BUTTON_UNITS_BY_COLS[2]:  # e.g. flag emoji + 2-part name
+            region_btn = f"✅ {REGION_LABELS[region].split(' ', 1)[-1]}"
+        freq_buttons = [
+            {"text": mark(freq == f, WEEKLY_FREQ_BUTTONS[f]), "callback_data": f"trv:w:fq:{c}"}
+            for c, f in WEEKLY_FREQ_CODES.items()
+        ]
         markup = {
             "inline_keyboard": [
-                [
-                    {"text": mark(freq == f, WEEKLY_FREQ_BUTTONS[f]), "callback_data": f"trv:w:fq:{c}"}
-                    for c, f in WEEKLY_FREQ_CODES.items()
-                ],
+                # 360px: "✅ 화·목 주2회" (14u) needs a 2-column row.
+                freq_buttons[:2],
+                freq_buttons[2:],
                 [
                     {"text": mark(region == "ALL", "🌏 전체"), "callback_data": "trv:w:rgn:ALL"},
                     {"text": region_btn, "callback_data": "trv:w:rgp"},
@@ -846,9 +889,7 @@ class TravelInteractiveHandler:
             return {"text": name, "callback_data": f"trv:q:{code}"}
 
         buttons = [city_btn(c) for c in chunk]
-        rows: list[list[dict[str, Any]]] = [
-            buttons[i:i + CITY_PAGE_COLS] for i in range(0, len(buttons), CITY_PAGE_COLS)
-        ]
+        rows: list[list[dict[str, Any]]] = _adaptive_button_rows(buttons, CITY_PAGE_COLS)
         page_cb = (lambda p: f"trv:srg:{region}:{p}") if mode == "s" else (lambda p: f"trv:w:rg:{region}:{p}")
         nav: list[dict[str, Any]] = []
         if page > 0:
@@ -907,10 +948,13 @@ class TravelInteractiveHandler:
         if scope == "ALL":
             return {"text": "🔔 맞춤발송 설정", "callback_data": "trv:w:l"}
         watch = self._get_watch(chat_id, scope) if chat_id else None
+        # 360px: this button shares a 2-column row (<= 16u).
         if watch and watch.get("is_active"):
-            text = f"🔔 알림 설정중 ({_man_label(int(watch['target_price_krw']))})"
+            text = f"🔔 {_man_label(int(watch['target_price_krw']))} 알림"
+            if _button_units(text) > _BUTTON_UNITS_BY_COLS[2]:
+                text = "🔔 알림 설정중"
         else:
-            text = "🔔 이 도시 특가 알림 설정"
+            text = "🔔 이 도시 알림"
         return {"text": text, "callback_data": f"trv:w:m:{scope}"}
 
     def _get_watch(self, chat_id: Optional[str], code: str) -> Optional[dict[str, Any]]:
@@ -1233,7 +1277,7 @@ class TravelInteractiveHandler:
             {"text": self.label_for(code), "callback_data": f"trv:q:{code}"[:64]}
             for code in self.catalog.watch_target_codes(meta["code"])
         ]
-        rows: list[list[dict[str, str]]] = [city_buttons[i:i + 3] for i in range(0, len(city_buttons), 3)]
+        rows: list[list[dict[str, Any]]] = _adaptive_button_rows(city_buttons, 3)
         # Legacy `@JP`-style country watches are read-only compatible: no new-registration button here.
         rows.append([
             {"text": "🗺️ 권역별 도시", "callback_data": "trv:srg"},

@@ -282,7 +282,7 @@ def build_home_keyboard(children: Optional[list] = None, has_profile: bool = Fal
 
 
 FOOD_CATEGORY_BUTTONS: tuple[tuple[str, str, str], ...] = (
-    ("🚫 금지·질식 주의", "FORBIDDEN", "금지·질식 주의"),
+    ("🚫 금지·질식", "FORBIDDEN", "금지·질식 주의"),
     ("🥩 단백질", "PROTEIN", "단백질"),
     ("🥕 과일·채소", "PRODUCE", "과일·채소"),
     ("🥣 유제품·곡물", "DAIRY_GRAIN", "유제품·곡물"),
@@ -450,7 +450,7 @@ def build_exp_result_keyboard(age: Optional[AgeGroup] = None, weather: Optional[
         row = [_btn("☔ 실내만 보기" if other == "rain" else "☀️ 맑음 추천", cb("exp", "a", age.value, other, mode))]
         if age != AgeGroup.PREGNANCY:
             flip = "all" if mode == "walk" else "walk"
-            row.append(_btn("📅 예약 포함 전체" if flip == "all" else "⚡ 현장직행만",
+            row.append(_btn("📅 예약 포함" if flip == "all" else "⚡ 현장직행만",
                             cb("exp", "a", age.value, weather or "sunny", flip)))
         rows.append(row)
     rows.append([_btn("◀ 연령·테마", cb("exp")), _btn("⏰ 예약 D-Day", cb("dday"))])

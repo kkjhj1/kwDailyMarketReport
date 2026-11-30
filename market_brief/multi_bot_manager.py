@@ -508,17 +508,49 @@ OFFICIAL_BOT_COMMANDS: dict[str, list[dict[str, str]]] = {
     ],
 }
 
+_ZERO_WIDTH_CODEPOINTS = frozenset({0xFE0F, 0xFE0E, 0x200D, 0x200B})
+PREVIEW_BUTTON_TEXT = "📋 직전 발송 정보 보기"
+FULL_WIDTH_BUTTON_UNITS = 34  # 360px mobile, 1-column row
+
+
+def _button_units(text: str) -> int:
+    """Approximate rendered width of a Telegram button label (Hangul/emoji = 2, ASCII = 1)."""
+    import unicodedata
+
+    units = 0
+    for ch in text:
+        code = ord(ch)
+        if code in _ZERO_WIDTH_CODEPOINTS or unicodedata.combining(ch):
+            continue
+        units += 2 if code > 0x2600 or unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return units
+
+
+def _preview_button_text(short_label: str) -> str:
+    """`📋 [대상] 직전 발송 정보 보기` when it fits one 360px row, else the generic label."""
+    text = f"📋 [{short_label}] 직전 발송 정보 보기"
+    return text if _button_units(text) <= FULL_WIDTH_BUTTON_UNITS else PREVIEW_BUTTON_TEXT
+
+
+def _swap_button_text(active: dict[str, Any], target: dict[str, Any]) -> str:
+    """`🔄 📈 시황 → 🎓 입시` (<= 34u); drops the icons first if the names are long."""
+    text = f"🔄 {active['icon_emoji']} {active['bot_name']} → {target['icon_emoji']} {target['name']}"
+    if _button_units(text) <= FULL_WIDTH_BUTTON_UNITS:
+        return text
+    return f"🔄 {active['bot_name']} → {target['name']}"
+
+
 TARGET_SELECTION_CONFIG: dict[str, dict[str, Any]] = {
     "admission_bot": {
         "prompt": "🎯 <b>[자녀 학년 선택]</b> 아래에서 대상을 먼저 선택하시면 <b>[📋 직전 발송 정보 보기]</b> 버튼이 활성화됩니다.",
         "options": [
             [
-                {"code": "MIDDLE", "label": "🌱 초·중등 (특목/자사고)", "short": "초·중등"},
-                {"code": "HIGH_1_2", "label": "🌿 고1·고2 (내신/학종)", "short": "고1·고2"},
+                {"code": "MIDDLE", "label": "🌱 초·중등 (특목/자사고)", "button_label": "🌱 초·중등", "short": "초·중등"},
+                {"code": "HIGH_1_2", "label": "🌿 고1·고2 (내신/학종)", "button_label": "🌿 고1·고2", "short": "고1·고2"},
             ],
             [
-                {"code": "HIGH_3_N", "label": "🔥 고3·N수 (대입 실전)", "short": "고3·N수"},
-                {"code": "ALL", "label": "🎓 전체 학년 공통", "short": "전체 학년"},
+                {"code": "HIGH_3_N", "label": "🔥 고3·N수 (대입 실전)", "button_label": "🔥 고3·N수", "short": "고3·N수"},
+                {"code": "ALL", "label": "🎓 전체 학년 공통", "button_label": "🎓 전체 학년", "short": "전체 학년"},
             ],
         ],
     },
@@ -526,25 +558,28 @@ TARGET_SELECTION_CONFIG: dict[str, dict[str, Any]] = {
         "prompt": "🎯 <b>[자녀 학년 선택]</b> 아래에서 대상을 먼저 선택하시면 <b>[📋 직전 발송 정보 보기]</b> 버튼이 활성화됩니다.",
         "options": [
             [
-                {"code": "MIDDLE", "label": "🌱 초·중등 (특목/자사고)", "short": "초·중등"},
-                {"code": "HIGH_1_2", "label": "🌿 고1·고2 (내신/학종)", "short": "고1·고2"},
+                {"code": "MIDDLE", "label": "🌱 초·중등 (특목/자사고)", "button_label": "🌱 초·중등", "short": "초·중등"},
+                {"code": "HIGH_1_2", "label": "🌿 고1·고2 (내신/학종)", "button_label": "🌿 고1·고2", "short": "고1·고2"},
             ],
             [
-                {"code": "HIGH_3_N", "label": "🔥 고3·N수 (대입 실전)", "short": "고3·N수"},
-                {"code": "ALL", "label": "🎓 전체 학년 공통", "short": "전체 학년"},
+                {"code": "HIGH_3_N", "label": "🔥 고3·N수 (대입 실전)", "button_label": "🔥 고3·N수", "short": "고3·N수"},
+                {"code": "ALL", "label": "🎓 전체 학년 공통", "button_label": "🎓 전체 학년", "short": "전체 학년"},
             ],
         ],
     },
     "travel_bot": {
         "prompt": "🎯 <b>[관심 여행지 선택]</b> 아래에서 여행지를 먼저 선택하시면 <b>[📋 직전 발송 정보 보기]</b> 버튼이 활성화됩니다.",
         "options": [
+            # 360px: flag labels (11~13u) only fit 2 columns.
             [
                 {"code": "NRT", "label": "🇯🇵 도쿄", "short": "도쿄"},
                 {"code": "KIX", "label": "🇯🇵 오사카", "short": "오사카"},
-                {"code": "FUK", "label": "🇯🇵 후쿠오카", "short": "후쿠오카"},
             ],
             [
+                {"code": "FUK", "label": "🇯🇵 후쿠오카", "short": "후쿠오카"},
                 {"code": "TPE", "label": "🇹🇼 타이베이", "short": "타이베이"},
+            ],
+            [
                 {"code": "DAD", "label": "🇻🇳 다낭", "short": "다낭"},
                 {"code": "BKK", "label": "🇹🇭 방콕", "short": "방콕"},
             ],
@@ -557,12 +592,12 @@ TARGET_SELECTION_CONFIG: dict[str, dict[str, Any]] = {
         "prompt": "🎯 <b>[부모님 세대 유형 선택]</b> 아래에서 대상을 먼저 선택하시면 <b>[📋 직전 발송 정보 보기]</b> 버튼이 활성화됩니다.",
         "options": [
             [
-                {"code": "ALONE", "label": "👵 독거 부모님 맞춤 복지", "short": "독거 부모님"},
-                {"code": "COUPLE", "label": "👴👵 노부부 세대 복지", "short": "노부부 세대"},
+                {"code": "ALONE", "label": "👵 독거 부모님 맞춤 복지", "button_label": "👵 독거 세대", "short": "독거 부모님"},
+                {"code": "COUPLE", "label": "👴👵 노부부 세대 복지", "button_label": "👴👵 노부부", "short": "노부부 세대"},
             ],
             [
-                {"code": "FAM", "label": "🏠 자녀 동거 부모님 복지", "short": "자녀 동거"},
-                {"code": "ALL", "label": "💌 주간 효도 브리핑 전체", "short": "주간 효도 브리핑"},
+                {"code": "FAM", "label": "🏠 자녀 동거 부모님 복지", "button_label": "🏠 자녀 동거", "short": "자녀 동거"},
+                {"code": "ALL", "label": "💌 주간 효도 브리핑 전체", "button_label": "💌 효도 전체", "short": "주간 효도 브리핑"},
             ],
         ],
     },
@@ -570,12 +605,12 @@ TARGET_SELECTION_CONFIG: dict[str, dict[str, Any]] = {
         "prompt": "🎯 <b>[자녀 연령대 선택]</b> 아래에서 아이 연령대를 먼저 선택하시면 <b>[📋 직전 발송 정보 보기]</b> 버튼이 활성화됩니다.",
         "options": [
             [
-                {"code": "INFANT", "label": "🍼 영아 (0~3세)", "short": "0~3세 영아"},
-                {"code": "PRESCHOOL", "label": "🎈 유아 (4~7세)", "short": "4~7세 유아"},
+                {"code": "INFANT", "label": "🍼 영아 (0~3세)", "button_label": "🍼 영아 0~3세", "short": "0~3세 영아"},
+                {"code": "PRESCHOOL", "label": "🎈 유아 (4~7세)", "button_label": "🎈 유아 4~7세", "short": "4~7세 유아"},
             ],
             [
-                {"code": "ELEMENTARY_LOW", "label": "🎒 초등 저학년 (8~10세)", "short": "초등 저학년"},
-                {"code": "ALL", "label": "⏰ 예약 오픈 D-Day 전체", "short": "예약 D-Day"},
+                {"code": "ELEMENTARY_LOW", "label": "🎒 초등 저학년 (8~10세)", "button_label": "🎒 초1~3학년", "short": "초등 저학년"},
+                {"code": "ALL", "label": "⏰ 예약 오픈 D-Day 전체", "button_label": "⏰ D-Day 전체", "short": "예약 D-Day"},
             ],
         ],
     },
@@ -583,12 +618,12 @@ TARGET_SELECTION_CONFIG: dict[str, dict[str, Any]] = {
         "prompt": "🎯 <b>[1인 라이프 성향 선택]</b> 아래에서 성향을 먼저 선택하시면 <b>[📋 직전 발송 정보 보기]</b> 버튼이 활성화됩니다.",
         "options": [
             [
-                {"code": "ACTIVE_CHALLENGER", "label": "🏃 액티브 챌린저", "short": "액티브 챌린저"},
-                {"code": "URBAN_HIPSTER", "label": "🎨 어반 힙스터", "short": "어반 힙스터"},
+                {"code": "ACTIVE_CHALLENGER", "label": "🏃 액티브 챌린저", "button_label": "🏃 액티브", "short": "액티브 챌린저"},
+                {"code": "URBAN_HIPSTER", "label": "🎨 어반 힙스터", "button_label": "🎨 힙스터", "short": "어반 힙스터"},
             ],
             [
-                {"code": "ROAD_NOMAD", "label": "✈️ 로드 노마드", "short": "로드 노마드"},
-                {"code": "WELLNESS_DEEPDIVER", "label": "🛋️ 웰니스 딥다이버", "short": "웰니스 딥다이버"},
+                {"code": "ROAD_NOMAD", "label": "✈️ 로드 노마드", "button_label": "✈️ 노마드", "short": "로드 노마드"},
+                {"code": "WELLNESS_DEEPDIVER", "label": "🛋️ 웰니스 딥다이버", "button_label": "🛋️ 웰니스", "short": "웰니스 딥다이버"},
             ],
         ],
     },
@@ -955,7 +990,7 @@ class MultiBotInteractionRouter:
         keyboard: list[list[dict[str, Any]]] = []
         if uname:
             keyboard.append(
-                [{"text": f"🚀 {target.icon_emoji} {target.name} 대화방으로 바로 이동", "url": f"https://t.me/{uname}?start=menu"}]
+                [{"text": f"🚀 {target.icon_emoji} {target.name} 바로가기", "url": f"https://t.me/{uname}?start=menu"}]
             )
             lines.append(f"\n🔗 직접 접속: @{html.escape(uname)} 에 들어가서 대화를 걸면 등급 검증 후 즉시 구독됩니다.")
 
@@ -1077,7 +1112,7 @@ class MultiBotInteractionRouter:
             btn_row: list[dict[str, Any]] = []
             for opt in row:
                 code = opt["code"]
-                label = opt["label"]
+                label = opt.get("button_label") or opt["label"]
                 prefix_mark = "✅ " if selected_code == code else ""
                 btn_row.append(
                     {
@@ -1092,7 +1127,7 @@ class MultiBotInteractionRouter:
             kb.append(
                 [
                     {
-                        "text": f"📋 [{short_lbl}] 직전 발송 정보 보기",
+                        "text": _preview_button_text(short_lbl),
                         "callback_data": f"info:preview:{bot.bot_id}:{selected_code}"[:64],
                     }
                 ]
@@ -1688,7 +1723,7 @@ class MultiBotInteractionRouter:
             kb = [
                 [
                     {
-                        "text": f"📋 [{short_label}] 직전 발송 정보 보기",
+                        "text": _preview_button_text(short_label),
                         "callback_data": f"info:preview:{bot.bot_id}:{target_code}"[:64],
                     }
                 ],
@@ -1967,7 +2002,7 @@ class MultiBotInteractionRouter:
             keyboard.append(
                 [
                     {
-                        "text": f"🔄 '{s['icon_emoji']} {s['bot_name']}' 탈퇴하고 '{target_label}' 구독하기",
+                        "text": _swap_button_text(s, target_bot_info),
                         "callback_data": f"{prefix}:swap:{s['bot_id']}:{target_bot_info['bot_id']}",
                     }
                 ]

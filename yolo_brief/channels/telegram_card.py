@@ -31,7 +31,7 @@ MAX_HTML_CHARS = 3500
 MAX_CALLBACK_BYTES = 64
 
 WEB_MAGAZINE_URL = "http://161.33.196.211:8002/reports/yolo_latest.html"
-WEB_MAGAZINE_BUTTON_TEXT = "🌐 감성 사진 & 나홀로 풀코스 매거진 보기"
+WEB_MAGAZINE_BUTTON_TEXT = "🌐 나홀로 풀코스 매거진"  # 360px 1-column row <= 34u
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _NUMBER_BADGES = ("1️⃣", "2️⃣", "3️⃣")
@@ -102,7 +102,7 @@ def build_item_action_rows(match: Optional[MatchResult]) -> list[list[dict[str, 
             or len(done_cb.encode("utf-8")) > MAX_CALLBACK_BYTES
         ):
             continue  # [TG-04] never emit an oversized callback
-        guide_row.append(_btn(f"📘 {idx}번 가이드", guide_cb))
+        guide_row.append(_btn(f"📘 {idx}번", guide_cb))
         save_row.append(_btn(f"⭐ {idx}번 찜", sav_cb))
         done_row.append(_btn(f"✅ {idx}번 다녀옴", done_cb))
     return [row for row in (guide_row, save_row, done_row) if row]
@@ -118,8 +118,14 @@ def build_time_slot_row(current: TimeSlot) -> list[dict[str, str]]:
     return row
 
 
+def build_time_slot_rows(current: TimeSlot) -> list[list[dict[str, str]]]:
+    """Time slots as a 2x2 grid: `⚡2시간`(7u) / `🌤반나절`(8u) / `🧳하루·1박`(10u) overflow 4 columns at 360px."""
+    row = build_time_slot_row(current)
+    return [row[i:i + 2] for i in range(0, len(row), 2)]
+
+
 def build_guide_detail_row(match: Optional[MatchResult]) -> list[dict[str, str]]:
-    """Phase D Row 1: `[📘 1번 상세] [📘 2번 상세] [📘 3번 상세]` (`yolo:guide:<id>`, `<= 64B`)."""
+    """Phase D Row 1: `[📘 1번] [📘 2번] [📘 3번]` (`yolo:guide:<id>`, `<= 64B`)."""
     if match is None or match.blocked_by_weather_no_fallback or not match.items:
         return []
     row: list[dict[str, str]] = []
@@ -127,7 +133,7 @@ def build_guide_detail_row(match: Optional[MatchResult]) -> list[dict[str, str]]
         guide_cb = f"yolo:guide:{item.id}"
         if len(guide_cb.encode("utf-8")) > MAX_CALLBACK_BYTES:
             continue  # [TG-04] never emit an oversized callback
-        row.append(_btn(f"📘 {idx}번 상세", guide_cb))
+        row.append(_btn(f"📘 {idx}번", guide_cb))
     return row
 
 
@@ -166,7 +172,7 @@ def build_more_keyboard(user: YoloUserProfile) -> dict[str, Any]:
     fb_next = "0" if user.weather_fallback_enabled else "1"
     fb_label = "☔ 실내대체 ON" if user.weather_fallback_enabled else "☔ 실내대체 OFF"
     rows: list[list[dict[str, str]]] = [
-        build_time_slot_row(TimeSlot(user.preferred_time_slot)),
+        *build_time_slot_rows(TimeSlot(user.preferred_time_slot)),
         [
             _btn("🧩 성향·MBTI", "yolo:profile"),
             _btn("📍 지역 변경", "yolo:area:menu"),
@@ -216,7 +222,7 @@ def render_help_card(user: Optional[YoloUserProfile] = None) -> tuple[str, dict[
         "   · 공간: 집콕 / 외출",
         "🏠 <code>/start</code> — 성향 다시 고르기",
         TG_DIVIDER,
-        "📘 <b>N번 상세</b>: 1인 실행 요령·준비물·찜/다녀옴",
+        "📘 <b>N번</b> (상세): 1인 실행 요령·준비물·찜/다녀옴",
         "🔀 <b>다른 코스</b>: 이번 추천을 넘기고 새 코스",
         "⭐ <b>보관함</b>: 찜·완료 기록",
         "⚙️ <b>설정·더보기</b>: 시간대·성향·지역·실내대체·해지",
@@ -321,7 +327,7 @@ def render_plan_card(
     for idx, item in enumerate(plan_result.items[:3], start=1):
         callback = f"yolo:guide:{item.id}"
         if len(callback.encode("utf-8")) <= MAX_CALLBACK_BYTES:
-            guide_row.append(_btn(f"📘 {idx}번 가이드", callback))
+            guide_row.append(_btn(f"📘 {idx}번", callback))
     rows = filter_rows + ([guide_row] if guide_row else [])
     rows.append([_btn("↩️ 추천 보드로", "yolo:view:weekend")])
     return full_html, {"inline_keyboard": rows}
@@ -462,7 +468,7 @@ def render_curation_card(
                 lines.append("")
 
     lines.append(TG_DIVIDER)
-    lines.append("💡 <i>초보 실행 요령·준비물은 [📘 N번 상세], 사진·풀코스는 웹 매거진에서!</i>")
+    lines.append("💡 <i>초보 실행 요령·준비물은 [📘 N번], 사진·풀코스는 웹 매거진에서!</i>")
 
     full_html = "\n".join(lines)
     vis_len, html_len = measure_message(full_html)

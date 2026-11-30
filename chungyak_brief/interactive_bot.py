@@ -1081,8 +1081,8 @@ class ChungyakInteractiveBot:
             lines.append("🟡 <b>30초 빠른 설정</b>부터 해보세요. 조건이 많을수록 판정이 정확해져요.")
         lines.append("💬 채팅으로 <i>서울 무주택 청약예금 가점 60 1990년생</i> 처럼 보내도 돼요.")
         kb = [
-            [_btn("⚡ 30초 빠른 설정", "cy:wiz:1"), _btn("🎯 원클릭 프리셋", "cy:pre:menu")],
-            [_btn("⚙️ 상세 조건 입력", "cy:adv"), _btn("📋 맞춤 공고", "cy:list")],
+            [_btn("⚡ 30초 설정", "cy:wiz:1"), _btn("🎯 원클릭 프리셋", "cy:pre:menu")],
+            [_btn("⚙️ 상세 조건", "cy:adv"), _btn("📋 맞춤 공고", "cy:list")],
             [_btn("🏠 홈", "cy:home")],
         ]
         return "\n".join(lines), {"inline_keyboard": kb}
@@ -1121,7 +1121,7 @@ class ChungyakInteractiveBot:
         codes = list(SIDO_CODES.items())
         if step == "2":
             cur = "제한없음" if profile.max_price_eok is None else decimal_text(profile.max_price_eok) + "억"
-            opts = PRICE_CHOICES + [("♾ 제한없음", "U")]
+            opts = PRICE_CHOICES + [("제한없음", "U")]
             rows = [[_btn(label, f"cy:w2:{val}") for label, val in opts[i:i + 3]] for i in range(0, len(opts), 3)]
             rows.append([_btn("⬅️ 이전", "cy:wiz:1"), _btn("다음 →", "cy:wiz:3")])
             return (f"⚡ <b>빠른 설정 2/3</b> · 💰 최대 분양가 예산\n지금: <b>{esc(cur)}</b> · 누르면 다음 단계로 넘어가요.",
@@ -1215,7 +1215,9 @@ class ChungyakInteractiveBot:
             cur = profile.chungyak_score
             bands = [_btn(("✅ " if cur is not None and cur // 10 * 10 == b else "") + f"{b}점대", f"cy:sc:{b}")
                      for b in SCORE_BANDS]
-            rows = [bands[i:i + 4] for i in range(0, len(bands), 4)]
+            # 360px: "10점대" (6u) fits 4 columns, "✅ 10점대" (9u) needs 3.
+            band_cols = 3 if any(b["text"].startswith("✅") for b in bands) else 4
+            rows = [bands[i:i + band_cols] for i in range(0, len(bands), band_cols)]
             if cur is not None:
                 step_row = [
                     _btn(f"{d:+d}", f"cy:sc:{cur + d}") for d in (-5, -1, 1, 5)
@@ -1230,7 +1232,8 @@ class ChungyakInteractiveBot:
                     "ℹ️ 가점은 참고 표시용이며 알림을 거르지 않아요.", {"inline_keyboard": rows})
         if field == "birth":
             cur = profile.birth_year
-            rows = [[_btn(("✅ " if cur is not None and cur // 10 * 10 == y else "") + f"{y}년대", f"cy:by:{y}")
+            # 360px: "✅1990년대" = 10u, the 3-column limit (no space after the mark).
+            rows = [[_btn(("✅" if cur is not None and cur // 10 * 10 == y else "") + f"{y}년대", f"cy:by:{y}")
                      for y in BIRTH_DECADES[i:i + 3]] for i in range(0, len(BIRTH_DECADES), 3)]
             if cur is not None:
                 step_row = [
@@ -1263,7 +1266,7 @@ class ChungyakInteractiveBot:
             return self.render_home(profile)
         title, prefix, opts = choices[field]
         rows = [[_btn(label, f"cy:{prefix}:{val}") for label, val in opts[i:i + 3]] for i in range(0, len(opts), 3)]
-        unknown_label = "♾ 제한없음" if field == "price" else "❔ 모름"
+        unknown_label = "제한없음" if field == "price" else "❔ 모름"
         rows.append([_btn(unknown_label, f"cy:{prefix}:U")] + back)
         return title + " 를 골라주세요.", {"inline_keyboard": rows}
 
@@ -1372,7 +1375,7 @@ class ChungyakInteractiveBot:
             [_btn(f"📰 정기 {'끄기' if reg_on else '켜기'}", f"cy:reg:{'off' if reg_on else 'on'}")],
             [_btn(f"🎯 맞춤 {'끄기' if alert_on else '켜기'}", f"cy:alert:{'off' if alert_on else 'on'}")],
             [_btn(f"🏢 오피스텔 {'제외' if ofc_on else '포함'}", f"cy:ofc:{'off' if ofc_on else 'on'}")],
-            [_btn("🧹 맞춤 조건 초기화", "cy:reset:ask"), _btn("🏠 홈", "cy:home")],
+            [_btn("🧹 조건 초기화", "cy:reset:ask"), _btn("🏠 홈", "cy:home")],
         ]
         return text, {"inline_keyboard": kb}
 
@@ -1430,7 +1433,7 @@ class ChungyakInteractiveBot:
         """정기알림 최저 분양가 상한 (`cy:rp:<억>` / `cy:rp:U` = 제한없음). 맞춤 예산과 별개."""
         prefs = self.db.get_regular_prefs(chat_id)
         cur = "제한없음" if prefs.max_price_eok is None else decimal_text(prefs.max_price_eok) + "억"
-        opts = REGULAR_PRICE_CHOICES + [("♾ 제한없음", "U")]
+        opts = REGULAR_PRICE_CHOICES + [("제한없음", "U")]
         rows = [[_btn(label, f"cy:rp:{val}") for label, val in opts[i:i + 3]] for i in range(0, len(opts), 3)]
         rows.append([_btn("⬅️ 정기알림", "cy:regular")])
         return (f"💰 <b>정기알림 금액 상한</b> (최저 분양가 기준)\n지금: <b>{esc(cur)}</b> · 분양가 미공개 공고는 포함돼요.",

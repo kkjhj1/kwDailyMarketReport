@@ -118,13 +118,15 @@ def test_get_glossary_entry_case_insensitive():
 
 
 def test_glossary_menu_keyboard_layout_and_bytes():
-    """Glossary menu keyboard has 3 columns and all callbacks <= 64 bytes."""
+    """Glossary menu keyboard has 2 columns (360px) and all callbacks <= 64 bytes."""
     kb = build_glossary_menu_keyboard()
     rows = kb["inline_keyboard"]
-    # 15 entries in 3 columns = 5 rows, plus 1 nav row
-    assert len(rows) == 6
-    for row in rows[:5]:
-        assert len(row) == 3
+    # 15 entries in 2 columns = 8 rows (last has 1), plus 1 nav row
+    assert len(rows) == 9
+    for row in rows[:7]:
+        assert len(row) == 2
+    assert len(rows[7]) == 1
+    for row in rows[:8]:
         for btn in row:
             cb = btn["callback_data"]
             assert len(cb.encode("utf-8")) <= CALLBACK_MAX_BYTES
@@ -259,7 +261,7 @@ def test_bot_glossary_menu_command_and_text():
     mock_channel.send_message.assert_called_once()
     args, kwargs = mock_channel.send_message.call_args
     assert "입시 은어·용어 사전" in args[1]
-    assert len(kwargs["reply_markup"]["inline_keyboard"]) == 6
+    assert len(kwargs["reply_markup"]["inline_keyboard"]) == 9
 
     # 2. Via /glossary command
     mock_channel.reset_mock()

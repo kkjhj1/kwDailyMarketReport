@@ -1204,7 +1204,7 @@ class SubscriptionEngine:
             markup = {
                 "inline_keyboard": [
                     [
-                        {"text": "📋 내 구독 센터 바로가기", "callback_data": "nav:subs"},
+                        {"text": "📋 내 구독 센터", "callback_data": "nav:subs"},
                         {"text": "🏠 메인 홈으로", "callback_data": "nav:main"},
                     ]
                 ]

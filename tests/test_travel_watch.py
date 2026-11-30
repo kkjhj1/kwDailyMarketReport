@@ -434,9 +434,9 @@ def test_keyboard_contract_and_entry_buttons(handler, mem_db):
     assert kb_all[-2][0]["callback_data"] == "trv:c:guide"
     assert kb_all[-3][0]["callback_data"] == "trv:w:l"
     kb_fuk = handler.build_inline_keyboard("FUK", chat_id="c1")["inline_keyboard"]
-    assert kb_fuk[-3][0] == {"text": "🔔 이 도시 특가 알림 설정", "callback_data": "trv:w:m:FUK"}
+    assert kb_fuk[-3][0] == {"text": "🔔 이 도시 알림", "callback_data": "trv:w:m:FUK"}
     mem_db.upsert_travel_watch("c1", "FUK", 250_000)
-    assert handler.build_inline_keyboard("FUK", chat_id="c1")["inline_keyboard"][-3][0]["text"] == "🔔 알림 설정중 (25만 원)"
+    assert handler.build_inline_keyboard("FUK", chat_id="c1")["inline_keyboard"][-3][0]["text"] == "🔔 25만 원 알림"
     for code in sorted(handler.catalog.curated_codes | handler.catalog.fallback_codes):
         for cb in all_callbacks(handler.build_inline_keyboard(code, chat_id="c1")):
             assert len(cb.encode("utf-8")) <= 64 and cb.startswith("trv:")
@@ -1918,7 +1918,7 @@ def test_slim_result_keyboard_four_rows_preserves_contract(handler, mem_db):
         assert len(rows) == 4
         assert rows[0] == [{"text": "🔄 최신 특가 새로고침", "callback_data": f"trv:r:{scope}"}]
         assert rows[-3][1] == {"text": "⚙️ 정기발송 설정", "callback_data": "trv:m:settings"}
-        assert rows[-2] == [{"text": "🔍 권역·도시 찾기", "callback_data": "trv:c:guide"},
+        assert rows[-2] == [{"text": "🔍 권역·도시", "callback_data": "trv:c:guide"},
                             {"text": "🏠 홈", "callback_data": "trv:m:home"}]
         assert rows[-1] == [{"text": "📊 6개월 특가 웹 리포트 ↗", "url": handler.report_url}]
     assert handler.build_inline_keyboard("ALL")["inline_keyboard"][-3][0]["callback_data"] == "trv:w:l"
@@ -1960,8 +1960,8 @@ def test_menu_cards_layout_and_callbacks_fit(handler, mem_db):
     assert DORMANT_BANNER not in text
     assert settings["inline_keyboard"] == [
         [{"text": "✅ 목 주1회", "callback_data": "trv:w:fq:T"},
-         {"text": "화·목 주2회", "callback_data": "trv:w:fq:B"},
-         {"text": "끄기", "callback_data": "trv:w:fq:O"}],
+         {"text": "화·목 주2회", "callback_data": "trv:w:fq:B"}],
+        [{"text": "끄기", "callback_data": "trv:w:fq:O"}],
         [{"text": "✅ 🌏 전체", "callback_data": "trv:w:rgn:ALL"}, {"text": "🧭 권역 고르기", "callback_data": "trv:w:rgp"}],
         [{"text": "✅ ✨ 전체", "callback_data": "trv:w:th:A"}, {"text": "🏖️ 휴양", "callback_data": "trv:w:th:R"},
          {"text": "🏙️ 관광", "callback_data": "trv:w:th:C"}],
@@ -2041,7 +2041,7 @@ def test_settings_card_toggles_return_to_settings_and_reject_bad_suffix(handler,
     _mid, text, markup = handler.edits[-1]
     assert "[정기발송 설정]" in text and "정기 여행정보 발송을 껐어요" in text
     assert "정기발송: <b>꺼짐</b>" in text
-    assert markup["inline_keyboard"][0][2] == {"text": "✅ 끄기", "callback_data": "trv:w:fq:O"}
+    assert markup["inline_keyboard"][1][0] == {"text": "✅ 끄기", "callback_data": "trv:w:fq:O"}
     assert not {"trv:w:wp:s", "trv:w:wb:s", "trv:w:wp", "trv:w:wb"} & set(all_callbacks(markup))
     _cb(handler, "trv:w:wp:s", mid=900)  # Track B toggle lands on the 🔔 맞춤발송 card that owns it
     _mid, text, markup = handler.edits[-1]
