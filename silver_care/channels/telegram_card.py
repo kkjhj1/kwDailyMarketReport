@@ -29,6 +29,7 @@ TG_MAX_VISIBLE_LEN = 1800
 LIST_PAGE_SIZE = 6
 WEEKLY_MAX_PARENTS = 3
 WEEKLY_ITEMS_PER_PARENT = 3
+WEEKLY_MAX_ACTIVE_MISSIONS = 5
 
 DIVIDER = TG_DIVIDER
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -210,6 +211,9 @@ def _mission_status(mission: Optional[SilverMission]) -> MissionStatus:
     return MissionStatus(mission.status) if mission else MissionStatus.NOT_STARTED
 
 
+AGE_ONLY_NOTICE = "ℹ️ <i>연령 기준 추천입니다. 소득·수급 여부에 따라 달라질 수 있어요.</i>"
+
+
 def format_single_mission_card(
     parent: ParentProfile,
     match: BenefitMatch,
@@ -218,11 +222,16 @@ def format_single_mission_card(
     total_missions: int = 3,
     total_matches: int = 28,
     ref_year: Optional[int] = None,
+    status_notice: str = "",
 ) -> str:
-    """연령대 기준 핵심 혜택 1개만 집중 노출 (호칭 미표시, 전체 목록은 별도 버튼)."""
+    """연령대 기준 핵심 혜택 1개만 집중 노출 (호칭 미표시, 전체 목록은 별도 버튼).
+
+    status_notice: 상태 저장·건너뛰기 직후 상단 안내 배너 (호출부에서 이미 escape 된 HTML).
+    """
     b = match.benefit
     status = _mission_status(mission)
-    lines = [
+    lines = [status_notice, ""] if status_notice else []
+    lines += [
         MAIN_TITLE,
         DIVIDER,
         f"🎯 <b>{parent_age_label(parent, ref_year)} 자녀가 대신 신청할 1순위 복지</b> ({mission_index}/{total_missions})",
@@ -233,6 +242,8 @@ def format_single_mission_card(
     ]
     if b.is_pre_approval_required:
         lines.append(PRE_APPROVAL_WARNING)
+    if parent.is_age_only:
+        lines.append(AGE_ONLY_NOTICE)
     lines.extend([
         "",
         "💡 <b>대리신청 팁</b>",
@@ -261,18 +272,73 @@ def format_mission_status_picker(benefit: SilverBenefit, mission: Optional[Silve
     ])
 
 
+_STEP_PREFIX_RE = re.compile(r"^\s*\d+\s*단계\s*[:：.)]\s*")
+# (서류명·발급처, 신청 단계, 반려 대처) 글자 상한 — None = 원문 그대로. 순서대로 시도해 TG-01 상한 이내 첫 결과 사용.
+_KIT_CLIP_TIERS: tuple[tuple[Optional[int], Optional[int], Optional[int]], ...] = (
+    (None, None, None),
+    (40, 80, 160),
+    (24, 48, 80),
+)
+
+
+def _clip(text: object, limit: Optional[int]) -> str:
+    """Plain-text clip (escape 전에 자르므로 HTML 태그·엔티티 중간 절단 없음)."""
+    s = " ".join(str(text or "").split())
+    if limit is None or len(s) <= limit:
+        return s
+    return s[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _within_limits(text: str) -> bool:
+    html_len, visible_len = measure_message(text)
+    return html_len <= TG_MAX_HTML_LEN and visible_len <= TG_MAX_VISIBLE_LEN
+
+
 def format_proxy_action_kit(parent: ParentProfile, benefit: SilverBenefit) -> str:
-    """자녀 대리신청 준비물·행정 주의·접수처."""
+    """자녀 대리신청 준비물(실제 서류·발급처)·신청 단계·반려 대처·행정 주의·접수처.
+
+    [TG-01] 길이 초과 시 서류/단계/대처 문구를 단계적으로 간결화 (plain text 단계에서 절단)."""
+    for doc_lim, step_lim, rej_lim in _KIT_CLIP_TIERS:
+        text = _build_proxy_kit(parent, benefit, doc_lim, step_lim, rej_lim)
+        if _within_limits(text):
+            return text
+    return _build_proxy_kit(parent, benefit, 24, 48, 80, minimal=True)
+
+
+def _build_proxy_kit(
+    parent: ParentProfile,
+    benefit: SilverBenefit,
+    doc_lim: Optional[int],
+    step_lim: Optional[int],
+    rej_lim: Optional[int],
+    minimal: bool = False,
+) -> str:
+    max_items = 4 if minimal else 8
     lines = [
         "🎒 <b>자녀 대리신청 키트</b>",
-        f"📌 <b>{esc(benefit.title)}</b>" + (f" · {esc(parent.alias)}" if parent.alias else ""),
+        f"📌 <b>{esc(_clip(benefit.title, 40 if minimal else None))}</b>"
+        + (f" · {esc(_clip(parent.alias, 20))}" if parent.alias else ""),
         DIVIDER,
-        "✅ <b>4대 준비물</b>",
     ]
-    docs = list(PROXY_KIT_DOCS)
+    common = list(PROXY_KIT_DOCS)
     if benefit.requires_prescription:
-        docs.append("의사 진단서·처방전")
-    lines.extend(f"{i}. {esc(d)}" for i, d in enumerate(docs, 1))
+        common.append("의사 진단서·처방전")
+    docs = [d for d in (benefit.documents or []) if isinstance(d, dict) and d.get("name")]
+    if docs:
+        lines.append("📄 <b>필수 서류 · 발급처</b>")
+        for i, d in enumerate(docs[:max_items], 1):
+            issuer = _clip(d.get("issuer", ""), doc_lim)
+            lines.append(f"{i}. {esc(_clip(d['name'], doc_lim))}" + (f" · <i>{esc(issuer)}</i>" if issuer else ""))
+        lines.append("🪪 <b>대리 공통</b>: " + " · ".join(esc(d) for d in common))
+    else:
+        lines.append("✅ <b>4대 준비물</b>")
+        lines.extend(f"{i}. {esc(d)}" for i, d in enumerate(common, 1))
+    steps = [s for s in (_STEP_PREFIX_RE.sub("", str(s)).strip() for s in (benefit.application_steps or [])) if s]
+    if steps:
+        lines.extend(["", f"📋 <b>신청 {min(len(steps), max_items)}단계</b>"])
+        lines.extend(f"{i}. {esc(_clip(s, step_lim))}" for i, s in enumerate(steps[:max_items], 1))
+    if benefit.rejection_response:
+        lines.extend(["", "⚠️ <b>거절/반려 시 대처법</b>", tg_quote(_clip(benefit.rejection_response, rej_lim))])
     if benefit.target_income != TargetIncome.ALL.value:
         lines.extend([
             "",
@@ -284,7 +350,7 @@ def format_proxy_action_kit(parent: ParentProfile, benefit: SilverBenefit) -> st
     if "주민센터" in benefit.agency_name:
         lines.append("📍 <b>어디로</b>: 부모님 주소지 읍면동 주민센터 복지팀")
     else:
-        lines.append(f"📍 <b>어디로</b>: {esc(benefit.agency_name)} (부모님 주소지 관할)")
+        lines.append(f"📍 <b>어디로</b>: {esc(_clip(benefit.agency_name, 40 if minimal else None))} (부모님 주소지 관할)")
     return "\n".join(lines)
 
 
@@ -379,8 +445,16 @@ def format_weekly_briefing(
     bookmarked_titles: Sequence[str] = (),
     week_label: str = "",
     ref_year: Optional[int] = None,
+    active_missions: Sequence[tuple[str, str, str]] = (),
 ) -> str:
+    """active_missions: (혜택명, 상태 배지, 상태 라벨) — 진행 중 대리신청 미션 리마인드 (하위호환 optional)."""
     lines = [f"💌 <b>이번 주 효도 브리핑</b>{(' · ' + esc(week_label)) if week_label else ''}", DIVIDER]
+    if active_missions:
+        lines.append("📌 <b>진행 중인 대리신청 미션</b>")
+        for title, badge, label in list(active_missions)[:WEEKLY_MAX_ACTIVE_MISSIONS]:
+            nudge = "결과 안내를 확인해보세요" if label == MissionStatus.SUBMITTED.label else "이번 주 계속 진행해보세요!"
+            lines.append(f"{esc(badge)} <b>{esc(_clip(title, 30))}</b> ({esc(label)}) — {nudge}")
+        lines.append("")
     for parent, matches in list(sections)[:WEEKLY_MAX_PARENTS]:
         lines.append(f"👵 <b>{esc(parent_name(parent, ref_year))}</b> · {esc(parent.region_label)}")
         if not matches:
@@ -395,4 +469,8 @@ def format_weekly_briefing(
         lines.extend(f"{TG_BULLET} {esc(t)}" for t in list(bookmarked_titles)[:3])
         lines.append("")
     lines.append("📞 " + tg_hint("이번 주 부모님께 안부 전화 한 통 어떠세요?"))
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    if not _within_limits(text) and (len(active_missions) > 2 or bookmarked_titles):
+        # [TG-01] 초과 시 리마인드 2건·찜 목록 생략으로 축약 (혜택 섹션은 유지)
+        return format_weekly_briefing(sections, (), week_label, ref_year, list(active_missions)[:2])
+    return text

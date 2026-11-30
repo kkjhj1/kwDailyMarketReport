@@ -6,8 +6,12 @@ from datetime import date
 from typing import Optional
 
 from silver_care.channels.telegram_card import WEEKLY_ITEMS_PER_PARENT, format_weekly_briefing
-from silver_care.models import BenefitMatch
+from silver_care.models import BenefitMatch, MissionStatus, ParentProfile
 from silver_care.storage.db import SilverCareDatabase
+
+_ACTIVE_STATUSES = frozenset({
+    MissionStatus.CONSENT_NEEDED.value, MissionStatus.DOCS_PREPARING.value, MissionStatus.SUBMITTED.value,
+})
 
 
 def weekly_dispatch_key(today: date) -> str:
@@ -35,5 +39,25 @@ def build_weekly_messages(db: SilverCareDatabase, today: Optional[date] = None) 
         ]
         titles = [b.title for _, bid in db.list_bookmarks(chat_id) if (b := db.get_benefit(bid))]
         label = f"{today.month}월 {today.day}일"
-        messages.append((chat_id, format_weekly_briefing(sections, titles, label, today.year)))
+        active = active_missions_for_chat(db, chat_id, [p for p, _ in sections])
+        messages.append((chat_id, format_weekly_briefing(sections, titles, label, today.year, active)))
     return key, messages
+
+
+def active_missions_for_chat(
+    db: SilverCareDatabase, chat_id: int, parents: list[ParentProfile]
+) -> list[tuple[str, str, str]]:
+    """진행 중(부모님 확인·서류 준비·대리접수 완료) 미션 → (혜택명, 배지, 라벨). 혜택 중복 제거."""
+    out: list[tuple[str, str, str]] = []
+    seen: set[tuple[int, str]] = set()
+    for p in parents:
+        for m in db.list_missions(chat_id, p.id):
+            if m.status not in _ACTIVE_STATUSES or (m.benefit_id, m.status) in seen:
+                continue
+            benefit = db.get_benefit(m.benefit_id)
+            if benefit is None:
+                continue
+            seen.add((m.benefit_id, m.status))
+            status = MissionStatus(m.status)
+            out.append((benefit.title, status.badge, status.label))
+    return out

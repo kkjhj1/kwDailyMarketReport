@@ -131,14 +131,24 @@ _KILLER_ORDER = (BASIC_PENSION_ID, LONG_TERM_CARE_ID, KNEE_SURGERY_ID, DEMENTIA_
 
 
 def rank_missions(
-    matches: Iterable[BenefitMatch], parent: ParentProfile, limit: int = MAX_MISSIONS
+    matches: Iterable[BenefitMatch],
+    parent: ParentProfile,
+    limit: int = MAX_MISSIONS,
+    completed_ids: Iterable[int] = (),
 ) -> list[BenefitMatch]:
-    """Orders matches as proxy-application missions: killer benefits first, then GRADE_A, then the rest."""
+    """Orders matches as proxy-application missions: killer benefits first, then GRADE_A, then the rest.
+
+    completed_ids (SUBMITTED/RECEIVING 혜택)는 큐에서 제외해 미완료 미션이 먼저 뜨게 한다.
+    모든 후보가 완료된 경우에만 전체 순위로 폴백한다.
+    """
     matches = [m for m in matches if _killer_rule_applies(m.benefit.id, parent)]
     by_id = {m.benefit.id: m for m in matches}
     ranked = [by_id[bid] for bid in _KILLER_ORDER if bid in by_id]
     ranked += [m for m in matches if m.grade == ReliabilityGrade.GRADE_A and m.benefit.id not in _KILLER_ORDER]
     ranked += [m for m in matches if m.grade != ReliabilityGrade.GRADE_A and m.benefit.id not in _KILLER_ORDER]
+    done = {int(b) for b in completed_ids}
+    if done:
+        ranked = [m for m in ranked if m.benefit.id not in done] or ranked
     return ranked[:max(0, limit)]
 
 

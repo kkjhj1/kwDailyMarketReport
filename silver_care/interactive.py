@@ -36,7 +36,7 @@ from silver_care.channels.telegram_card import (
     page_bounds,
     parent_name,
 )
-from silver_care.matching import MAX_MISSIONS, rank_missions
+from silver_care.matching import BASIC_PENSION_ID, MAX_MISSIONS, rank_missions
 from silver_care.models import (
     AGE_BAND_PROBE_AGE,
     SIDO_NAMES,
@@ -53,6 +53,8 @@ logger = logging.getLogger(__name__)
 
 CB_PREFIX = "SC"
 MAX_CALLBACK_BYTES = 64
+DEFAULT_REPORT_URL = "http://161.33.196.211:8002/reports/silver_latest.html"
+_COMPLETED_STATUSES = frozenset({MissionStatus.SUBMITTED.value, MissionStatus.RECEIVING.value})
 
 ALIAS_CODES: dict[str, str] = {"M": "엄마", "F": "아빠", "MI": "어머님", "FI": "아버님"}
 DECADES: tuple[int, ...] = (1935, 1940, 1945, 1950, 1955, 1960, 1965)  # 5-year bands
@@ -86,6 +88,18 @@ def _chunks(items: list, size: int) -> list[list]:
     return [items[i:i + size] for i in range(0, len(items), size)]
 
 
+def _josa(word: str, with_batchim: str, without_batchim: str) -> str:
+    """한글 조사 선택 (예: '수급 중'+'으로', '대리접수 완료'+'로'). 'ㄹ' 받침은 '로' 규칙을 따른다."""
+    last = (word or " ").rstrip()[-1:] or " "
+    code = ord(last) - 0xAC00
+    if not 0 <= code < 11172:
+        return without_batchim
+    jong = code % 28
+    if jong == 0 or (with_batchim == "으로" and jong == 8):
+        return without_batchim
+    return with_batchim
+
+
 def _short(title: str, limit: int = 18) -> str:
     return title if len(title) <= limit else title[: limit - 1] + "…"
 
@@ -94,11 +108,12 @@ def _short(title: str, limit: int = 18) -> str:
 def build_main_menu_keyboard(
     parents: list[ParentProfile] = (), weekly_on: bool = False, ref_year: Optional[int] = None
 ) -> dict[str, Any]:
-    """연령대 1-클릭 버튼 2개만 노출. parents/weekly_on은 하위호환용 (미사용)."""
+    """연령대 1-클릭 버튼 2개 + 유틸리티 1줄 (찜한 혜택 · 주간 알림 토글). parents는 하위호환용."""
     year = ref_year or date.today().year
     return _kb([
-        [_btn(f"🟢 만 65세 이상 ({year - 65}년 이전 출생) ➔ 핵심 복지 85%", cb("age", 65))],
+        [_btn(f"🟢 65세+ ({year - 65}년 이전) · 핵심 85%", cb("age", 65))],
         [_btn(f"🟡 만 60~64세 ({year - 64}~{year - 60}년생)", cb("age", 60))],
+        [_btn("⭐ 찜한 혜택", cb("bm")), _btn(f"🔔 주간 알림 {'ON' if weekly_on else 'OFF'}", cb("wk"))],
     ])
 
 
@@ -145,7 +160,7 @@ def build_list_keyboard(parent: ParentProfile, matches: list, page: int) -> dict
 def build_detail_keyboard(
     pid: int, bid: int, page: int, bookmarked: bool, report_url: str = ""
 ) -> dict[str, Any]:
-    url = report_url or "http://161.33.196.211:8002/reports/silver_latest.html"
+    url = report_url or DEFAULT_REPORT_URL
     return _kb([
         [_btn("📞 통화 대본", cb("t", pid, bid, page)), _btn("💌 카톡 전송문", cb("k", pid, bid, page))],
         [{"text": "📊 부모님 복지 상세 리포트 ↗", "url": url}],
@@ -154,12 +169,15 @@ def build_detail_keyboard(
     ])
 
 
-def build_mission_keyboard(pid: int, bid: int, index: int, total: int) -> dict[str, Any]:
+def build_mission_keyboard(pid: int, bid: int, index: int, total: int, report_url: str = "") -> dict[str, Any]:
     rows = [
         [_btn("🎒 대리신청 준비물", cb("prx", pid, bid))],
+        [{"text": "📊 상세 웹 리포트 ↗", "url": report_url or DEFAULT_REPORT_URL}],
         [_btn("📞 통화 대본", cb("t", pid, bid)), _btn("💌 안심 카톡", cb("k", pid, bid))],
         [_btn("📌 진행 상태 변경", cb("mst", pid, bid))],
     ]
+    if bid == BASIC_PENSION_ID:
+        rows.append([_btn("✔ 이미 기초연금 받으심 (건너뛰기)", cb("skp", pid, bid))])
     if total > 1:
         nxt = (index + 1) % total
         rows.append([_btn(f"▶ 다음 추천 ({nxt + 1}/{total})", cb("nxt", pid, bid, nxt))])
@@ -238,7 +256,7 @@ class SilverCareInteractiveBot:
     def _toast(action: str) -> str:
         return {
             "b": "⭐ 찜 목록을 업데이트했어요", "xy": "🗑 삭제했어요", "wk": "🔔 알림 설정을 바꿨어요",
-            "mss": "📌 진행 상태를 저장했어요",
+            "mss": "📌 진행 상태를 저장했어요", "skp": "✔ 이미 받는 혜택으로 저장했어요",
         }.get(action, "")
 
     def _handle_callback(self, cq: dict[str, Any]) -> None:
@@ -288,10 +306,9 @@ class SilverCareInteractiveBot:
             self._show_mission_status(chat_id, mid, int(args[0]), int(args[1]))
         elif action == "mss":
             pid, bid, status = int(args[0]), int(args[1]), MissionStatus(args[2]).value
-            parent = self.db.get_parent(pid, chat_id)
-            if parent and self.db.evaluate(parent, bid, self.ref_year):
-                self.db.set_mission_status(chat_id, pid, bid, status)
-            self._show_mission(chat_id, mid, pid, bid=bid)
+            self._save_mission_status(chat_id, mid, pid, bid, status)
+        elif action == "skp":
+            self._skip_received(chat_id, mid, int(args[0]), int(args[1]))
         elif action == "prx" or (action in ("t", "k") and len(args) == 2):
             # 2-arg t/k come from the mission card → back button returns to the mission card
             self._show_mission_tool(chat_id, mid, action, int(args[0]), int(args[1]))
@@ -407,16 +424,85 @@ class SilverCareInteractiveBot:
             build_list_keyboard(parent, matches, page),
         )
 
-    def _show_mission(
-        self, chat_id: int, mid: Optional[int], pid: int, index: int = 0, bid: Optional[int] = None
-    ) -> None:
-        """Renders one proxy-application mission card. bid (when ranked) wins over index."""
+    def _completed_ids(self, chat_id: int, pid: int) -> set[int]:
+        """SUBMITTED/RECEIVING 상태 혜택 ID (1순위 추천 큐에서 뒤로 밀림)."""
+        return {m.benefit_id for m in self.db.list_missions(chat_id, pid) if m.status in _COMPLETED_STATUSES}
+
+    def _ranked_missions(self, chat_id: int, parent: ParentProfile) -> tuple[list, list, set[int]]:
+        """Returns (matches, missions, completed_ids) — missions put unfinished ones first."""
+        matches = self.db.match_for_parent(parent, self.ref_year)
+        completed = self._completed_ids(chat_id, parent.id)
+        return matches, rank_missions(matches, parent, MAX_MISSIONS, completed), completed
+
+    def _mission_position(self, chat_id: int, parent: ParentProfile, bid: int) -> int:
+        ids = [m.benefit.id for m in self._ranked_missions(chat_id, parent)[1]]
+        return ids.index(bid) if bid in ids else 0
+
+    def _advance_after_completion(self, chat_id: int, mid: Optional[int], parent: ParentProfile, pos: int,
+                                  notice: str) -> None:
+        """완료·건너뛰기 직후: 같은 순번의 다음 미완료 미션 (끝이면 1순위로) + 안내 배너."""
+        missions = self._ranked_missions(chat_id, parent)[1]
+        index = pos if pos < len(missions) else 0
+        self._show_mission(chat_id, mid, parent.id, index, status_notice=notice)
+
+    def _save_mission_status(self, chat_id: int, mid: Optional[int], pid: int, bid: int, status: str) -> None:
+        parent = self.db.get_parent(pid, chat_id)
+        match = self.db.evaluate(parent, bid, self.ref_year) if parent else None
+        if parent is None or match is None:
+            self._show_mission(chat_id, mid, pid, bid=bid)
+            return
+        pos = self._mission_position(chat_id, parent, bid)
+        self.db.set_mission_status(chat_id, pid, bid, status)
+        if status not in _COMPLETED_STATUSES:
+            self._show_mission(chat_id, mid, pid, bid=bid)  # 진행 중 상태: 현재 미션 카드 유지
+            return
+        label = MissionStatus(status).label
+        notice = (
+            f"✅ <b>{esc(match.benefit.title)}</b> 상태를 <b>{label}</b>{_josa(label, '으로', '로')} "
+            "저장하고 다음 추천으로 이동했어요."
+        )
+        self._advance_after_completion(chat_id, mid, parent, pos, notice)
+
+    def _skip_received(self, chat_id: int, mid: Optional[int], pid: int, bid: int) -> None:
+        """[✔ 이미 받으심] → 수급 중으로 저장 (기초연금이면 프로필 수급 여부도 반영) 후 다음 미션."""
         parent = self.db.get_parent(pid, chat_id)
         if parent is None:
             self._show_menu(chat_id, mid)
             return
-        matches = self.db.match_for_parent(parent, self.ref_year)
-        missions = rank_missions(matches, parent, MAX_MISSIONS)
+        match = self.db.evaluate(parent, bid, self.ref_year)
+        if match is None:
+            self._show_mission(chat_id, mid, pid, 0)
+            return
+        pos = self._mission_position(chat_id, parent, bid)
+        if bid == BASIC_PENSION_ID and parent.is_pension_receiver != 1:
+            parent.is_pension_receiver = 1
+            self.db.save_parent(parent)
+        self.db.set_mission_status(chat_id, pid, bid, MissionStatus.RECEIVING.value)
+        title = match.benefit.title
+        notice = (
+            f"✔ <b>{esc(title)}</b>{_josa(title, '은', '는')} 이미 받고 계신 것으로 저장하고 "
+            "다음 추천으로 이동했어요."
+        )
+        self._advance_after_completion(chat_id, mid, parent, pos, notice)
+
+    def _show_mission(
+        self, chat_id: int, mid: Optional[int], pid: int, index: int = 0, bid: Optional[int] = None,
+        status_notice: str = "",
+    ) -> None:
+        """Renders one proxy-application mission card. bid (when ranked) wins over index.
+
+        미완료 미션이 1순위로 뜨도록 완료(SUBMITTED/RECEIVING) 미션은 큐 뒤로 밀린다. 단, bid가 명시되면
+        그 미션이 완료 상태여도 그대로 보여준다.
+        """
+        parent = self.db.get_parent(pid, chat_id)
+        if parent is None:
+            self._show_menu(chat_id, mid)
+            return
+        matches, missions, completed = self._ranked_missions(chat_id, parent)
+        if bid is not None and bid not in {m.benefit.id for m in missions}:
+            full = rank_missions(matches, parent, MAX_MISSIONS)
+            if bid in {m.benefit.id for m in full}:
+                missions = full
         if not missions:
             kb = _kb([[_btn("📚 전체 혜택 목록", cb("all", pid, 0))],
                       [_btn("🔄 연령대 다시 선택", cb("m"))]])
@@ -425,9 +511,11 @@ class SilverCareInteractiveBot:
         ids = [m.benefit.id for m in missions]
         index = ids.index(bid) if bid in ids else min(max(0, index), len(missions) - 1)
         match = missions[index]
+        if status_notice and match.benefit.id in completed:
+            status_notice += "\n🎉 추천 미션을 모두 마쳤어요! [📚 전체 혜택 목록]도 확인해보세요."
         mission = self.db.get_mission(chat_id, pid, match.benefit.id)
         text = format_single_mission_card(
-            parent, match, mission, index + 1, len(missions), len(matches), self.ref_year
+            parent, match, mission, index + 1, len(missions), len(matches), self.ref_year, status_notice
         )
         self._safe_edit_or_send(chat_id, mid, text, build_mission_keyboard(pid, match.benefit.id, index, len(missions)))
 
