@@ -240,6 +240,27 @@ MBTI_ARCHETYPE_AFFINITY: dict[str, tuple[SoloArchetype, SoloArchetype]] = {
 }
 
 
+BARE_HOME_URLS: frozenset[str] = frozenset(
+    {
+        "https://map.naver.com",
+        "https://map.naver.com/",
+        "https://www.google.com",
+        "https://www.google.com/",
+        "https://www.youtube.com",
+        "https://www.youtube.com/",
+        "https://www.coupang.com",
+        "https://www.coupang.com/",
+    }
+)
+
+
+def is_bare_home_url(url: Optional[str]) -> bool:
+    """True when `url` is only a portal/map/shop home page (no search, no content)."""
+    if not url:
+        return False
+    return str(url).strip().lower() in BARE_HOME_URLS
+
+
 def derive_mbti_traits(
     mbti: Optional[str], primary_archetype: Optional[SoloArchetype] = None
 ) -> tuple[Optional[str], Optional[str], Optional[SoloArchetype]]:
@@ -378,6 +399,10 @@ class YoloCuration:
         object.__setattr__(self, "solo_tags", cleaned_tags)
         if not str(self.action_url).startswith("https://"):
             raise ValueError(f"Curation {self.id} action_url must start with https://")
+        # Phase D: a bare search-engine/map/shop home is not an actionable link.
+        for field_name in ("action_url", "map_naver_url", "map_kakao_url"):
+            if is_bare_home_url(getattr(self, field_name)):
+                raise ValueError(f"Curation {self.id} {field_name} must not be a bare home URL")
         # v2.0: 선택 URL 필드는 비어 있거나 https:// 만 허용 (웹 매거진 href/src 주입 방어)
         for field_name in ("hero_image_url", "map_naver_url", "map_kakao_url"):
             value = getattr(self, field_name)

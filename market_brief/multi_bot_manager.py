@@ -583,16 +583,34 @@ TARGET_SELECTION_CONFIG: dict[str, dict[str, Any]] = {
         "prompt": "🎯 <b>[1인 라이프 성향 선택]</b> 아래에서 성향을 먼저 선택하시면 <b>[📋 직전 발송 정보 보기]</b> 버튼이 활성화됩니다.",
         "options": [
             [
-                {"code": "ACTIVE_CHALLENGER", "label": "🧗 액티브 챌린저 (도전·운동)", "short": "액티브 챌린저"},
-                {"code": "URBAN_HIPSTER", "label": "🎨 어반 힙스터 (전시·공간)", "short": "어반 힙스터"},
+                {"code": "ACTIVE_CHALLENGER", "label": "🏃 액티브 챌린저", "short": "액티브 챌린저"},
+                {"code": "URBAN_HIPSTER", "label": "🎨 어반 힙스터", "short": "어반 힙스터"},
             ],
             [
-                {"code": "GOURMET_NOMAD", "label": "🍷 고메 노마드 (미식·혼술)", "short": "고메 노마드"},
-                {"code": "COZY_HEALER", "label": "🍵 코지 힐러 (휴식·자연)", "short": "코지 힐러"},
+                {"code": "ROAD_NOMAD", "label": "✈️ 로드 노마드", "short": "로드 노마드"},
+                {"code": "WELLNESS_DEEPDIVER", "label": "🛋️ 웰니스 딥다이버", "short": "웰니스 딥다이버"},
             ],
         ],
     },
 }
+
+# Legacy yolo_bot target codes (pre-Phase D) -> canonical `SoloArchetype` values.
+_YOLO_LEGACY_ARCHETYPE_ALIASES: dict[str, str] = {
+    "GOURMET_NOMAD": "ROAD_NOMAD",
+    "COZY_HEALER": "WELLNESS_DEEPDIVER",
+}
+
+
+def _normalize_yolo_archetype(raw: Any) -> "SoloArchetype | None":
+    """Maps a router target code (canonical or legacy alias) to a `SoloArchetype`; None if unknown/ALL."""
+    from yolo_brief.models import SoloArchetype
+
+    code = str(raw or "").strip().upper()
+    code = _YOLO_LEGACY_ARCHETYPE_ALIASES.get(code, code)
+    try:
+        return SoloArchetype(code)
+    except ValueError:
+        return None
 
 
 # Menu-bot callbacks that cancel the travel subscription -> travel price watches are switched off too.
@@ -1475,10 +1493,7 @@ class MultiBotInteractionRouter:
                 mem_db = YoloDatabase(":memory:")
                 mem_db.seed_curations(SEED_CURATIONS)
                 curations = mem_db.list_active_curations()
-                try:
-                    arc = SoloArchetype(norm_target)
-                except ValueError:
-                    arc = SoloArchetype.URBAN_HIPSTER
+                arc = _normalize_yolo_archetype(norm_target) or SoloArchetype.URBAN_HIPSTER
                 sample_user = YoloUserProfile(
                     chat_id=uid or "preview_user",
                     profile_state=ProfileState.ACTIVE,
@@ -2695,6 +2710,29 @@ class DynamicBotManager:
             if kc_db_path != ":memory:":
                 kc_db.close()
 
+    def _build_yolo_interactive_bot(self, bot_cls: Any, yolo_db: Any, yolo_channel: Any) -> Any:
+        """YoloInteractiveBot wired to the platform SSOT (router target cache + subscription engine)."""
+
+        def _on_archetype_changed(cid: str, arc: Any) -> None:
+            user_targets = getattr(self.router, "_user_targets", None)
+            if isinstance(user_targets, dict):
+                user_targets[(str(cid), "yolo_bot")] = getattr(arc, "value", str(arc))
+
+        def _on_unsubscribe(cid: str) -> bool:
+            try:
+                res = self.engine.unsubscribe_bot(str(cid), "yolo_bot", actor="USER", reason="YOLO_MENU_UNSUB")
+            except Exception as exc:
+                logger.warning("yolo_bot platform unsubscribe failed for %s: %s", cid, exc)
+                return False
+            return bool(res.get("success")) or res.get("code") == "NOT_SUBSCRIBED"
+
+        return bot_cls(
+            db=yolo_db,
+            channel=yolo_channel,
+            on_archetype_changed=_on_archetype_changed,
+            on_unsubscribe=_on_unsubscribe,
+        )
+
     def _dispatch_yolo_bot_update(self, bot_token: str, item: dict[str, Any], opener=None) -> tuple[bool, str]:
         """Dispatches domain-specific YOLO Bot callbacks (`yolo:`) and commands to YoloInteractiveBot."""
         try:
@@ -2723,17 +2761,11 @@ class DynamicBotManager:
                     if chat_id and not cb_data.startswith("yolo:set:"):
                         yolo_user = yolo_db.get_user(chat_id)
                         if yolo_user is None or yolo_user.archetype is None:
-                            selected_targets = getattr(self.router, "_selected_targets", None) or {}
-                            sel_arc = selected_targets.get((chat_id, "yolo_bot"))
-                            if sel_arc and sel_arc != "ALL":
-                                try:
-                                    yolo_db.set_user_archetype(chat_id, SoloArchetype(sel_arc))
-                                except ValueError:
-                                    yolo_db.set_user_archetype(chat_id, SoloArchetype.URBAN_HIPSTER)
-                            else:
-                                yolo_db.set_user_archetype(chat_id, SoloArchetype.URBAN_HIPSTER)
+                            user_targets = getattr(self.router, "_user_targets", None) or {}
+                            sel_arc = _normalize_yolo_archetype(user_targets.get((chat_id, "yolo_bot")))
+                            yolo_db.set_user_archetype(chat_id, sel_arc or SoloArchetype.URBAN_HIPSTER)
                     yolo_channel = YoloTelegramChannel(token=bot_token, opener=opener)
-                    yolo_bot = YoloInteractiveBot(db=yolo_db, channel=yolo_channel)
+                    yolo_bot = self._build_yolo_interactive_bot(YoloInteractiveBot, yolo_db, yolo_channel)
                     yolo_bot.handle_update(item)
                     return True, "yolo_callback_handled"
                 return False, "not_yolo_domain_callback"
@@ -2744,7 +2776,7 @@ class DynamicBotManager:
                 cmd = text.split()[0].lower().split("@")[0] if text else ""
                 if cmd in ("/weekend", "/yolo", "/plan", "/help"):
                     yolo_channel = YoloTelegramChannel(token=bot_token, opener=opener)
-                    yolo_bot = YoloInteractiveBot(db=yolo_db, channel=yolo_channel)
+                    yolo_bot = self._build_yolo_interactive_bot(YoloInteractiveBot, yolo_db, yolo_channel)
                     yolo_bot.handle_update(item)
                     return True, "yolo_message_handled"
             return False, "not_yolo_interactive_event"

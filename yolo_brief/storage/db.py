@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import sqlite3
 from typing import Any, Iterable, Iterator, Optional, Sequence
+from urllib.parse import quote
 import uuid
 
 from yolo_brief.models import (
@@ -35,6 +36,7 @@ from yolo_brief.models import (
     YoloCuration,
     YoloUserProfile,
     derive_mbti_traits,
+    is_bare_home_url,
 )
 
 
@@ -276,6 +278,19 @@ def _parse_iso(value: str) -> Optional[datetime]:
         return _to_kst(datetime.fromisoformat(str(value)))
     except (TypeError, ValueError):
         return None
+
+
+def _normalize_legacy_url(url: object, location_name: str, kind: str = "naver") -> str:
+    """Phase D read-time compatibility: legacy rows may still carry a bare portal home URL
+    (`https://map.naver.com/`, `https://www.google.com/` ...).  Rewrite it into a
+    location-based map search so `YoloCuration` validation never drops the row."""
+    value = str(url or "")
+    if not is_bare_home_url(value):
+        return value
+    query = quote(str(location_name or "").strip() or "나홀로 코스")
+    if kind == "kakao":
+        return f"https://map.kakao.com/?q={query}"
+    return f"https://map.naver.com/p/search/{query}"
 
 
 def _safe_time_slot(value: object) -> TimeSlot:
@@ -887,7 +902,7 @@ class YoloDatabase:
             location_name=str(r["location_name"]),
             location_area_code=str(r["location_area_code"]),
             cost_or_duration=str(r["cost_or_duration"]),
-            action_url=str(r["action_url"]),
+            action_url=_normalize_legacy_url(r["action_url"], str(r["location_name"])),
             archetypes=tuple(SoloArchetype(a["archetype"]) for a in arc_rows),
             solo_tags=tuple(str(t["solo_tag"]) for t in tag_rows),
             is_fallback=bool(r["is_fallback"]),
@@ -917,8 +932,8 @@ class YoloDatabase:
                 for b in budget_rows
             ),
             solo_secrets=str(r["solo_secrets"] or ""),
-            map_naver_url=str(r["map_naver_url"] or ""),
-            map_kakao_url=str(r["map_kakao_url"] or ""),
+            map_naver_url=_normalize_legacy_url(r["map_naver_url"], str(r["location_name"])),
+            map_kakao_url=_normalize_legacy_url(r["map_kakao_url"], str(r["location_name"]), kind="kakao"),
             time_slot=_safe_time_slot(r["time_slot"]),
             solo_difficulty=diff_val,
             social_fit=s_fit_val,

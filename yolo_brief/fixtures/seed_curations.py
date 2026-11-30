@@ -27,6 +27,21 @@ from yolo_brief.models import (
 )
 
 
+def _naver_search(query: str) -> str:
+    """Naver Map search deep link (never the bare map home)."""
+    return f"https://map.naver.com/p/search/{quote(query)}"
+
+
+def _youtube_search(query: str) -> str:
+    """YouTube search results for at-home follow-along content."""
+    return f"https://www.youtube.com/results?search_query={quote(query)}"
+
+
+def _coupang_search(query: str) -> str:
+    """Coupang product search results (never the bare shop home)."""
+    return f"https://www.coupang.com/np/search?q={quote(query)}"
+
+
 _BASE_SEED_CURATIONS: list[YoloCuration] = [
     # =========================================================================
     # 1. ACTIVE_CHALLENGER (액티브 챌린저: 땀·성취·스포츠) - 정규 사계절
@@ -165,7 +180,7 @@ _BASE_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.INDOOR,
         location_name="성수 대형 클라이밍짐",
         cost_or_duration="3만원 · 90분 강습+자유",
-        action_url="https://map.naver.com/",
+        action_url=_naver_search("성수 클라이밍"),
         archetypes=(SoloArchetype.ACTIVE_CHALLENGER,),
         solo_tags=("#1인예약", "#혼자참여환영", "#암벽화대여"),
         is_fallback=True,
@@ -182,7 +197,7 @@ _BASE_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.INDOOR,
         location_name="강남/신사 러닝스튜디오",
         cost_or_duration="1만 8천원 · 60분",
-        action_url="https://map.naver.com/",
+        action_url=_naver_search("신사 러닝스튜디오"),
         archetypes=(SoloArchetype.ACTIVE_CHALLENGER,),
         solo_tags=("#1인이용가능", "#개인샤워부스", "#러닝화렌탈"),
         is_fallback=True,
@@ -1131,7 +1146,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.OUTDOOR,
         location_name="우리 동네 하천 산책로",
         cost_or_duration="무료 · 60분",
-        action_url="https://map.naver.com/",
+        action_url=_naver_search("하천 산책로"),
         archetypes=(SoloArchetype.ACTIVE_CHALLENGER,),
         solo_tags=("#1인러닝", "#예약불필요", "#동네코스"),
         priority=105,
@@ -1157,7 +1172,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.INDOOR,
         location_name="동네 구립 체육센터",
         cost_or_duration="일일권 5천원 · 90분",
-        action_url="https://map.naver.com/",
+        action_url=_naver_search("구립체육센터"),
         archetypes=(SoloArchetype.ACTIVE_CHALLENGER,),
         solo_tags=("#1인일일권", "#개인락커", "#혼운환영"),
         priority=100,
@@ -1186,7 +1201,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.INDOOR,
         location_name="동네 스피닝 스튜디오",
         cost_or_duration="원데이 2만원 · 60분",
-        action_url="https://map.naver.com/",
+        action_url=_naver_search("스피닝 스튜디오"),
         archetypes=(SoloArchetype.ACTIVE_CHALLENGER,),
         solo_tags=("#1인예약", "#개인바이크", "#대화부담제로"),
         priority=98,
@@ -1244,7 +1259,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.INDOOR,
         location_name="우리 동네 독립서점",
         cost_or_duration="책 1.5만원 · 60분",
-        action_url="https://map.naver.com/",
+        action_url=_naver_search("독립서점"),
         archetypes=(SoloArchetype.URBAN_HIPSTER, SoloArchetype.WELLNESS_DEEPDIVER),
         solo_tags=("#1인방문환영", "#조용한공간", "#필사노트"),
         priority=104,
@@ -1269,7 +1284,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.INDOOR,
         location_name="동네 LP 청음 카페",
         cost_or_duration="음료 포함 1만원 · 90분",
-        action_url="https://map.naver.com/",
+        action_url=_naver_search("LP 카페"),
         archetypes=(SoloArchetype.URBAN_HIPSTER,),
         solo_tags=("#1인청음석", "#헤드폰완비", "#혼카페"),
         priority=102,
@@ -1355,7 +1370,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.INDOOR,
         location_name="나만의 홈카페",
         cost_or_duration="원두 1.2만원 · 60분",
-        action_url="https://www.coupang.com/",
+        action_url=_coupang_search("스페셜티 원두"),
         archetypes=(SoloArchetype.WELLNESS_DEEPDIVER,),
         solo_tags=("#1인홈카페", "#집콕루틴", "#파워냅"),
         priority=106,
@@ -1380,7 +1395,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         activity_mode=ActivityMode.INDOOR,
         location_name="우리 동네 마사지숍",
         cost_or_duration="4만원 · 60분",
-        action_url="https://map.naver.com/",
+        action_url=_naver_search("발마사지"),
         archetypes=(SoloArchetype.WELLNESS_DEEPDIVER,),
         solo_tags=("#1인예약", "#대화없는휴식", "#개별룸"),
         priority=100,
@@ -1416,6 +1431,7 @@ def _home_seed(
     checklist: tuple[str, str, str],
     timeline: tuple[tuple[str, str, str], ...],
     secret: str,
+    action_url: str,
 ) -> YoloCuration:
     """Build a complete, explicitly HOME-scoped Phase C curation."""
     return YoloCuration(
@@ -1428,7 +1444,7 @@ def _home_seed(
         setting=SettingType.HOME,
         location_name="집 또는 내 방",
         cost_or_duration=cost_or_duration,
-        action_url="https://www.google.com/",
+        action_url=action_url,
         archetypes=(archetype,),
         solo_tags=tags,
         priority=108,
@@ -1456,6 +1472,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("폼롤러", "요가 매트", "물 한 컵"),
         timeline=(("19:00", "거실", "가벼운 관절 워밍업"), ("19:05", "매트", "하체와 등 근막이완"), ("19:30", "창가", "수분 보충과 컨디션 기록")),
         secret="아픈 곳을 세게 누르기보다 숨을 길게 내쉴 때 압력을 조금만 더하면 다음 날 몸이 편해요.",
+        action_url=_youtube_search("폼롤러 전신 근막이완 루틴"),
     ),
     _home_seed(
         id="ACT-HOME-02", title="20분 타바타 맨몸 인터벌", summary="좁은 방 한 칸에서도 점프와 스쿼트로 짧고 선명하게 땀내는 홈 챌린지.",
@@ -1466,6 +1483,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("운동복", "타이머", "물"),
         timeline=(("18:30", "거실", "관절 워밍업"), ("18:35", "운동 공간", "타바타 네 라운드"), ("18:50", "매트", "쿨다운과 기록")),
         secret="아랫집을 배려해야 한다면 점프 대신 까치발 버피로 바꿔도 심박수는 충분히 올라가요.",
+        action_url=_youtube_search("20분 타바타 홈트"),
     ),
     _home_seed(
         id="ACT-HOME-03", title="1평 코어 플랭크 챌린지", summary="매트 한 장이면 충분한 코어 집중 루틴으로 내 기록을 조용히 갱신한다.",
@@ -1476,6 +1494,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("요가 매트", "스톱워치", "수건"),
         timeline=(("07:30", "방 한 칸", "코어 워밍업"), ("07:35", "매트", "플랭크와 데드버그"), ("07:55", "바닥", "호흡과 기록")),
         secret="시간보다 자세가 우선이에요. 허리가 꺾이는 순간 무릎을 대고 정확하게 이어가세요.",
+        action_url=_youtube_search("플랭크 코어 챌린지"),
     ),
     _home_seed(
         id="URB-HOME-01", title="오일파스텔 1인 홈드로잉", summary="좋아하는 색 세 가지만 골라 빈 종이를 작은 전시 공간으로 만드는 저녁 취미.",
@@ -1486,6 +1505,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("오일파스텔", "두꺼운 종이", "티슈"),
         timeline=(("20:00", "책상", "색 세 가지 고르기"), ("20:10", "드로잉 자리", "큰 형태와 질감 표현"), ("20:50", "벽면", "제목을 붙여 전시")),
         secret="완성도를 올리려면 새 색을 계속 추가하기보다 처음 고른 세 색의 농도만 바꿔보세요.",
+        action_url=_youtube_search("오일파스텔 드로잉 초보"),
     ),
     _home_seed(
         id="URB-HOME-02", title="세계 미술관 온라인 투어 & 도슨트", summary="입장료 없이 세계 미술관을 골라 한 작품을 깊게 보는 집 안의 문화 산책.",
@@ -1496,6 +1516,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("이어폰", "노트", "따뜻한 음료"),
         timeline=(("21:00", "책상", "미술관과 전시 선택"), ("21:10", "모니터", "작품 감상과 도슨트"), ("21:40", "노트", "감상 세 줄 기록")),
         secret="작품을 여러 점 훑기보다 한 점을 10분 이상 확대해 보면 온라인 투어도 실제 관람처럼 깊어져요.",
+        action_url=_youtube_search("온라인 미술관 투어 도슨트"),
     ),
     _home_seed(
         id="URB-HOME-03", title="독립·단편영화 방구석 큐레이션", summary="상영관 대신 집의 조명을 낮추고 오늘의 단편 세 편을 나만의 테마로 엮는다.",
@@ -1506,6 +1527,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("이어폰 또는 스피커", "간식", "감상 노트"),
         timeline=(("20:00", "거실", "상영작 세 편 선택"), ("20:10", "소파", "단편 감상"), ("21:40", "노트", "감독과 장면 기록")),
         secret="러닝타임이 짧은 작품부터 시작하면 마지막 영화까지 집중력이 살아 있어요.",
+        action_url=_youtube_search("독립 단편영화"),
     ),
     _home_seed(
         id="URB-HOME-04", title="만년필 손글씨 필사", summary="좋아하는 문장 한 페이지를 천천히 옮겨 쓰며 화면에서 멀어지는 밤 루틴.",
@@ -1516,6 +1538,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("만년필", "필사 노트", "좋아하는 문장"),
         timeline=(("21:30", "책상", "잉크와 문장 고르기"), ("21:35", "노트", "한 페이지 필사"), ("22:05", "노트", "날짜와 감정 기록")),
         secret="처음부터 예쁜 글씨를 목표로 하지 말고 잉크가 종이에 스미는 속도를 느껴보세요.",
+        action_url=_youtube_search("만년필 필사"),
     ),
     _home_seed(
         id="NOM-HOME-01", title="방구석 세계여행 4K 다큐 + 야식 페어링", summary="떠나고 싶은 도시의 풍경과 그 지역의 한입 야식을 함께 즐기는 여행 전야.",
@@ -1526,6 +1549,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("4K 화면", "지역 간식", "세계지도 앱"),
         timeline=(("19:30", "주방", "야식과 여행 도시 준비"), ("19:45", "거실", "다큐와 지도 감상"), ("21:15", "노트", "다음 여행 한 줄 계획")),
         secret="간식 포장지에 도시 이름을 써두면 다큐를 보는 동안 작은 여행 기념품처럼 남아요.",
+        action_url=_youtube_search("4K 세계여행 다큐"),
     ),
     _home_seed(
         id="NOM-HOME-02", title="다음 혼여 1인 루트 지도 스크랩", summary="무료 지도와 사진만으로 다음 혼자 여행의 하루 동선을 미리 설계하는 놀이.",
@@ -1536,6 +1560,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("지도 앱", "여행 노트", "충전된 휴대폰"),
         timeline=(("10:00", "책상", "도시와 장소 고르기"), ("10:10", "지도 앱", "동선과 이동시간 확인"), ("10:50", "노트", "식사와 비상 플랜 저장")),
         secret="첫 장소와 마지막 장소를 기차역으로 고정하면 하루가 훨씬 현실적인 루트로 정리돼요.",
+        action_url=_youtube_search("혼자 여행 루트 짜기"),
     ),
     _home_seed(
         id="NOM-HOME-03", title="가상 열차 드라이브 ASMR 홈카페", summary="창밖 풍경 영상과 열차 소리를 틀어 두고 집을 나서지 않는 느린 이동 시간.",
@@ -1546,6 +1571,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("이어폰", "머그컵", "창가 자리"),
         timeline=(("15:00", "창가", "열차 영상과 음료 준비"), ("15:10", "의자", "가상 이동 감상"), ("16:00", "노트", "도착역 메모")),
         secret="영상의 이동 시간과 음료를 맞추면 집에서도 실제 출발 직전의 설렘이 생겨요.",
+        action_url=_youtube_search("기차 창밖 풍경 ASMR"),
     ),
     _home_seed(
         id="WEL-HOME-01", title="원팬 15분 1인 파스타 요리", summary="설거지 부담을 줄이고 한 팬으로 완성하는 따뜻한 1인 저녁 셰프 타임.",
@@ -1556,6 +1582,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("작은 팬", "파스타면", "채소와 소스"),
         timeline=(("18:30", "주방", "재료와 팬 준비"), ("18:35", "가스레인지", "원팬 조리"), ("18:50", "식탁", "천천히 식사")),
         secret="면수는 처음부터 다 붓지 말고 조금씩 더하면 소스가 자연스럽게 걸쭉해져요.",
+        action_url=_youtube_search("원팬 파스타 1인분"),
     ),
     _home_seed(
         id="WEL-HOME-02", title="논알콜 1인 목테일 홈바", summary="술 없이도 잔과 향을 고르는 재미를 누리는 차분한 금요일 밤 홈바.",
@@ -1566,6 +1593,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("긴 잔", "얼음", "과일과 허브"),
         timeline=(("20:00", "주방", "재료와 잔 세팅"), ("20:10", "홈바", "목테일 만들기"), ("20:25", "소파", "음악과 천천히 음미")),
         secret="탄산수는 마지막에 잔 벽을 타고 부으면 색 층이 남아 사진도 예쁘게 나와요.",
+        action_url=_youtube_search("논알콜 목테일 만들기"),
     ),
     _home_seed(
         id="WEL-HOME-03", title="무료 온라인 명강·영어/코딩 30분 자기계발", summary="비용 없이 오늘의 지식을 한 조각 쌓는 부담 없는 집중 학습 루틴.",
@@ -1576,6 +1604,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("노트", "이어폰", "집중 타이머"),
         timeline=(("07:30", "책상", "강의와 목표 선택"), ("07:35", "노트북", "25분 집중 학습"), ("08:00", "노트", "핵심 세 줄 복습")),
         secret="강의 목록을 오래 고르는 시간이 공부보다 길어지지 않게 첫 번째 후보를 바로 재생하세요.",
+        action_url=_youtube_search("K-MOOC 무료 강의"),
     ),
     _home_seed(
         id="WEL-HOME-04", title="디지털 디톡스 60분 명상", summary="알림과 화면을 내려놓고 호흡·감각·침묵으로 하루의 속도를 낮추는 홈 루틴.",
@@ -1586,6 +1615,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         checklist=("타이머", "방석", "물 한 컵"),
         timeline=(("21:00", "거실", "휴대폰과 알림 내려놓기"), ("21:05", "방석", "호흡·바디스캔·침묵"), ("21:55", "노트", "감각과 내일의 의도 기록")),
         secret="명상이 잘되지 않아도 괜찮아요. 생각이 떠오른 횟수보다 다시 호흡으로 돌아온 횟수를 세어보세요.",
+        action_url=_youtube_search("디지털 디톡스 명상 가이드"),
     ),
 ]
 

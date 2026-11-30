@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from enum import Enum
 import re
+import unicodedata
 from typing import Any, Mapping, Optional, Sequence
 
 from yolo_brief.models import (
@@ -95,8 +96,12 @@ class PlanQuery:
     # the enum names (`setting_filter` / `mood_filter`) from the audit wording.
     setting_filter: Optional[SettingFilter] = None
     mood_filter: Optional[MoodFilter] = None
+    # Phase D: plain-sanitised leftovers of the `/plan` text that matched no
+    # supported condition.  Renderers must still `html.escape` every token.
+    unrecognized_tokens: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "unrecognized_tokens", tuple(str(t) for t in self.unrecognized_tokens))
         object.__setattr__(self, "time_slot", TimeSlot(self.time_slot))
         object.__setattr__(self, "budget_tier", BudgetTier(self.budget_tier))
         setting = SettingFilter(self.setting_filter) if self.setting_filter is not None else SettingFilter(self.setting)
@@ -144,6 +149,58 @@ class PlanResult:
 _COMMAND_RE = re.compile(r"^/plan(?:@[A-Za-z0-9_]+)?(?:\s+(?P<args>.*))?$", re.IGNORECASE)
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
+MAX_PLAN_CHARS = 200
+MAX_PLAN_BYTES = 600
+MAX_UNRECOGNIZED_TOKENS = 5
+MAX_UNRECOGNIZED_TOTAL_CHARS = 120
+MAX_UNRECOGNIZED_TOKEN_CHARS = 20
+
+_HOME_WORDS = ("집콕", "집에서", "홈", "집안", "집 안")
+_OUT_WORDS = ("외출", "밖", "야외")
+_FREE_WORDS = ("무료", "0원")
+_BUDGET_RE = re.compile(r"(?:1만원|10,?000원|3만원|30,?000원)")
+_FLEX_WORDS = ("자유",)
+_SLOT_WORDS = ("2시간", "두시간", "2h", "반나절", "하루", "1박", "종일")
+_MOOD_WORDS = (
+    "활동", "운동", "액티브",
+    "차분", "휴식", "힐링",
+    "배움", "학습", "자기계발", "공부",
+)
+_RECOGNIZED_WORDS = _HOME_WORDS + _OUT_WORDS + _FREE_WORDS + _FLEX_WORDS + _SLOT_WORDS + _MOOD_WORDS
+
+
+def _is_recognized_token(token: str) -> bool:
+    if token == "집":
+        return True
+    return _contains_any(token.lower(), _RECOGNIZED_WORDS) or bool(_BUDGET_RE.search(token))
+
+
+def _plain_token(token: str) -> str:
+    """Drop format/control/surrogate code points (zero-width, bidi overrides...)
+    and cap the length; HTML escaping is still the renderer's job."""
+    kept = "".join(
+        ch for ch in token
+        if unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
+    )
+    return kept.strip()[:MAX_UNRECOGNIZED_TOKEN_CHARS]
+
+
+def _collect_unrecognized(args: str) -> tuple[str, ...]:
+    """Up to 5 plain-sanitised tokens (<= 120 chars total) that matched no condition."""
+    out: list[str] = []
+    total = 0
+    for raw_token in args.replace("집 안", "집안").split():
+        if _is_recognized_token(raw_token):
+            continue
+        token = _plain_token(raw_token)
+        if not token or token in out:
+            continue
+        if len(out) >= MAX_UNRECOGNIZED_TOKENS or total + len(token) > MAX_UNRECOGNIZED_TOTAL_CHARS:
+            break
+        out.append(token)
+        total += len(token)
+    return tuple(out)
+
 
 def _contains_any(text: str, words: Sequence[str]) -> bool:
     return any(word in text for word in words)
@@ -152,7 +209,7 @@ def _contains_any(text: str, words: Sequence[str]) -> bool:
 def parse_plan_command(text: str) -> tuple[Optional[PlanQuery], Optional[str]]:
     """Parse exactly `/plan` or `/plan@BotName` plus a small option vocabulary."""
     raw = str(text or "").strip()
-    if len(raw) > 200:
+    if len(raw) > MAX_PLAN_CHARS or len(raw.encode("utf-8", "surrogatepass")) > MAX_PLAN_BYTES:
         return None, "맞춤 플랜 명령은 200자 이내로 입력해 주세요."
     if _CONTROL_RE.search(raw):
         return None, "맞춤 플랜 명령에 사용할 수 없는 제어 문자가 있어요."
@@ -163,8 +220,8 @@ def parse_plan_command(text: str) -> tuple[Optional[PlanQuery], Optional[str]]:
         return None, None
     args = (match.group("args") or "").strip()
 
-    wants_home = _contains_any(args, ("집콕", "집에서", "홈", "집 안"))
-    wants_out = _contains_any(args, ("외출", "밖", "야외"))
+    wants_home = _contains_any(args, _HOME_WORDS) or "집" in args.split()
+    wants_out = _contains_any(args, _OUT_WORDS)
     if wants_home and wants_out:
         return None, "공간 조건은 집콕과 외출 중 하나만 선택해 주세요."
 
@@ -202,6 +259,7 @@ def parse_plan_command(text: str) -> tuple[Optional[PlanQuery], Optional[str]]:
         setting=setting,
         mood=mood,
         budget_cap_krw=cap,
+        unrecognized_tokens=_collect_unrecognized(args),
     ), None
 
 

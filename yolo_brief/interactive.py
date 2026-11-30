@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 import logging
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from market_brief.channels.http_keepalive import answer_callback_once, callback_ack_scope
 
@@ -18,6 +18,8 @@ from yolo_brief.channels.telegram_card import (
     render_area_menu_card,
     render_curation_card,
     render_guide_card,
+    render_help_card,
+    render_more_card,
     render_onboarding_card,
     render_plan_card,
     render_profile_card,
@@ -53,6 +55,7 @@ logger = logging.getLogger(__name__)
 
 ALLOWED_STATIC_CALLBACKS = {
     "yolo:menu",
+    "yolo:more",
     "yolo:profile",
     "yolo:view:weekend",
     "yolo:view:rain",
@@ -111,8 +114,16 @@ class YoloInteractiveBot:
         dispatcher: Optional[SafeTelegramDispatcher] = None,
         default_weather: Optional[WeatherSnapshot] = None,
         weather_client: Optional[Any] = None,
+        on_archetype_changed: Optional[Callable[[str, SoloArchetype], None]] = None,
+        on_unsubscribe: Optional[Callable[[str], bool]] = None,
     ) -> None:
         self.db = db
+        # Phase D platform hooks (None in the standalone `yolo_bot_runner.py`):
+        # - on_archetype_changed: keeps the platform router's target cache in sync.
+        # - on_unsubscribe: cancels the platform subscription (SSOT); returns True on
+        #   success / already-cancelled, False on failure.
+        self.on_archetype_changed = on_archetype_changed
+        self.on_unsubscribe = on_unsubscribe
         self.channel = channel
         self.dispatcher = dispatcher or SafeTelegramDispatcher()
         # [INV-02] Fail-Safe: never default to an optimistic CLEAR snapshot.
@@ -216,6 +227,12 @@ class YoloInteractiveBot:
             card_html, markup = render_plan_card(user, result)
             return self.channel.send_message(chat_id, card_html, reply_markup=markup)
 
+        command = text.split()[0].lower().split("@")[0] if text else ""
+        if command == "/help":
+            user = self.db.get_user(chat_id)
+            card_html, markup = render_help_card(user)
+            return self.channel.send_message(chat_id, card_html, reply_markup=markup)
+
         if text.startswith("/start") or text.startswith("/menu"):
             user = self.db.upsert_onboarding_user(chat_id)
             card_html, markup = render_onboarding_card(user)
@@ -294,6 +311,11 @@ class YoloInteractiveBot:
         if data in ALLOWED_ARCHETYPE_CALLBACKS:
             target_arc = ALLOWED_ARCHETYPE_CALLBACKS[data]
             user = self.db.set_user_archetype(chat_id, target_arc)
+            if self.on_archetype_changed is not None:
+                try:
+                    self.on_archetype_changed(chat_id, target_arc)
+                except Exception as exc:  # the local choice is already saved; never break the card
+                    logger.warning("[YOLO] on_archetype_changed hook failed for %s: %s", chat_id, exc)
             return self._edit_curation_card(
                 user, message_id, weather_override=weather_override, ref_date=ref_date
             )
@@ -413,6 +435,14 @@ class YoloInteractiveBot:
                 chat_id, message_id, card_html, reply_markup=markup
             )
 
+        # 2a. Settings & more (`yolo:more`)
+        if data == "yolo:more":
+            user = self.db.get_user(chat_id) or self.db.upsert_onboarding_user(chat_id)
+            card_html, markup = render_more_card(user)
+            return self.channel.safe_edit_or_send(
+                chat_id, message_id, card_html, reply_markup=markup
+            )
+
         # 2b. Area menu (`yolo:area:menu`)
         if data == "yolo:area:menu":
             user = self.db.get_user(chat_id) or self.db.upsert_onboarding_user(chat_id)
@@ -513,6 +543,28 @@ class YoloInteractiveBot:
             )
 
         if data == "yolo:unsub:ok":
+            if self.on_unsubscribe is not None:
+                # Platform SSOT first: never mark the local profile cancelled while
+                # the platform subscription is still active.
+                try:
+                    platform_ok = bool(self.on_unsubscribe(chat_id))
+                except Exception as exc:
+                    logger.warning("[YOLO] on_unsubscribe hook failed for %s: %s", chat_id, exc)
+                    platform_ok = False
+                if not platform_ok:
+                    return self.channel.safe_edit_or_send(
+                        chat_id,
+                        message_id,
+                        "⚠️ <b>구독 해지를 처리하지 못했어요.</b>\n잠시 후 다시 시도해 주세요.",
+                        reply_markup={
+                            "inline_keyboard": [
+                                [
+                                    {"text": "🔁 다시 시도", "callback_data": "yolo:unsub:ask"},
+                                    {"text": "↩️ 추천 보드로", "callback_data": "yolo:view:weekend"},
+                                ]
+                            ]
+                        },
+                    )
             self.db.unsubscribe_user(chat_id)
             card_html, markup = render_unsubscribed_card()
             return self.channel.safe_edit_or_send(

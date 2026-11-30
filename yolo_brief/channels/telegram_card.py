@@ -118,40 +118,133 @@ def build_time_slot_row(current: TimeSlot) -> list[dict[str, str]]:
     return row
 
 
+def build_guide_detail_row(match: Optional[MatchResult]) -> list[dict[str, str]]:
+    """Phase D Row 1: `[📘 1번 상세] [📘 2번 상세] [📘 3번 상세]` (`yolo:guide:<id>`, `<= 64B`)."""
+    if match is None or match.blocked_by_weather_no_fallback or not match.items:
+        return []
+    row: list[dict[str, str]] = []
+    for idx, item in enumerate(match.items[:3], start=1):
+        guide_cb = f"yolo:guide:{item.id}"
+        if len(guide_cb.encode("utf-8")) > MAX_CALLBACK_BYTES:
+            continue  # [TG-04] never emit an oversized callback
+        row.append(_btn(f"📘 {idx}번 상세", guide_cb))
+    return row
+
+
 def build_main_keyboard(
     user: YoloUserProfile, match: Optional[MatchResult] = None
 ) -> dict[str, Any]:
-    """Builds main interactive inline keyboard under curation cards."""
-    fb_next = "0" if user.weather_fallback_enabled else "1"
-    fb_label = (
-        "☔ 실내대체: ON" if user.weather_fallback_enabled else "☔ 실내대체: OFF"
+    """Phase D slim main keyboard (<= 3 rows / 7 buttons; + magazine URL row = 4 rows / 8 buttons).
+
+    Time slots, profile, area, fallback toggle, rain preview, archetype switch and
+    unsubscribe all live behind `[⚙️ 설정·더보기]` (`yolo:more`).  Save/done actions
+    stay one tap away inside each `📘 상세` coach card."""
+    rows: list[list[dict[str, str]]] = []
+    detail_row = build_guide_detail_row(match)
+    if detail_row:
+        rows.append(detail_row)
+    elif match is not None and match.blocked_by_weather_no_fallback:
+        # The blocked card tells the user to switch the indoor fallback on: keep it one tap away.
+        rows.append([_btn("☔ 실내대체 켜기", "yolo:cfg:fb:1")])
+    rows.append(
+        [
+            _btn("🔀 다른 코스", "yolo:view:next"),
+            _btn("🎯 맞춤 플랜", "yolo:plan:all"),
+        ]
     )
-    mbti_tag = f"·{user.mbti}" if user.mbti else ""
-    rows = build_item_action_rows(match)
-    rows += [
+    rows.append(
+        [
+            _btn("⭐ 보관함", "yolo:view:saved"),
+            _btn("⚙️ 설정·더보기", "yolo:more"),
+        ]
+    )
+    return {"inline_keyboard": rows}
+
+
+def build_more_keyboard(user: YoloUserProfile) -> dict[str, Any]:
+    """`yolo:more` settings keyboard: everything moved off the main board."""
+    fb_next = "0" if user.weather_fallback_enabled else "1"
+    fb_label = "☔ 실내대체 ON" if user.weather_fallback_enabled else "☔ 실내대체 OFF"
+    rows: list[list[dict[str, str]]] = [
         build_time_slot_row(TimeSlot(user.preferred_time_slot)),
-        [_btn("🎯 맞춤 플랜", "yolo:plan:all")],
         [
-            _btn("🔀 다른 코스 보기", "yolo:view:next"),
-            _btn("⭐ 내 찜·완료 보관함", "yolo:view:saved"),
+            _btn("🧩 성향·MBTI", "yolo:profile"),
+            _btn("📍 지역 변경", "yolo:area:menu"),
         ],
         [
-            _btn(f"🧩 성향·MBTI({user.solo_level_label}{mbti_tag})", "yolo:profile"),
-            _btn(f"📍 지역: {area_label(user.weather_area_code)}", "yolo:area:menu"),
-        ],
-        [
-            _btn("🔄 주말 추천", "yolo:view:weekend"),
-            _btn("🌧️ 우천대체 미리보기", "yolo:view:rain"),
-        ],
-        [
-            _btn("🎯 성향 변경", "yolo:menu"),
             _btn(fb_label, f"yolo:cfg:fb:{fb_next}"),
+            _btn("🌧️ 우천 대체", "yolo:view:rain"),
         ],
         [
+            _btn("🎯 주 성향 변경", "yolo:menu"),
             _btn("🔕 구독 해지", "yolo:unsub:ask"),
         ],
+        [_btn("↩️ 추천 보드로", "yolo:view:weekend")],
     ]
     return {"inline_keyboard": rows}
+
+
+def render_more_card(user: YoloUserProfile) -> tuple[str, dict[str, Any]]:
+    """`⚙️ 설정·더보기` card (`yolo:more`)."""
+    arc_txt = f"{user.archetype.emoji} {user.archetype.label}" if user.archetype else "미선택"
+    mbti_txt = f" · {user.mbti}" if user.mbti else ""
+    slot = TimeSlot(user.preferred_time_slot)
+    fb_txt = "ON" if user.weather_fallback_enabled else "OFF"
+    lines = [
+        "⚙️ <b>나홀로 욜로 · 설정·더보기</b>",
+        TG_DIVIDER,
+        f"🎯 주 성향: <b>{html.escape(arc_txt)}</b>",
+        f"🧩 레벨: <b>{html.escape(user.solo_level_label + mbti_txt)}</b>",
+        f"⏱ 시간대: <b>{html.escape(slot.label)}</b>",
+        f"📍 지역: <b>{html.escape(area_label(user.weather_area_code))}</b>",
+        f"☔ 실내대체: <b>{fb_txt}</b>",
+        TG_DIVIDER,
+        "👇 <i>바꿀 항목을 누르면 추천이 바로 다시 계산돼요.</i>",
+    ]
+    return "\n".join(lines), build_more_keyboard(user)
+
+
+def render_help_card(user: Optional[YoloUserProfile] = None) -> tuple[str, dict[str, Any]]:
+    """`/help` usage card."""
+    lines = [
+        "❓ <b>나홀로 욜로봇 이용 가이드</b>",
+        TG_DIVIDER,
+        "🏄 <code>/weekend</code> — 이번 주 내 성향 맞춤 추천 3개",
+        "🎯 <code>/plan 2시간 1만원 집</code> — 조건 맞춤 플랜",
+        "   · 예산: 무료 / 1만원 / 3만원",
+        "   · 시간: 2시간 / 반나절 / 하루",
+        "   · 공간: 집콕 / 외출",
+        "🏠 <code>/start</code> — 성향 다시 고르기",
+        TG_DIVIDER,
+        "📘 <b>N번 상세</b>: 1인 실행 요령·준비물·찜/다녀옴",
+        "🔀 <b>다른 코스</b>: 이번 추천을 넘기고 새 코스",
+        "⭐ <b>보관함</b>: 찜·완료 기록",
+        "⚙️ <b>설정·더보기</b>: 시간대·성향·지역·실내대체·해지",
+    ]
+    has_arc = user is not None and user.archetype is not None
+    rows: list[list[dict[str, str]]] = [
+        [
+            _btn("🏄 추천 보기", "yolo:view:weekend") if has_arc else _btn("🎯 성향 고르기", "yolo:menu"),
+            _btn("🎯 맞춤 플랜", "yolo:plan:all"),
+        ],
+        [_btn("⚙️ 설정·더보기", "yolo:more")],
+    ]
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
+PLAN_SUPPORTED_HINT = "지원: 무료/1만원/3만원, 2시간/반나절/하루, 집콕/외출"
+
+
+def _plan_unrecognized_lines(query: Any) -> list[str]:
+    """`⚠️ 미인식 조건` notice; every token is escaped (`quote=True`)."""
+    tokens = tuple(getattr(query, "unrecognized_tokens", ()) or ())[:5]
+    if not tokens:
+        return []
+    joined = ", ".join(html.escape(str(t)[:20], quote=True) for t in tokens)
+    return [
+        f"⚠️ 미인식 조건: <b>{joined}</b>",
+        f"ℹ️ {html.escape(PLAN_SUPPORTED_HINT)}",
+    ]
 
 
 def render_plan_card(
@@ -170,6 +263,8 @@ def render_plan_card(
         f"조건: <b>{' · '.join(condition_bits)}</b>",
         f"기분: <b>{html.escape(query.mood.label)}</b>",
     ]
+    unrecognized_lines = _plan_unrecognized_lines(query)
+    lines.extend(unrecognized_lines)
     if plan_result.weather_forced_indoor:
         lines.append("☔ <b>악천후·기상 미확인으로 안전한 실내 코스로 전환했어요.</b>")
     if plan_result.relaxation_labels:
@@ -196,6 +291,7 @@ def render_plan_card(
         slim_lines = [
             "🎯 <b>나홀로 맞춤 플랜</b>",
             f"조건: <b>{' · '.join(condition_bits)}</b>",
+            *unrecognized_lines,
         ]
         if plan_result.weather_forced_indoor:
             slim_lines.append("☔ <b>안전 실내 전환</b>")
@@ -214,6 +310,8 @@ def render_plan_card(
     final_visible, final_html = measure_message(full_html)
     if final_visible > MAX_VISIBLE_CHARS or final_html > MAX_HTML_CHARS:
         full_html = "🎯 <b>나홀로 맞춤 플랜</b>\n조건: <b>안전 추천</b>\n조건에 맞는 코스를 확인해 보세요."
+        if unrecognized_lines:
+            full_html += "\n" + "\n".join(unrecognized_lines)
 
     filter_rows = [
         [_btn("전체", "yolo:plan:all"), _btn("🏠 집콕", "yolo:plan:home"), _btn("🚶 외출", "yolo:plan:out")],
@@ -337,7 +435,7 @@ def render_curation_card(
                 "🚨 <b>악천후 안전 가드 작동</b>",
                 "현재 야외 활동이 위험하며, <b>실내 대체(Fallback)</b> 설정이 꺼져 있어 야외 추천을 보류합니다.",
                 "",
-                "👉 아래 <b>[실내대체: ON]</b> 버튼을 켜시면 비·눈·폭염에도 안전한 1인 실내 코스를 바로 추천해 드립니다.",
+                "👉 아래 <b>[☔ 실내대체 켜기]</b> 버튼을 누르시면 비·눈·폭염에도 안전한 1인 실내 코스를 바로 추천해 드립니다.",
             ]
         )
     elif not match.items:
@@ -364,7 +462,7 @@ def render_curation_card(
                 lines.append("")
 
     lines.append(TG_DIVIDER)
-    lines.append("💡 <i>초보 실행 요령·준비물은 [📘 가이드], 사진·풀코스는 웹 매거진에서!</i>")
+    lines.append("💡 <i>초보 실행 요령·준비물은 [📘 N번 상세], 사진·풀코스는 웹 매거진에서!</i>")
 
     full_html = "\n".join(lines)
     vis_len, html_len = measure_message(full_html)
@@ -406,8 +504,8 @@ def render_unsub_confirm_card() -> tuple[str, dict[str, Any]]:
     keyboard = {
         "inline_keyboard": [
             [
-                _btn("✅ 네, 해지합니다", "yolo:unsub:ok"),
-                _btn("↩️ 아니오, 유지할게요", "yolo:unsub:no"),
+                _btn("✅ 네, 해지", "yolo:unsub:ok"),
+                _btn("↩️ 아니오, 유지", "yolo:unsub:no"),
             ]
         ]
     }
@@ -623,7 +721,7 @@ def build_profile_keyboard(user: YoloUserProfile) -> dict[str, Any]:
         *mbti_rows,
         [
             _btn("🎯 주 성향 변경", "yolo:menu"),
-            _btn("↩️ 내 큐레이션 보드로", "yolo:view:weekend"),
+            _btn("↩️ 큐레이션 보드", "yolo:view:weekend"),
         ],
     ]
     return {"inline_keyboard": rows}
