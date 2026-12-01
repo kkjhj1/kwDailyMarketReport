@@ -62,7 +62,7 @@ KST = timezone(timedelta(hours=9))
 TICK_LEASE_NAME = "travel_watch_check"
 TICK_LEASE_TTL_SECONDS = 900
 DELIVERY_LEASE_TTL_SECONDS = 120
-SSE_VERIFY_PER_CITY = 3
+SSE_VERIFY_PER_CITY = 5
 COUNTRY_SSE_VERIFY_PER_AIRPORT = 1  # country fan-out: only the PG-cheapest slot per member airport
 WATCH_TICK_BUDGET_SECONDS = 600.0  # whole-tick fetch budget (lease TTL is 900s)
 DAILY_WINDOW_START_HOUR = 6
@@ -522,9 +522,31 @@ def make_live_quote_fetcher(engine: FlightEngine, sse_verify_top: int = SSE_VERI
         """Time-coverage mode: SSE-verify EVERY fresh PG slot priced <= ceiling (no cap). Any eligible slot left
         unverified (deadline / failure / live off) marks the result `partial_coverage`."""
         out = WatchDeals(deals)
-        eligible = [d for d in deals if d.data_source == "LIVE_PG" and d.freshness == "FRESH" and d.price_krw <= ceiling]
+        fresh_pg = sorted(
+            (d for d in deals if d.data_source == "LIVE_PG" and d.freshness == "FRESH"),
+            key=lambda d: d.price_krw,
+        )
+        eligible = [d for d in fresh_pg if d.price_krw <= ceiling]
         if not eligible:
-            return out
+            # Above-target observation fallback: no PG slot can be <= ceiling, so DROP cannot false-trigger and
+            # coverage stays complete (partial_coverage=False). SSE-verify the 2 cheapest fresh PG slots so
+            # time-filtered watches still refresh last_seen_price_krw and NUDGE can judge real fares.
+            observe = fresh_pg[:2]
+            if not observe or not getattr(engine, "live_naver", False) or time.monotonic() >= deadline:
+                return out
+            kwargs_obs: dict[str, Any] = {"live_deadline": deadline}
+            if custom:
+                kwargs_obs["custom_destinations"] = custom
+            try:
+                verified_obs = engine.ensure_deals_sse_verified(observe, **kwargs_obs)
+            except Exception as exc:
+                logger.warning("Watch above-target observation SSE failed for %s: %s", code, exc)
+                return out
+            upgraded_obs = {(d.departure_date, d.return_date): d for d in verified_obs or []
+                            if d.data_source == "LIVE_SSE"}
+            observed = WatchDeals(upgraded_obs.get((d.departure_date, d.return_date), d) for d in deals)
+            observed.partial_coverage = False
+            return observed
         if not getattr(engine, "live_naver", False) or time.monotonic() >= deadline:
             out.partial_coverage = True
             return out
@@ -1181,11 +1203,13 @@ def build_watch_alert_card(
     if deal.next_day_arrival:
         core.append("⚠️ 귀국 다음날 도착 편입니다")
     window = time_window_label(watch)
+    gen = int(getattr(deal, "general_fare_krw", 0) or 0)
+    fare_note = f"(카드할인 기준 · 일반결제 {gen:,}원)" if gen > price else "(네이버 실시간 왕복·1인)"
     if window:
         core.append(f"⏱ 시간 조건: {html.escape(window)}")
-        core.append(f"💰 조건 내 실시간 최저가: <b>{price:,}원</b> (네이버 실시간 왕복·1인)")
+        core.append(f"💰 조건 내 실시간 최저가: <b>{price:,}원</b> {fare_note}")
     else:
-        core.append(f"💰 실시간 최저가: <b>{price:,}원</b> (네이버 실시간 왕복·1인)")
+        core.append(f"💰 실시간 최저가: <b>{price:,}원</b> {fare_note}")
     if saving >= 0:
         core.append(f"🎯 내 목표가 {target:,}원 대비 <b>{saving:,}원({saving_pct:.1f}%)</b> 저렴")
     else:

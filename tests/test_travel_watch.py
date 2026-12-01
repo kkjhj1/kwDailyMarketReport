@@ -1400,7 +1400,7 @@ def test_country_watch_grouping_union_spec_and_card(mem_db):
     WatchCheckEngine(mem_db, fetch, sender=sender, now_fn=kst_clock(2026, 12, 1, 12, 30)).run_once()
     by_code = {c: s for c, s in fetch.calls}
     assert sorted(by_code) == ["CTS", "FUK", "KIX", "NRT", "OKA"] and len(fetch.calls) == 5  # one fetch per airport
-    assert (by_code["FUK"].horizon_months, by_code["FUK"].weekday_option, by_code["FUK"].sse_cap) == (12, "ANY", 3)
+    assert (by_code["FUK"].horizon_months, by_code["FUK"].weekday_option, by_code["FUK"].sse_cap) == (12, "ANY", 5)
     assert (by_code["NRT"].horizon_months, by_code["NRT"].weekday_option, by_code["NRT"].sse_cap) == (12, "WEEKEND", 1)
     got = {chat: (text, mk) for chat, text, mk in sender.calls}
     a_text, a_kb = got["a"]
@@ -3108,3 +3108,66 @@ def test_flex_drop_never_drop_alerts_above_target_after_fallback(mem_db):
         assert all(e.get("kind") != "DROP" for e in res.events)
     assert mem_db.get_travel_watch("fb2", "FUK")["last_seen_price_krw"] == 250_000
     assert all(k != "DROP" for k, _s in _kinds(mem_db, w["watch_id"]))
+
+
+# --- Watch price accuracy & clarity: SSE cap 5, above-target coverage observation, general fare disclosure ---
+
+
+def test_sse_verify_per_city_is_five():
+    assert _we.SSE_VERIFY_PER_CITY == 5
+
+
+def _in_window_engine(pg_deals):
+    eng, seen = _fallback_engine(pg_deals)
+
+    def verify(deals, **kw):
+        seen.append([d.price_krw for d in deals])
+        return [_dc_replace(d, data_source="LIVE_SSE", exact_dep_time="10:00", exact_ret_time="15:00",
+                            exact_ret_arr_time="18:00") for d in deals]
+
+    eng.ensure_deals_sse_verified.side_effect = verify
+    return eng, seen
+
+
+def test_time_coverage_above_ceiling_observes_cheapest_two_without_partial():
+    eng, seen = _in_window_engine([_pg(7, 250_000), _pg(8, 260_000), _pg(14, 270_000), _pg(15, 280_000),
+                                   _pg(21, 240_000, freshness="STALE")])
+    fetch = make_live_quote_fetcher(eng)
+    spec = WatchFetchSpec(3, "ANY", 3, needs_time_coverage=True, price_ceiling_krw=150_000)
+    out = fetch("FUK", None, 150_000, spec)
+    # cap round falls back to the single cheapest FRESH slot; coverage round observes the next 2 cheapest FRESH
+    assert seen == [[250_000], [260_000, 270_000]]
+    assert out.partial_coverage is False
+    assert sorted(d.price_krw for d in out if d.data_source == "LIVE_SSE") == [250_000, 260_000, 270_000]
+    # verification failure / live off in the fallback never flips coverage to partial
+    eng.ensure_deals_sse_verified.side_effect = RuntimeError("boom")
+    assert fetch("FUK", None, 150_000, spec).partial_coverage is False
+    eng.live_naver = False
+    assert fetch("FUK", None, 150_000, spec).partial_coverage is False
+
+
+def test_time_window_watch_above_target_updates_last_seen_without_drop(mem_db):
+    w = _tw_watch(mem_db, "tw5", target=150_000, dep_time_from_min=540, dep_time_to_min=720)
+    eng, _seen = _in_window_engine([_pg(7, 250_000), _pg(8, 260_000), _pg(14, 270_000)])
+    res = WatchCheckEngine(mem_db, make_live_quote_fetcher(eng), sender=Recorder(),
+                           now_fn=kst_clock(2026, 12, 10, 18, 30)).run_once()
+    assert res.triggered_count == 0 and res.time_partial_suppressed_count == 0
+    assert all(e.get("kind") != "DROP" for e in res.events)
+    assert mem_db.get_travel_watch("tw5", "FUK")["last_seen_price_krw"] == 250_000
+    assert all(k != "DROP" for k, _s in _kinds(mem_db, w["watch_id"]))
+
+
+def test_alert_card_discloses_general_fare_only_when_higher():
+    res = CityCatalog(FlightEngine(live_naver=False).destinations).get("FUK")
+    watch = {"dest_code": "FUK", "target_price_krw": 300_000, "watch_mode": "FLEX", "horizon_months": 3}
+    base = mk_live(price=250_000, dep_time="09:30", ret_time="15:00", arr_time="18:10")
+    higher = build_watch_alert_card(watch, _dc_replace(base, general_fare_krw=262_000), res)
+    assert "<b>250,000원</b> (카드할인 기준 · 일반결제 262,000원)" in higher
+    assert "(네이버 실시간 왕복·1인)" not in higher.split("🎯")[0]
+    for gen in (250_000, 0):
+        card = build_watch_alert_card(watch, _dc_replace(base, general_fare_krw=gen), res)
+        assert "일반결제" not in card
+        assert "<b>250,000원</b> (네이버 실시간 왕복·1인)" in card
+    tw = dict(watch, dep_time_from_min=540, dep_time_to_min=720)
+    tw_card = build_watch_alert_card(tw, _dc_replace(base, general_fare_krw=262_000), res)
+    assert "조건 내 실시간 최저가: <b>250,000원</b> (카드할인 기준 · 일반결제 262,000원)" in tw_card
