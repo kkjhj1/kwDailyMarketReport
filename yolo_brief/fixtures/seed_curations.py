@@ -583,6 +583,11 @@ def _wm(hash_path: str, file_name: str) -> str:
     return f"{_WM_THUMB}{hash_path}/{file_name}/1280px-{file_name}"
 
 
+def _yolo_asset(filename: str) -> str:
+    """GitHub Pages hosted local YOLO hero asset URL."""
+    return f"https://kkjhj1.github.io/kwDailyMarketReport/reports/assets/yolo/{filename}"
+
+
 def _v2(
     *,
     hero: tuple[str, str] = ("", ""),
@@ -713,6 +718,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         map_query="북한산 밤골탐방지원센터",
     ),
     "ACT-AUT-03": _v2(
+        hero=(_wm("5/5b", "%EB%B6%88%EC%95%94%EC%82%B0%EC%84%B1_%28%EC%84%9C%EC%9A%B8%ED%8A%B9%EB%B3%84%EC%8B%9C_%EA%B8%B0%EB%85%90%EB%AC%BC%29.jpg"), "불암산 가을 숲길 능선"),
         timeline=(
             ("09:00", "당고개역 스탬프함", "서울둘레길 1코스 첫 스탬프 찍고 출발"),
             ("11:00", "불암산 둘레 숲길", "단풍 터널을 따라 완만한 흙길 하이킹"),
@@ -781,6 +787,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         map_query="신사 러닝스튜디오",
     ),
     "ACT-FB-03": _v2(
+        hero=(_wm("9/91", "Starting_blocks_in_an_olympic_swimming_pool_with_lanes.jpg"), "실내 올림픽 규격 수영장 레인"),
         timeline=(
             ("10:00", "올림픽수영장 매표소", "자유수영 1회권 구매, 개인 락커 배정"),
             ("10:15", "자유수영 레인", "내 페이스로 1km 완영 도전"),
@@ -845,6 +852,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         map_query="덕수궁",
     ),
     "URB-AUT-02": _v2(
+        hero=(_yolo_asset("URB-AUT-02.jpg"), "국립중앙박물관 사유의 방 사색 공간"),
         timeline=(
             ("10:00", "국립중앙박물관 상설전시관", "2층 '사유의 방'으로 직행"),
             ("10:30", "사유의 방", "어둠 속 두 반가사유상 앞에서 20분 멍때리기"),
@@ -859,6 +867,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         map_query="국립중앙박물관",
     ),
     "URB-AUT-03": _v2(
+        hero=(_wm("2/2c", "%EC%84%9C%EC%9A%B8_%EC%84%B8%EC%9A%B4%EC%83%81%EA%B0%80_%EB%AA%A8%EC%8A%B5.jpg"), "을지로 세운상가 전경"),
         timeline=(
             ("15:00", "을지로3가역", "인쇄골목 사이 숨은 카페·전시 탐색"),
             ("17:30", "세운상가 옥상 데크", "종묘 방향 가을 노을 감상"),
@@ -927,6 +936,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         map_query="강릉 안목해변",
     ),
     "NOM-AUT-01": _v2(
+        hero=(_yolo_asset("NOM-AUT-01.jpg"), "정선 민둥산 가을 억새밭 능선"),
         timeline=(
             ("08:00", "청량리역", "민둥산역행 기차 1인석"),
             ("11:30", "민둥산 억새 능선", "은빛 억새밭을 따라 정상까지 하이킹"),
@@ -943,6 +953,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         map_query="민둥산",
     ),
     "NOM-AUT-02": _v2(
+        hero=(_yolo_asset("NOM-AUT-02.jpg"), "전주향교 은행나무길과 한옥마을 가을"),
         timeline=(
             ("07:30", "용산역", "KTX 전주행 창측 1인석"),
             ("09:30", "전주 콩나물국밥집", "1인 상차림 국밥으로 아침"),
@@ -959,6 +970,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         map_query="전주향교",
     ),
     "NOM-AUT-03": _v2(
+        hero=(_yolo_asset("NOM-AUT-03.jpg"), "가평 남이섬 가을 메타세쿼이아 단풍길"),
         timeline=(
             ("09:00", "용산역", "ITX-청춘 2층 창가 좌석으로 출발"),
             ("10:30", "자라섬", "가을 꽃정원 혼자 산책"),
@@ -992,6 +1004,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         map_query="속초해수욕장",
     ),
     "NOM-FB-01": _v2(
+        hero=("https://upload.wikimedia.org/wikipedia/commons/9/90/W%282010%29HINOKI-SOUKEN_O-bath.jpg", "편백나무 히노끼 탕 스파"),
         timeline=(
             ("13:00", "도심 히노끼 스파", "1인 릴렉스룸 체크인"),
             ("14:00", "히노끼 탕", "비 소리 들으며 반신욕"),
@@ -1022,6 +1035,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         map_query="코엑스 아쿠아리움",
     ),
     "NOM-FB-03": _v2(
+        hero=(_wm("2/20", "Daejeon_Museum_of_Art.jpg"), "대전시립미술관 외관"),
         timeline=(
             ("09:00", "서울역", "KTX 대전행 창측 1인석"),
             ("10:00", "대전역 성심당", "1인 빵 쇼핑 (튀김소보로·부추빵)"),
@@ -1039,6 +1053,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
     ),
     # --- WELLNESS_DEEPDIVER (홈 코스: 지도 없음) ---
     "WEL-SPR-01": _v2(
+        hero=(_yolo_asset("WEL-SPR-01.jpg"), "햇살 드는 베란다 몬스테라와 바질 파스타 브런치"),
         timeline=(
             ("10:00", "베란다", "몬스테라 분갈이와 잎 닦기"),
             ("11:30", "주방", "바질페스토 1인 파스타 만들기"),
@@ -1052,6 +1067,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         secret="바질페스토는 한 번에 만들어 얼음틀에 소분 냉동하면 1인분씩 쓰기 좋아요.",
     ),
     "WEL-SUM-01": _v2(
+        hero=(_yolo_asset("WEL-SUM-01.jpg"), "여름밤 라임 로즈마리 진토닉 홈바"),
         timeline=(
             ("21:00", "홈바", "진토닉 시그니처 한 잔 제조"),
             ("21:30", "소파", "미스터리 스릴러 시리즈 정주행 시작"),
@@ -1064,6 +1080,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         secret="얼음은 큰 사각 얼음을 쓰면 천천히 녹아 마지막 한 모금까지 맛이 유지돼요.",
     ),
     "WEL-AUT-01": _v2(
+        hero=(_yolo_asset("WEL-AUT-01.jpg"), "가을밤 재즈 조명 속 피노누아 와인과 소설"),
         timeline=(
             ("20:00", "서재", "재즈 플레이리스트 켜고 조명 낮추기"),
             ("20:30", "리딩 체어", "가을 장편소설과 하프보틀 피노누아"),
@@ -1076,6 +1093,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         secret="하프보틀(375ml)은 혼자 한 번에 비우기 딱 좋은 양이라 남은 와인 걱정이 없어요.",
     ),
     "WEL-AUT-02": _v2(
+        hero=(_yolo_asset("WEL-AUT-02.jpg"), "가을 창가 라떼와 따뜻한 군밤·꿀고구마"),
         timeline=(
             ("15:00", "주방", "밤에 칼집 내고 고구마와 함께 에어프라이어 투입"),
             ("15:40", "홈 카페", "라떼 내리고 LP 재즈 틀기"),
@@ -1089,6 +1107,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         secret="밤은 칼집 낸 뒤 물에 10분 불렸다 200도 15분 구우면 껍질이 쉽게 까져요.",
     ),
     "WEL-AUT-03": _v2(
+        hero=(_yolo_asset("WEL-AUT-03.jpg"), "아침 햇살 거실 요가 매트와 따뜻한 생강대추차"),
         timeline=(
             ("07:00", "거실 요가 매트", "무료 요가 영상 따라 30분 스트레칭"),
             ("08:00", "주방", "대추·생강 달여 차 만들기"),
@@ -1102,6 +1121,7 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
         secret="대추생강차는 넉넉히 끓여 보온병에 담아두면 하루 종일 1인용으로 마실 수 있어요.",
     ),
     "WEL-WIN-01": _v2(
+        hero=(_yolo_asset("WEL-WIN-01.jpg"), "겨울밤 유자 반신욕과 디카페인 드립커피"),
         timeline=(
             ("21:00", "욕실", "유자·히노끼 입욕제로 20분 반신욕"),
             ("21:40", "침실", "드립백 디카페인 커피 한 잔"),
@@ -1158,6 +1178,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         emoji="👟",
         time_slot=TimeSlot.QUICK_2H,
         **_v2(
+            hero=(_wm("9/90", "Cheonggyecheon_stream_with_flowers_and_bridge_at_sunrise_near_Cheonggye_Plaza_in_Seoul.jpg"), "도심 하천 산책로 러닝 코스"),
             timeline=(
                 ("07:00", "하천 산책로 입구", "동적 스트레칭 5분, 러닝 앱 켜고 목표 페이스 설정"),
                 ("07:10", "하천 산책로", "2.5km 반환점까지 내 페이스로 왕복 5K"),
@@ -1184,6 +1205,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         emoji="🏋️",
         time_slot=TimeSlot.QUICK_2H,
         **_v2(
+            hero=(_wm("f/f1", "Colorful_dumbbells_of_various_sizes.jpg"), "실내 헬스장 덤벨 운동"),
             timeline=(
                 ("19:00", "체육센터 안내데스크", "일일권 결제 후 락커 배정, 인바디 측정"),
                 ("19:15", "웨이트존", "하체·등 위주 40분 서킷 루틴"),
@@ -1213,6 +1235,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         emoji="🚲",
         time_slot=TimeSlot.QUICK_2H,
         **_v2(
+            hero=(_wm("b/ba", "Exercise_bike_%282667274066%29.jpg"), "실내 사이클 스피닝 바이크"),
             timeline=(
                 ("12:00", "스피닝 스튜디오", "클리트 슈즈 대여 후 안장 높이 세팅"),
                 ("12:10", "바이크 존", "45분 인터벌 라이딩, 내 강도로 조절"),
@@ -1242,6 +1265,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         emoji="🗿",
         time_slot=TimeSlot.QUICK_2H,
         **_v2(
+            hero=(_wm("a/a5", "Gilt_Bronze_%22Pensive_Bodhisattva%2C%22_Three_Kingdoms_Period%2C_Late_6th_Century_1a.jpg"), "국립중앙박물관 반가사유상"),
             timeline=(
                 ("14:00", "이촌역 박물관 연결통로", "지하 통로로 비 맞지 않고 입장"),
                 ("14:10", "사유의 방", "벽면 벤치에 앉아 반가사유상 20분 바라보기"),
@@ -1271,6 +1295,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         emoji="📚",
         time_slot=TimeSlot.QUICK_2H,
         **_v2(
+            hero=(_wm("f/f2", "Strand_Bookstore_shelves.jpg"), "독립서점 서가 큐레이션"),
             timeline=(
                 ("16:00", "독립서점", "주인장 추천 매대부터 한 바퀴 둘러보기"),
                 ("16:30", "서점 한켠 테이블", "고른 책의 첫 장을 필사 노트에 옮겨 적기"),
@@ -1296,6 +1321,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         emoji="🎧",
         time_slot=TimeSlot.QUICK_2H,
         **_v2(
+            hero=(_wm("5/5f", "Enjoying_a_cozy_afternoon_with_coffee_and_vinyl_records_at_home.jpg"), "바이닐 LP 레코드와 커피 청음"),
             timeline=(
                 ("20:00", "LP 카페 카운터", "음료 주문 후 오늘의 앨범 한 장 고르기"),
                 ("20:10", "1인 청음석", "A면부터 B면까지 헤드폰으로 완청"),
@@ -1322,6 +1348,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         emoji="🌇",
         time_slot=TimeSlot.QUICK_2H,
         **_v2(
+            hero=(_wm("a/a5", "Seoul_Sunset_%28192602565%29.jpeg"), "서울 도심 노을 전경"),
             timeline=(
                 ("17:30", "서울로7017 만리동 쪽 입구", "고가 보행길 따라 서울역 방향으로 천천히 걷기"),
                 ("18:00", "서울역 철길 전망 구간", "기차가 오가는 노을 풍경 감상"),
@@ -1353,6 +1380,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         emoji="🛫",
         time_slot=TimeSlot.QUICK_2H,
         **_v2(
+            hero=(_wm("f/fe", "Grumman_TBM-3R_VR-23_over_Korea_1953.jpg"), "국립항공박물관 항공기 전시"),
             timeline=(
                 ("13:00", "국립항공박물관 체험관", "사전 예약한 비행 시뮬레이터 1인 탑승"),
                 ("13:40", "상설 전시관", "실물 항공기 사이를 혼자 천천히 관람"),
@@ -1382,6 +1410,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         emoji="☕",
         time_slot=TimeSlot.QUICK_2H,
         **_v2(
+            hero=(_yolo_asset("WEL-Q2-01.jpg"), "따뜻한 집콕 핸드드립 커피 홈카페"),
             timeline=(
                 ("14:00", "주방", "원두 15g 분쇄, 93도 물로 3분 핸드드립"),
                 ("14:20", "창가", "커피와 함께 좋아하는 플레이리스트 3곡"),
@@ -1407,6 +1436,7 @@ _QUICK_SEED_CURATIONS: list[YoloCuration] = [
         emoji="🦶",
         time_slot=TimeSlot.QUICK_2H,
         **_v2(
+            hero=(_wm("6/6f", "Herbal_Tea_01.jpg"), "휴식 후 마시는 따뜻한 허브티"),
             timeline=(
                 ("18:00", "마사지숍", "족욕 10분으로 발 온도 올리기"),
                 ("18:10", "개별 베드", "발·종아리 50분 마사지, 조용히 눈 감기"),
@@ -1437,6 +1467,7 @@ def _home_seed(
     timeline: tuple[tuple[str, str, str], ...],
     secret: str,
     action_url: str,
+    hero: tuple[str, str] = ("", ""),
 ) -> YoloCuration:
     """Build a complete, explicitly HOME-scoped Phase C curation."""
     return YoloCuration(
@@ -1455,6 +1486,8 @@ def _home_seed(
         priority=108,
         emoji=emoji,
         time_slot=time_slot,
+        hero_image_url=hero[0],
+        hero_image_alt=hero[1],
         timeline=tuple(TimelineEntry(time=t, spot=s, desc=d) for t, s, d in timeline),
         budget_breakdown=tuple(BudgetLine(item=i, cost_krw=c, category=cat) for i, c, cat in budget),
         solo_secrets=secret,
@@ -1478,6 +1511,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("19:00", "거실", "가벼운 관절 워밍업"), ("19:05", "매트", "하체와 등 근막이완"), ("19:30", "창가", "수분 보충과 컨디션 기록")),
         secret="아픈 곳을 세게 누르기보다 숨을 길게 내쉴 때 압력을 조금만 더하면 다음 날 몸이 편해요.",
         action_url=_youtube_search("폼롤러 전신 근막이완 루틴"),
+        hero=(_wm("1/17", "Foam_rolling.jpg"), "폼롤러 전신 근막이완 운동"),
     ),
     _home_seed(
         id="ACT-HOME-02", title="20분 타바타 맨몸 인터벌", summary="좁은 방 한 칸에서도 점프와 스쿼트로 짧고 선명하게 땀내는 홈 챌린지.",
@@ -1489,6 +1523,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("18:30", "거실", "관절 워밍업"), ("18:35", "운동 공간", "타바타 네 라운드"), ("18:50", "매트", "쿨다운과 기록")),
         secret="아랫집을 배려해야 한다면 점프 대신 까치발 버피로 바꿔도 심박수는 충분히 올라가요.",
         action_url=_youtube_search("20분 타바타 홈트"),
+        hero=(_wm("3/30", "Kettlebell_workout.jpg"), "홈트레이닝 인터벌 운동"),
     ),
     _home_seed(
         id="ACT-HOME-03", title="1평 코어 플랭크 챌린지", summary="매트 한 장이면 충분한 코어 집중 루틴으로 내 기록을 조용히 갱신한다.",
@@ -1500,6 +1535,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("07:30", "방 한 칸", "코어 워밍업"), ("07:35", "매트", "플랭크와 데드버그"), ("07:55", "바닥", "호흡과 기록")),
         secret="시간보다 자세가 우선이에요. 허리가 꺾이는 순간 무릎을 대고 정확하게 이어가세요.",
         action_url=_youtube_search("플랭크 코어 챌린지"),
+        hero=(_wm("4/40", "Woman_on_a_yoga_mat_next_to_a_window_doing_lower_back_exercises_-_50401795697.jpg"), "창가 요가 매트 위 코어 운동"),
     ),
     _home_seed(
         id="URB-HOME-01", title="오일파스텔 1인 홈드로잉", summary="좋아하는 색 세 가지만 골라 빈 종이를 작은 전시 공간으로 만드는 저녁 취미.",
@@ -1511,6 +1547,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("20:00", "책상", "색 세 가지 고르기"), ("20:10", "드로잉 자리", "큰 형태와 질감 표현"), ("20:50", "벽면", "제목을 붙여 전시")),
         secret="완성도를 올리려면 새 색을 계속 추가하기보다 처음 고른 세 색의 농도만 바꿔보세요.",
         action_url=_youtube_search("오일파스텔 드로잉 초보"),
+        hero=(_wm("c/c0", "Oil_pastel_painting.jpg"), "오일파스텔 홈드로잉 작품"),
     ),
     _home_seed(
         id="URB-HOME-02", title="세계 미술관 온라인 투어 & 도슨트", summary="입장료 없이 세계 미술관을 골라 한 작품을 깊게 보는 집 안의 문화 산책.",
@@ -1522,6 +1559,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("21:00", "책상", "미술관과 전시 선택"), ("21:10", "모니터", "작품 감상과 도슨트"), ("21:40", "노트", "감상 세 줄 기록")),
         secret="작품을 여러 점 훑기보다 한 점을 10분 이상 확대해 보면 온라인 투어도 실제 관람처럼 깊어져요.",
         action_url=_youtube_search("온라인 미술관 투어 도슨트"),
+        hero=(_wm("e/eb", "Peter_Paul_Rubens_-_The_Fall_of_Phaeton_%28National_Gallery_of_Art%29.jpg"), "세계 미술관 명화 컬렉션"),
     ),
     _home_seed(
         id="URB-HOME-03", title="독립·단편영화 방구석 큐레이션", summary="상영관 대신 집의 조명을 낮추고 오늘의 단편 세 편을 나만의 테마로 엮는다.",
@@ -1533,6 +1571,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("20:00", "거실", "상영작 세 편 선택"), ("20:10", "소파", "단편 감상"), ("21:40", "노트", "감독과 장면 기록")),
         secret="러닝타임이 짧은 작품부터 시작하면 마지막 영화까지 집중력이 살아 있어요.",
         action_url=_youtube_search("독립 단편영화"),
+        hero=(_wm("8/89", "Film_projector_%28Cinema-vikonda%2C_Koryazhma%29.jpg"), "독립·단편영화 영사기 홈시네마"),
     ),
     _home_seed(
         id="URB-HOME-04", title="만년필 손글씨 필사", summary="좋아하는 문장 한 페이지를 천천히 옮겨 쓰며 화면에서 멀어지는 밤 루틴.",
@@ -1544,6 +1583,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("21:30", "책상", "잉크와 문장 고르기"), ("21:35", "노트", "한 페이지 필사"), ("22:05", "노트", "날짜와 감정 기록")),
         secret="처음부터 예쁜 글씨를 목표로 하지 말고 잉크가 종이에 스미는 속도를 느껴보세요.",
         action_url=_youtube_search("만년필 필사"),
+        hero=(_wm("a/ab", "Writing_with_a_fountain_pen_%28Unsplash%29.jpg"), "만년필 손글씨 필사 노트"),
     ),
     _home_seed(
         id="NOM-HOME-01", title="방구석 세계여행 4K 다큐 + 야식 페어링", summary="떠나고 싶은 도시의 풍경과 그 지역의 한입 야식을 함께 즐기는 여행 전야.",
@@ -1555,6 +1595,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("19:30", "주방", "야식과 여행 도시 준비"), ("19:45", "거실", "다큐와 지도 감상"), ("21:15", "노트", "다음 여행 한 줄 계획")),
         secret="간식 포장지에 도시 이름을 써두면 다큐를 보는 동안 작은 여행 기념품처럼 남아요.",
         action_url=_youtube_search("4K 세계여행 다큐"),
+        hero=(_wm("7/73", "Seoul_city_skyline_at_night_from_Namsan_Mountain_%2849174548523%29.jpg"), "밤 도시 스카이라인과 야경"),
     ),
     _home_seed(
         id="NOM-HOME-02", title="다음 혼여 1인 루트 지도 스크랩", summary="무료 지도와 사진만으로 다음 혼자 여행의 하루 동선을 미리 설계하는 놀이.",
@@ -1566,6 +1607,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("10:00", "책상", "도시와 장소 고르기"), ("10:10", "지도 앱", "동선과 이동시간 확인"), ("10:50", "노트", "식사와 비상 플랜 저장")),
         secret="첫 장소와 마지막 장소를 기차역으로 고정하면 하루가 훨씬 현실적인 루트로 정리돼요.",
         action_url=_youtube_search("혼자 여행 루트 짜기"),
+        hero=(_wm("2/23", "Turgot_map_Paris_KU_04.jpg"), "여행 루트 스크랩 지도"),
     ),
     _home_seed(
         id="NOM-HOME-03", title="가상 열차 드라이브 ASMR 홈카페", summary="창밖 풍경 영상과 열차 소리를 틀어 두고 집을 나서지 않는 느린 이동 시간.",
@@ -1577,6 +1619,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("15:00", "창가", "열차 영상과 음료 준비"), ("15:10", "의자", "가상 이동 감상"), ("16:00", "노트", "도착역 메모")),
         secret="영상의 이동 시간과 음료를 맞추면 집에서도 실제 출발 직전의 설렘이 생겨요.",
         action_url=_youtube_search("기차 창밖 풍경 ASMR"),
+        hero=(_wm("3/31", "Train_window_of_the_West_Somerset_Railway_2025-07-27.jpg"), "기차 창밖 풍경 가상 드라이브"),
     ),
     _home_seed(
         id="WEL-HOME-01", title="원팬 15분 1인 파스타 요리", summary="설거지 부담을 줄이고 한 팬으로 완성하는 따뜻한 1인 저녁 셰프 타임.",
@@ -1588,6 +1631,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("18:30", "주방", "재료와 팬 준비"), ("18:35", "가스레인지", "원팬 조리"), ("18:50", "식탁", "천천히 식사")),
         secret="면수는 처음부터 다 붓지 말고 조금씩 더하면 소스가 자연스럽게 걸쭉해져요.",
         action_url=_youtube_search("원팬 파스타 1인분"),
+        hero=(_wm("5/5b", "Spaghetti_with_meatballs_3.jpg"), "따뜻한 1인분 파스타 접시"),
     ),
     _home_seed(
         id="WEL-HOME-02", title="논알콜 1인 목테일 홈바", summary="술 없이도 잔과 향을 고르는 재미를 누리는 차분한 금요일 밤 홈바.",
@@ -1599,6 +1643,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("20:00", "주방", "재료와 잔 세팅"), ("20:10", "홈바", "목테일 만들기"), ("20:25", "소파", "음악과 천천히 음미")),
         secret="탄산수는 마지막에 잔 벽을 타고 부으면 색 층이 남아 사진도 예쁘게 나와요.",
         action_url=_youtube_search("논알콜 목테일 만들기"),
+        hero=(_wm("e/ec", "Elegant_cocktail_garnished_with_citrus_twist_presented_in_a_stylish_glass_on_a_wooden_bar.jpg"), "시트러스 가니시 논알콜 목테일"),
     ),
     _home_seed(
         id="WEL-HOME-03", title="무료 온라인 명강·영어/코딩 30분 자기계발", summary="비용 없이 오늘의 지식을 한 조각 쌓는 부담 없는 집중 학습 루틴.",
@@ -1610,6 +1655,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("07:30", "책상", "강의와 목표 선택"), ("07:35", "노트북", "25분 집중 학습"), ("08:00", "노트", "핵심 세 줄 복습")),
         secret="강의 목록을 오래 고르는 시간이 공부보다 길어지지 않게 첫 번째 후보를 바로 재생하세요.",
         action_url=_youtube_search("K-MOOC 무료 강의"),
+        hero=(_wm("b/b6", "Coffee_and_workspace_setup_on_a_desk_during_a_productive_morning_session.jpg"), "노트북과 커피가 있는 집중 학습 책상"),
     ),
     _home_seed(
         id="WEL-HOME-04", title="디지털 디톡스 60분 명상", summary="알림과 화면을 내려놓고 호흡·감각·침묵으로 하루의 속도를 낮추는 홈 루틴.",
@@ -1621,6 +1667,7 @@ _HOME_SEED_CURATIONS: list[YoloCuration] = [
         timeline=(("21:00", "거실", "휴대폰과 알림 내려놓기"), ("21:05", "방석", "호흡·바디스캔·침묵"), ("21:55", "노트", "감각과 내일의 의도 기록")),
         secret="명상이 잘되지 않아도 괜찮아요. 생각이 떠오른 횟수보다 다시 호흡으로 돌아온 횟수를 세어보세요.",
         action_url=_youtube_search("디지털 디톡스 명상 가이드"),
+        hero=(_wm("d/db", "Heilig_Kreuz_Kerzenlabyrinth_15122012_02.JPG"), "고요한 촛불 명상 공간"),
     ),
 ]
 

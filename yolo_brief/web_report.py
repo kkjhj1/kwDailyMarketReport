@@ -63,11 +63,10 @@ padding:6px 4px;cursor:pointer;color:#475569;line-height:1.2;display:flex;flex-d
 .grid{display:grid;grid-template-columns:1fr;gap:24px}
 @media (min-width:640px){.grid{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}.masthead h1{font-size:32px}}
 .card{background:#fff;border-radius:24px;overflow:hidden;box-shadow:0 10px 25px -5px rgba(0,0,0,.05),0 8px 10px -6px rgba(0,0,0,.02);border:1px solid #e2e8f0;min-width:0;display:flex;flex-direction:column;transition:transform .2s ease,box-shadow .2s ease}
-.card:hover{transform:translateY(-2px);box-shadow:0 14px 30px -5px rgba(0,0,0,.08)}
+@media (hover:hover){.card:hover{transform:translateY(-2px);box-shadow:0 14px 30px -5px rgba(0,0,0,.08)}.card:hover .hero img{transform:scale(1.02)}}
 .card[hidden]{display:none}
 .hero{position:relative;aspect-ratio:16/9;background:#e2e8f0;overflow:hidden}
-.hero img{width:100%;height:100%;object-fit:cover;transition:transform .3s ease}
-.card:hover .hero img{transform:scale(1.02)}
+.hero img{width:100%;height:100%;object-fit:cover;object-position:center;transition:transform .3s ease}
 .hero-ph{width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:64px}
 .badges{position:absolute;left:12px;top:12px;display:flex;gap:6px;flex-wrap:wrap}
 .badge{background:rgba(15,23,42,.75);backdrop-filter:blur(6px);color:#fff;font-size:11px;font-weight:700;padding:4px 10px;border-radius:9999px;letter-spacing:.02em}
@@ -239,6 +238,7 @@ class YoloWebReportGenerator:
         if c.is_fallback:
             badges += '<span class="badge fb">☔ 우천 대체</span>'
 
+        gradient = _ARC_GRADIENTS[c.archetypes[0]]
         if c.hero_image_url:
             alt = c.hero_image_alt or c.title
             hero_inner = (
@@ -246,7 +246,6 @@ class YoloWebReportGenerator:
                 'decoding="async" width="1280" height="720" referrerpolicy="no-referrer">'
             )
         else:
-            gradient = _ARC_GRADIENTS[c.archetypes[0]]
             hero_inner = (
                 f'<div class="hero-ph" role="img" aria-label="{_e(c.title)}" '
                 f'style="background:{gradient}">{_e(c.emoji)}</div>'
@@ -258,7 +257,7 @@ class YoloWebReportGenerator:
 
         parts: list[str] = [
             f'<article class="card" data-arcs="{_e(arcs_attr)}" id="{_e(c.id)}">',
-            f'<div class="hero">{hero_inner}<div class="badges">{badges}</div></div>',
+            f'<div class="hero" style="background:{gradient}">{hero_inner}<div class="badges">{badges}</div></div>',
             '<div class="body">',
             f"<h2>{_e(c.emoji)} {_e(c.title)}</h2>",
             f'<p class="summary">{_e(c.summary)}</p>',
