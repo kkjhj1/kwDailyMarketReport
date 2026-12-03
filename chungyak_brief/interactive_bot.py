@@ -608,24 +608,22 @@ COMMANDS_ALL = (
 )
 
 # ---------------------------------------------------------------------------------------------------------
-# Calendar (/cal): state-preserving callback `cy:cal:<week>:<filter>`
+# Calendar (/cal): state-preserving callback `cy:cal:<week>:<filter>:<kind>:<page>`
 #   week   "0" = today..today+6d, "1" = today+7d..today+13d (KST)
-#   filter "a" = all open/upcoming notices, "m" = matched only (EligibilityEngine, INELIGIBLE excluded)
+#   filter "a" = all notices, "m" = matched only (EligibilityEngine, INELIGIBLE excluded)
+#   kind   "r" = 접수 일정 (receipt period overlaps the window), "w" = 당첨 발표 (winner date in the window)
+#   page   0-based, clamped to [0, total_pages - 1]
+# Legacy `cy:cal:<week>:<filter>` (or malformed kind/page) normalizes to kind "r", page 0.
 # ---------------------------------------------------------------------------------------------------------
 CAL_WEEKS = ("0", "1")
 CAL_FILTERS = ("a", "m")
-CAL_EVENT_KINDS: tuple[tuple[str, str], ...] = (
-    ("receipt_start", "🟢 접수시작"),
-    ("receipt_end", "🔴 접수마감"),
-    ("winner_date", "🎉 당첨발표"),
-)
-# Winner announcements follow receipt end by ~1~3 weeks: look back far enough that a notice whose receipt
-# already closed still contributes its upcoming 당첨발표 event to the 14-day window.
-CAL_LOOKBACK_DAYS = 45
-CAL_QUERY_LIMIT = 500
-CAL_NAME_CLIP = 22
+CAL_KINDS = ("r", "w")
+CAL_PAGE_MAX_DIGITS = 4
+CAL_NAME_CLIP = 30
+CAL_REGION_CLIP = 12
+CAL_TYPE_CLIP = 10
+CAL_PRICE_CLIP = 12
 CAL_WEB_PATH = "/chungyak/calendar"
-CAL_MORE_TEXT = "… 외 <b>{n}</b>건 (웹 캘린더에서 전체 확인)"
 _WEEKDAYS_KO = ("월", "화", "수", "목", "금", "토", "일")
 _MONTH_RE = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
 
@@ -909,7 +907,12 @@ class ChungyakInteractiveBot:
         elif action == "cal":
             week = arg if arg in CAL_WEEKS else "0"
             filt = parts[3] if len(parts) > 3 and parts[3] in CAL_FILTERS else "a"
-            view = self.render_calendar(profile, week, filt)
+            kind_ok = len(parts) > 4 and parts[4] in CAL_KINDS
+            kind = parts[4] if kind_ok else "r"
+            page = 0  # legacy / malformed kind -> r:0; malformed page -> 0 (render clamps the upper bound)
+            if kind_ok and len(parts) > 5:
+                page = self._ranged_int_or_none(parts[5], 0, 10 ** CAL_PAGE_MAX_DIGITS - 1) or 0
+            view = self.render_calendar(profile, week, filt, kind, page)
         elif action == "set":
             view = self.render_settings(profile)
         elif action == "regv":
@@ -1286,74 +1289,134 @@ class ChungyakInteractiveBot:
         header = f"📋 <b>진행중 공고</b> · <b>{len(shown)}</b>건"
         return split_blocks(header, blocks, DISCLAIMER)[0][0], kb
 
-    def calendar_events(
-        self, profile: UserProfile, week: str = "0", filt: str = "a"
-    ) -> tuple[date, date, list[tuple[date, int, str, ChungyakNotice]]]:
-        """(start, end, events) for the 7-day KST window; events = (date, kind order, label, notice), sorted."""
+    def calendar_window(self, week: str = "0") -> tuple[date, date]:
+        """(start, end) inclusive 7-day KST window: week "0" = today..+6d, "1" = today+7d..+13d."""
         week = week if week in CAL_WEEKS else "0"
-        filt = filt if filt in CAL_FILTERS else "a"
-        today = self.today_provider()
-        start = today + timedelta(days=7 * int(week))
-        end = start + timedelta(days=6)
-        notices = self.db.list_open_notices(
-            today - timedelta(days=CAL_LOOKBACK_DAYS), include_samples=self.include_samples, limit=CAL_QUERY_LIMIT
-        )
-        if filt == "m":
-            notices = [n for n in notices if self.engine.evaluate(n, profile).status != EligibilityStatus.INELIGIBLE]
-        events: list[tuple[date, int, str, ChungyakNotice]] = []
-        for n in notices:
-            for order, (attr, label) in enumerate(CAL_EVENT_KINDS):
-                d = getattr(n, attr)
-                if d is not None and start <= d <= end:
-                    events.append((d, order, label, n))
-        events.sort(key=lambda e: (e[0], e[1], e[3].receipt_start or date.max, e[3].notice_key))
-        return start, end, events
+        start = self.today_provider() + timedelta(days=7 * int(week))
+        return start, start + timedelta(days=6)
 
-    def render_calendar(self, profile: UserProfile, week: str = "0", filt: str = "a") -> tuple[str, dict[str, Any]]:
-        """[TG-01] compact 1-line-per-event calendar. Never truncates silently: events beyond the size budget
-        are summarized as `… 외 N건 (웹 캘린더에서 전체 확인)`."""
+    def calendar_items(
+        self, profile: UserProfile, week: str = "0", filt: str = "a", kind: str = "r"
+    ) -> tuple[date, date, list[ChungyakNotice]]:
+        """(start, end, notices) for one tab — exactly 1 item per `notice_key`.
+
+        kind "r": valid receipt period (both dates, end >= start) overlapping [start, end];
+                  sorted by (receipt_end, receipt_start, notice_key).
+        kind "w": winner_date within [start, end]; sorted by (winner_date, notice_key)."""
+        filt = filt if filt in CAL_FILTERS else "a"
+        kind = kind if kind in CAL_KINDS else "r"
+        start, end = self.calendar_window(week)
+        notices = self.db.list_calendar_notices(start, end, include_samples=self.include_samples)
+        items: dict[str, ChungyakNotice] = {}
+        for n in notices:
+            if n.notice_key in items:
+                continue
+            if kind == "r":
+                rs, re_ = n.receipt_start, n.receipt_end
+                ok = rs is not None and re_ is not None and re_ >= rs and rs <= end and re_ >= start
+            else:
+                ok = n.winner_date is not None and start <= n.winner_date <= end
+            if not ok:
+                continue
+            if filt == "m" and self.engine.evaluate(n, profile).status == EligibilityStatus.INELIGIBLE:
+                continue
+            items[n.notice_key] = n
+        if kind == "r":
+            ordered = sorted(items.values(), key=lambda n: (n.receipt_end, n.receipt_start, n.notice_key))
+        else:
+            ordered = sorted(items.values(), key=lambda n: (n.winner_date, n.notice_key))
+        return start, end, ordered
+
+    @staticmethod
+    def _cal_item(n: ChungyakNotice, kind: str) -> str:
+        """2-line compact item; every dynamic string is clipped then escaped."""
+        name = esc(_clip(n.house_name, CAL_NAME_CLIP))
+        if kind == "w":
+            head = f"🎉 <b>{esc(_cal_day_label(n.winner_date))}</b> · <b>{name}</b>"
+        else:
+            span = f"{n.receipt_start.strftime('%m.%d')}~{n.receipt_end.strftime('%m.%d')}"
+            head = f"🗓 <b>{esc(span)}</b> · <b>{name}</b>"
+        loc = " ".join(x for x in (n.region_sido, n.region_sigungu) if x) or "지역 미상"
+        sub = f"📍 {esc(_clip(loc, CAL_REGION_CLIP))} · {esc(_clip(n.notice_type.label, CAL_TYPE_CLIP))}"
+        if kind == "r":
+            price = decimal_text(n.min_price_eok)
+            if price:
+                sub += f" · 최저 <b>{esc(_clip(price, CAL_PRICE_CLIP))}억</b>"
+        return f"{head}\n{sub}"
+
+    @staticmethod
+    def _cal_compose(header: list[str], body: list[str]) -> str:
+        return "\n".join(header + [""] + body + ["", DISCLAIMER])
+
+    @classmethod
+    def _cal_paginate(cls, header_for: Callable[[int, int], list[str]], items: list[str]) -> list[list[str]]:
+        """Greedy pages so that every page (with its real header) stays within [TG-01] limits.
+
+        Sizing uses a worst-case header (page/total numbers = len(items), which upper-bounds both), so the
+        real header — whose numbers are never wider — can only be shorter."""
+        if not items:
+            return [[]]
+        probe = header_for(len(items), len(items))
+        pages: list[list[str]] = []
+        cur: list[str] = []
+        for item in items:
+            visible, raw = measure_message(cls._cal_compose(probe, cur + [item]))
+            if cur and (visible > MAX_VISIBLE_CHARS or raw > MAX_HTML_CHARS):
+                pages.append(cur)
+                cur = []
+            cur.append(item)
+        pages.append(cur)
+        return pages
+
+    def render_calendar(
+        self, profile: UserProfile, week: str = "0", filt: str = "a", kind: str = "r", page: int = 0
+    ) -> tuple[str, dict[str, Any]]:
+        """[TG-01] paginated calendar: 접수 일정 / 당첨 발표 tabs, 1 notice = 1 item, every page within
+        1800 visible / 3500 HTML chars. No silent truncation: every item lands on exactly one page."""
         week = week if week in CAL_WEEKS else "0"
         filt = filt if filt in CAL_FILTERS else "a"
-        start, end, events = self.calendar_events(profile, week, filt)
+        kind = kind if kind in CAL_KINDS else "r"
+        start, end, notices = self.calendar_items(profile, week, filt, kind)
+        total = len(notices)
         period = "이번 주" if week == "0" else "다음 주"
         scope = "🎯 내 조건 맞춤" if filt == "m" else "📋 전체 공고"
-        lines = [
-            f"📅 <b>청약 캘린더</b> · {period} <b>{start.strftime('%m.%d')}~{end.strftime('%m.%d')}</b>",
-            f"{scope} · 일정 <b>{len(events)}</b>건",
-        ]
-        footer = [DISCLAIMER]
-        if not events:
-            lines.append("🗓 이 기간에는 접수·마감·발표 일정이 없어요.")
-        else:
-            shown = 0
-            cur_day: Optional[date] = None
-            for d, _order, label, n in events:
-                add: list[str] = []
-                if d != cur_day:
-                    add.append(f"\n<b>{esc(_cal_day_label(d))}</b>")
-                item = f"{label} {esc(_clip(n.house_name, CAL_NAME_CLIP))}"
-                region = _clip(n.region_sido or "", 6)
-                if region:
-                    item += f" <i>{esc(region)}</i>"
-                add.append(item)
-                remaining = len(events) - shown - 1
-                tail = [CAL_MORE_TEXT.format(n=remaining)] if remaining > 0 else []
-                visible, raw = measure_message("\n".join(lines + add + tail + footer))
-                if visible > MAX_VISIBLE_CHARS or raw > MAX_HTML_CHARS:
-                    break
-                lines.extend(add)
-                cur_day = d
-                shown += 1
-            hidden = len(events) - shown
-            if hidden > 0:
-                lines.append(CAL_MORE_TEXT.format(n=hidden))
-        text = "\n".join(lines + footer)
+        tab = "📝 접수 일정" if kind == "r" else "🎉 당첨 발표"
 
-        nav = [
-            _btn("다음 주 ▶", f"cy:cal:1:{filt}") if week == "0" else _btn("◀ 이번 주", f"cy:cal:0:{filt}"),
-            _btn("🎯 맞춤만" if filt == "a" else "📋 전체", f"cy:cal:{week}:{'m' if filt == 'a' else 'a'}"),
-        ]
-        kb: list[list[dict[str, str]]] = [nav]
+        def header_for(page_no: int, total_pages: int) -> list[str]:
+            return [
+                f"📅 <b>청약 캘린더</b> · {period} <b>{start.strftime('%m.%d')}~{end.strftime('%m.%d')}</b>",
+                f"{scope} · {tab}",
+                f"📄 {page_no}/{total_pages}페이지 · 총 {total}건",
+            ]
+
+        pages = self._cal_paginate(header_for, [self._cal_item(n, kind) for n in notices])
+        total_pages = len(pages)
+        page = page if isinstance(page, int) and page >= 0 else 0
+        page = min(page, total_pages - 1)
+        if total:
+            body = pages[page]
+        else:
+            body = [f"🗓 이 기간에는 {'접수' if kind == 'r' else '당첨 발표'} 일정이 없어요."]
+        text = self._cal_compose(header_for(page + 1, total_pages), body)
+
+        base = f"cy:cal:{week}:{filt}"
+        kb: list[list[dict[str, str]]] = [[
+            _btn(f"{'✅' if kind == 'r' else '·'} 📝 접수 일정", f"{base}:r:0"),
+            _btn(f"{'✅' if kind == 'w' else '·'} 🎉 당첨 발표", f"{base}:w:0"),
+        ]]
+        if total_pages > 1:
+            pager: list[dict[str, str]] = []
+            if page > 0:
+                pager.append(_btn("◀ 이전", f"{base}:{kind}:{page - 1}"))
+            if page < total_pages - 1:
+                pager.append(_btn("다음 ▶", f"{base}:{kind}:{page + 1}"))
+            kb.append(pager)
+        other_week = "1" if week == "0" else "0"
+        other_filt = "m" if filt == "a" else "a"
+        kb.append([
+            _btn("다음 주 ▶" if week == "0" else "◀ 이번 주", f"cy:cal:{other_week}:{filt}:{kind}:0"),
+            _btn("🎯 맞춤만" if filt == "a" else "📋 전체", f"cy:cal:{week}:{other_filt}:{kind}:0"),
+        ])
         web = calendar_web_url(start.strftime("%Y-%m"))
         if web:
             kb.append([{"text": "🌐 웹 캘린더", "url": web}])

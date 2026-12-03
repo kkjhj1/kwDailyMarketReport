@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import sqlite3
 import tempfile
@@ -1785,48 +1786,224 @@ class CalendarBotTests(unittest.TestCase):
         self.assertIn("cy:cal:0:a", self.datas(self.bot.render_home(profile)[1]))
         self.assertIn("cy:cal:0:m", self.datas(self.bot.render_list(profile)[1]))
 
-    def test_week_window_grouping_and_order(self):
-        self.bot.handle_update({"message": {"chat": {"id": "u1"}, "text": "/cal"}})
-        text = self.last_view()["text"]
-        self.assertIn("12.01~12.07", text)
-        self.assertIn("<b>12.02 (수)</b>", text)
-        self.assertIn("<b>12.03 (목)</b>", text)
-        self.assertIn("🟢 접수시작 테스트 단지 A", text)
-        self.assertIn("🔴 접수마감 테스트 단지 A", text)
-        self.assertIn("🎉 당첨발표 테스트 단지 B", text)  # closed-receipt notice still shows its winner date
-        self.assertNotIn("12.10", text)
-        self.assertLess(text.index("12.02 (수)"), text.index("12.03 (목)"))
-        self.assertLess(text.index("12.03 (목)"), text.index("12.04 (금)"))
-        self.assertTrue(within_limits(text))
+    @staticmethod
+    def rows(markup: dict) -> list[list[str]]:
+        return [[b["callback_data"] for b in row if "callback_data" in b] for row in markup["inline_keyboard"]]
 
-        self.cb("cy:cal:1:a")
+    def keys(self, week: str = "0", filt: str = "a", kind: str = "r") -> list[str]:
+        _s, _e, items = self.bot.calendar_items(UserProfile(chat_id="u1"), week, filt, kind)
+        return [n.notice_key for n in items]
+
+    def walk_pages(self, week: str = "0", filt: str = "a", kind: str = "r") -> list[dict]:
+        """Follow `다음 ▶` from page 0 until it disappears; returns every page view."""
+        views: list[dict] = []
+        data: str | None = f"cy:cal:{week}:{filt}:{kind}:0"
+        while data is not None:
+            self.assertLess(len(views), 200)
+            self.cb(data)
+            view = self.last_view()
+            views.append(view)
+            nxt = [b for row in view["reply_markup"]["inline_keyboard"] for b in row if b.get("text") == "다음 ▶"]
+            data = nxt[0]["callback_data"] if nxt else None
+        return views
+
+    def assert_all_callbacks_ok(self, markup: dict) -> None:
+        for data in self.datas(markup):
+            self.assertTrue(callback_ok(data), data)
+            self.assertTrue(data.isascii() and len(data.encode()) <= 64, data)
+
+    def test_receipt_and_winner_tabs_are_separated(self):
+        self.bot.handle_update({"message": {"chat": {"id": "u1"}, "text": "/cal"}})  # default = week 0, r tab
+        view = self.last_view()
+        text = view["text"]
+        self.assertIn("12.01~12.07", text)
+        self.assertIn("📝 접수 일정", text)
+        self.assertIn("📄 1/1페이지 · 총 2건", text)
+        self.assertIn("🗓 <b>12.02~12.04</b> · <b>테스트 단지 A</b>", text)
+        self.assertIn("📍 경기 화성시 · APT 일반 · 최저 <b>5.2억</b>", text)
+        self.assertIn("🗓 <b>12.02~12.09</b> · <b>테스트 단지 S</b>", text)
+        self.assertLess(text.index("테스트 단지 A"), text.index("테스트 단지 S"))  # receipt_end order
+        self.assertNotIn("테스트 단지 B", text)  # receipt closed 11.25 -> not a 접수 item
+        self.assertNotIn("🎉", text)
+        self.assertTrue(within_limits(text))
+        self.assertEqual(self.rows(view["reply_markup"])[0], ["cy:cal:0:a:r:0", "cy:cal:0:a:w:0"])
+        self.assertTrue(view["reply_markup"]["inline_keyboard"][0][0]["text"].startswith("✅"))
+        self.assertTrue(view["reply_markup"]["inline_keyboard"][0][1]["text"].startswith("·"))
+
+        self.cb("cy:cal:0:a:w:0")
+        view = self.last_view()
+        text = view["text"]
+        self.assertIn("🎉 당첨 발표", text)
+        self.assertIn("📄 1/1페이지 · 총 1건", text)
+        self.assertIn("🎉 <b>12.03 (목)</b> · <b>테스트 단지 B</b>", text)  # closed receipt, winner in window
+        self.assertNotIn("테스트 단지 A", text)  # A's winner date (12.10) is next week
+        self.assertNotIn("테스트 단지 S", text)
+        self.assertNotIn("최저", text)
+        self.assertTrue(view["reply_markup"]["inline_keyboard"][0][1]["text"].startswith("✅"))
+
+        self.assertEqual(self.keys("1", "a", "r"), ["APT_GENERAL:S:S"])
+        self.assertEqual(self.keys("1", "a", "w"), ["APT_GENERAL:A:A"])
+        self.cb("cy:cal:1:a:w:0")
         text1 = self.last_view()["text"]
         self.assertIn("12.08~12.14", text1)
-        self.assertIn("🎉 당첨발표 테스트 단지 A", text1)
-        self.assertIn("🔴 접수마감 테스트 단지 S", text1)
-        self.assertNotIn("12.02", text1)
+        self.assertIn("🎉 <b>12.10 (목)</b> · <b>테스트 단지 A</b>", text1)
+
+    def test_legacy_and_malformed_callbacks_normalize(self):
+        cases = {
+            "cy:cal:1:m": ("1", "m", "r"),
+            "cy:cal:0:a": ("0", "a", "r"),
+            "cy:cal:9:z": ("0", "a", "r"),
+            "cy:cal": ("0", "a", "r"),
+            "cy:cal:0:a:x:5": ("0", "a", "r"),
+            "cy:cal:0:a:w:abc": ("0", "a", "w"),
+            "cy:cal:0:a:w:-1": ("0", "a", "w"),
+            "cy:cal:0:a:r:１": ("0", "a", "r"),  # non-ASCII digit
+            "cy:cal:0:a:r:99999999": ("0", "a", "r"),
+        }
+        for data, (week, filt, kind) in cases.items():
+            with self.subTest(data=data):
+                self.cb(data)
+                view = self.last_view()
+                self.assertIn("📄 1/1페이지", view["text"])
+                self.assertIn("📝 접수 일정" if kind == "r" else "🎉 당첨 발표", view["text"])
+                rows = self.rows(view["reply_markup"])
+                self.assertEqual(rows[0], [f"cy:cal:{week}:{filt}:r:0", f"cy:cal:{week}:{filt}:w:0"])
+                other_week = "1" if week == "0" else "0"
+                other_filt = "m" if filt == "a" else "a"
+                self.assertEqual(rows[1], [f"cy:cal:{other_week}:{filt}:{kind}:0",
+                                           f"cy:cal:{week}:{other_filt}:{kind}:0"])
+                self.assert_all_callbacks_ok(view["reply_markup"])
 
     def test_state_preserving_callbacks(self):
         self.db.ensure_profile("u1")
         self.db.update_profile("u1", preferred_regions=["경기"])
-        self.cb("cy:cal:0:m")
+        self.cb("cy:cal:0:m:r:0")
         view = self.last_view()
         self.assertIn("내 조건 맞춤", view["text"])
         self.assertNotIn("테스트 단지 S", view["text"])  # INELIGIBLE excluded
-        self.assertEqual(self.datas(view["reply_markup"])[:2], ["cy:cal:1:m", "cy:cal:0:a"])
-        self.cb("cy:cal:1:m")  # week moves, filter is preserved
+        self.assertEqual(self.rows(view["reply_markup"])[1], ["cy:cal:1:m:r:0", "cy:cal:0:a:r:0"])
+        self.cb("cy:cal:1:m:w:0")  # week + kind preserved in week/filter buttons
         view = self.last_view()
-        self.assertEqual(self.datas(view["reply_markup"])[:2], ["cy:cal:0:m", "cy:cal:1:a"])
-        self.assertNotIn("테스트 단지 S", view["text"])
-        self.cb("cy:cal:1:a")  # filter flips, week is preserved
+        self.assertEqual(self.rows(view["reply_markup"])[0], ["cy:cal:1:m:r:0", "cy:cal:1:m:w:0"])
+        self.assertEqual(self.rows(view["reply_markup"])[1], ["cy:cal:0:m:w:0", "cy:cal:1:a:w:0"])
+        self.cb("cy:cal:1:a:r:0")  # filter flips, week is preserved
         view = self.last_view()
         self.assertIn("전체 공고", view["text"])
         self.assertIn("테스트 단지 S", view["text"])
-        self.assertEqual(self.datas(view["reply_markup"])[:2], ["cy:cal:0:a", "cy:cal:1:m"])
-        self.cb("cy:cal:9:z")  # tampered state -> safe defaults
-        self.assertEqual(self.datas(self.last_view()["reply_markup"])[:2], ["cy:cal:1:a", "cy:cal:0:m"])
-        for data in self.datas(view["reply_markup"]):
-            self.assertTrue(callback_ok(data), data)
+        self.assertEqual(self.rows(view["reply_markup"])[1], ["cy:cal:0:a:r:0", "cy:cal:1:m:r:0"])
+        self.assert_all_callbacks_ok(view["reply_markup"])
+
+    def test_receipt_overlap_boundaries_and_invalid_ranges(self):
+        d = date
+        specs = {
+            "EDGE_END": (d(2026, 11, 20), d(2026, 12, 1), True),    # ends on window start
+            "EDGE_START": (d(2026, 12, 7), d(2026, 12, 20), True),  # starts on window end
+            "SPAN": (d(2026, 11, 1), d(2026, 12, 31), True),        # covers whole window
+            "BEFORE": (d(2026, 11, 20), d(2026, 11, 30), False),
+            "AFTER": (d(2026, 12, 8), d(2026, 12, 20), False),
+            "NOSTART": (None, d(2026, 12, 3), False),
+            "NOEND": (d(2026, 12, 3), None, False),
+            "INVERTED": (d(2026, 12, 5), d(2026, 12, 2), False),
+        }
+        for key, (rs, re_, _ok) in specs.items():
+            self.db.upsert_notice(make_notice(key, receipt_start=rs, receipt_end=re_))
+        got = set(self.keys("0", "a", "r"))
+        for key, (_rs, _re, ok) in specs.items():
+            with self.subTest(key=key):
+                self.assertEqual(f"APT_GENERAL:{key}:{key}" in got, ok)
+        # winner tab: inclusive window bounds
+        for key, wd in {"W1": d(2026, 12, 1), "W7": d(2026, 12, 7), "W0": d(2026, 11, 30), "W8": d(2026, 12, 8)}.items():
+            self.db.upsert_notice(make_notice(key, receipt_start=None, receipt_end=None, winner_date=wd))
+        wkeys = self.keys("0", "a", "w")
+        self.assertEqual(wkeys, ["APT_GENERAL:W1:W1", "APT_GENERAL:B:B", "APT_GENERAL:W7:W7"])  # winner_date order
+        self.assertNotIn("APT_GENERAL:W1:W1", self.keys("0", "a", "r"))
+
+    def test_one_notice_one_item(self):
+        # D: start, end and winner date all inside week 0 -> exactly one item per tab
+        self.db.upsert_notice(make_notice("D", receipt_start=date(2026, 12, 2), receipt_end=date(2026, 12, 3),
+                                          winner_date=date(2026, 12, 6)))
+        for kind in ("r", "w"):
+            with self.subTest(kind=kind):
+                keys = self.keys("0", "a", kind)
+                self.assertEqual(len(keys), len(set(keys)))
+                self.assertEqual(keys.count("APT_GENERAL:D:D"), 1)
+                text, _kb = self.bot.render_calendar(UserProfile(chat_id="u1"), "0", "a", kind, 0)
+                self.assertEqual(text.count("테스트 단지 D"), 1)
+        text, _kb = self.bot.render_calendar(UserProfile(chat_id="u1"), "0", "a", "r", 0)
+        self.assertEqual(text.count("테스트 단지 A"), 1)  # A: both start (12.02) and end (12.04) in window
+
+    def test_db_window_query_has_no_500_cap(self):
+        # 600 open notices that sort BEFORE the target and are outside the window (old LIMIT 500 path dropped it)
+        for i in range(600):
+            self.db.upsert_notice(make_notice(f"OLD{i:03d}", receipt_start=date(2026, 10, 1),
+                                              receipt_end=date(2026, 11, 29)))
+        self.db.upsert_notice(make_notice("TARGET", receipt_start=date(2026, 12, 5), receipt_end=date(2026, 12, 6)))
+        self.db.upsert_notice(make_notice("SAMPLE", is_sample=True, receipt_start=date(2026, 12, 5),
+                                          receipt_end=date(2026, 12, 6)))
+        rows = self.db.list_calendar_notices(date(2026, 12, 1), date(2026, 12, 7))
+        keys = {n.notice_key for n in rows}
+        self.assertIn("APT_GENERAL:TARGET:TARGET", keys)
+        self.assertNotIn("APT_GENERAL:OLD000:OLD000", keys)
+        self.assertNotIn("APT_GENERAL:SAMPLE:SAMPLE", keys)
+        self.assertIn("APT_GENERAL:SAMPLE:SAMPLE",
+                      {n.notice_key for n in self.db.list_calendar_notices(date(2026, 12, 1), date(2026, 12, 7),
+                                                                           include_samples=True)})
+        self.assertIn("APT_GENERAL:TARGET:TARGET", self.keys("0", "a", "r"))
+        # > 500 in-window notices are all returned (no LIMIT)
+        for i in range(520):
+            self.db.upsert_notice(make_notice(f"IN{i:03d}", receipt_start=date(2026, 12, 3),
+                                              receipt_end=date(2026, 12, 4)))
+        in_keys = [k for k in self.keys("0", "a", "r") if k.startswith("APT_GENERAL:IN")]
+        self.assertEqual(len(in_keys), 520)
+
+    def test_pagination_every_item_once_and_within_limits(self):
+        for i in range(80):
+            name = f"아주 긴 이름의 대단지 아파트 {i:02d}" + ("&<>" * 10 if i % 2 else "가" * 30)
+            self.db.upsert_notice(make_notice(f"X{i:02d}", house_name=name, region_sigungu="아주긴시군구이름" * 3,
+                                              min_price_eok=Decimal("12.3400000000000001"),
+                                              receipt_start=date(2026, 12, 2 + i % 5),
+                                              receipt_end=date(2026, 12, 3 + i % 5)))
+        expected = len(self.keys("0", "a", "r"))
+        self.assertEqual(expected, 82)  # 80 + A + S
+        views = self.walk_pages("0", "a", "r")
+        total_pages = len(views)
+        self.assertGreater(total_pages, 1)
+        seen: list[str] = []
+        for idx, view in enumerate(views):
+            text, kb = view["text"], view["reply_markup"]
+            visible, raw = measure_message(text)
+            self.assertLessEqual(visible, MAX_VISIBLE_CHARS)
+            self.assertLessEqual(raw, MAX_HTML_CHARS)
+            self.assertIn(f"📄 {idx + 1}/{total_pages}페이지 · 총 {expected}건", text)
+            self.assertNotIn("&<>", text)
+            texts = [b.get("text") for row in kb["inline_keyboard"] for b in row]
+            self.assertEqual("◀ 이전" in texts, idx > 0)
+            self.assertEqual("다음 ▶" in texts, idx < total_pages - 1)
+            if idx > 0:
+                self.assertIn(f"cy:cal:0:a:r:{idx - 1}", self.datas(kb))
+            self.assert_all_callbacks_ok(kb)
+            seen += re.findall(r"아파트 (\d\d)", text)
+            seen += re.findall(r"테스트 단지 ([AS])", text)
+        self.assertEqual(sorted(seen), sorted([f"{i:02d}" for i in range(80)] + ["A", "S"]))  # each exactly once
+        # out-of-range page -> clamped to the last page
+        self.cb("cy:cal:0:a:r:999")
+        self.assertIn(f"📄 {total_pages}/{total_pages}페이지", self.last_view()["text"])
+        self.assertEqual(self.last_view()["text"], views[-1]["text"])
+        # switching tab / week / filter resets page to 0
+        self.cb(f"cy:cal:0:a:r:{total_pages - 1}")
+        rows = self.rows(self.last_view()["reply_markup"])
+        self.assertEqual(rows[0], ["cy:cal:0:a:r:0", "cy:cal:0:a:w:0"])
+        self.assertEqual(rows[2], ["cy:cal:1:a:r:0", "cy:cal:0:m:r:0"])
+
+    def test_paginate_helper_never_exceeds_limits_with_worst_case_items(self):
+        n = replace(make_notice("W"), house_name="&" * 200, region_sido="<" * 50, region_sigungu=">" * 50,
+                    min_price_eok=Decimal("1" * 40))
+        items = [ChungyakInteractiveBot._cal_item(n, "r")] * 300
+        pages = ChungyakInteractiveBot._cal_paginate(lambda p, t: [f"hdr {p}/{t}"], items)
+        self.assertEqual(sum(len(p) for p in pages), 300)
+        for p in pages:
+            text = ChungyakInteractiveBot._cal_compose([f"hdr {len(pages)}/{len(pages)}"], p)
+            self.assertTrue(within_limits(text))
 
     def test_callback_is_acked_first(self):
         self.cb("cy:cal:0:a")
@@ -1834,31 +2011,28 @@ class CalendarBotTests(unittest.TestCase):
 
     def test_empty_window(self):
         bot = ChungyakInteractiveBot(db=self.db, channel=self.channel, today_provider=lambda: date(2027, 6, 1))
-        text, _kb = bot.render_calendar(UserProfile(chat_id="u1"), "0", "a")
-        self.assertIn("일정이 없어요", text)
-        self.assertNotIn("외 ", text)
+        for kind, label in (("r", "접수 일정이 없어요"), ("w", "당첨 발표 일정이 없어요")):
+            with self.subTest(kind=kind):
+                text, kb = bot.render_calendar(UserProfile(chat_id="u1"), "0", "a", kind, 5)
+                self.assertIn(label, text)
+                self.assertIn("📄 1/1페이지 · 총 0건", text)
+                texts = [b.get("text") for row in kb["inline_keyboard"] for b in row]
+                self.assertNotIn("◀ 이전", texts)
+                self.assertNotIn("다음 ▶", texts)
 
-    def test_overflow_appends_more_notice_within_limits(self):
-        for i in range(80):
-            self.db.upsert_notice(make_notice(f"X{i:02d}", house_name=f"아주 긴 이름의 대단지 아파트 {i:02d}" + "가" * 30,
-                                              receipt_start=date(2026, 12, 2 + i % 5),
-                                              receipt_end=date(2026, 12, 3 + i % 4)))
-        text, _kb = self.bot.render_calendar(UserProfile(chat_id="u1"), "0", "a")
-        visible, raw = measure_message(text)
-        self.assertLessEqual(visible, MAX_VISIBLE_CHARS)
-        self.assertLessEqual(raw, MAX_HTML_CHARS)
-        _start, _end, events = self.bot.calendar_events(UserProfile(chat_id="u1"), "0", "a")
-        shown = sum(text.count(label) for _attr, label in ib.CAL_EVENT_KINDS)
-        hidden = len(events) - shown
-        self.assertGreater(hidden, 0)
-        self.assertIn(f"… 외 <b>{hidden}</b>건 (웹 캘린더에서 전체 확인)", text)  # no silent truncation
-        self.assertIn(f"일정 <b>{len(events)}</b>건", text)
-
-    def test_xss_in_house_name_is_escaped(self):
-        self.db.upsert_notice(make_notice("Z", house_name=XSS, receipt_start=date(2026, 12, 5)))
-        text, _kb = self.bot.render_calendar(UserProfile(chat_id="u1"), "0", "a")
-        self.assertNotIn("<script>", text)
-        self.assertIn("&lt;script&gt;", text)
+    def test_xss_escaped_in_name_region_and_type(self):
+        self.db.upsert_notice(make_notice("Z", house_name=XSS, region_sido=XSS, region_sigungu=None,
+                                          receipt_start=date(2026, 12, 5), receipt_end=date(2026, 12, 6),
+                                          winner_date=date(2026, 12, 7)))
+        with patch.object(NoticeType, "label", property(lambda self: "<b>x</b>&'")):
+            for kind in ("r", "w"):
+                with self.subTest(kind=kind):
+                    text, _kb = self.bot.render_calendar(UserProfile(chat_id="u1"), "0", "a", kind, 0)
+                    self.assertNotIn("<script>", text)
+                    self.assertNotIn("<b>x</b>", text)
+                    self.assertIn("&lt;script&gt;", text)
+                    self.assertIn("&lt;b&gt;x&lt;/b&gt;", text)
+                    self.assertTrue(within_limits(text))
 
     def test_web_button_only_when_report_base_url_configured(self):
         _t, kb = self.bot.render_calendar(UserProfile(chat_id="u1"), "0", "a")
