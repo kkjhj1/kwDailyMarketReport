@@ -127,9 +127,10 @@ jobs:
             done
             shopt -u nullglob
 
-            # 7) Dependencies + compile gate.
+            # 7) Dependencies + compile gate + regenerate static web magazine.
             ./venv/bin/pip install -r requirements.txt --quiet
             ./venv/bin/python -m compileall -q auto_factory market_brief travel_brief silver_care admission_brief kids_compass yolo_brief chungyak_brief portal_hub scripts
+            ./venv/bin/python yolo_bot_runner.py --generate-report
 
             # 8) Start and health-check.
             sudo systemctl start multibot && sleep 2 && sudo systemctl is-active --quiet multibot && curl -fsS http://127.0.0.1:8002/healthz

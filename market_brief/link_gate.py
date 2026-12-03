@@ -85,14 +85,14 @@ class LinkGateRegistry:
             LinkTarget(
                 token="yolo_mag",
                 target_name="욜로 라이프 1인 매거진",
-                dest_url="http://161.33.196.211:8002/reports/yolo_magazine.html",
+                dest_url="http://161.33.196.211:8002/reports/yolo_latest.html",
                 description="풀코스 타임라인과 예산서, 포토 갤러리 웹 매거진으로 이동합니다.",
                 restore_route="yolo:home",
             ),
             LinkTarget(
                 token="yolo_act",
                 target_name="액티비티/전시 티켓 예매",
-                dest_url="http://161.33.196.211:8002/reports/yolo_magazine.html",
+                dest_url="http://161.33.196.211:8002/reports/yolo_latest.html",
                 description="공식 예매 및 세부 정보 페이지로 이동합니다.",
                 restore_route="yolo:home",
             ),

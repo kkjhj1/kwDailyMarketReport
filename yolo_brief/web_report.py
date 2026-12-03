@@ -131,6 +131,16 @@ _JS = """
 """
 
 
+_LOCAL_ASSET_PREFIX = "https://kkjhj1.github.io/kwDailyMarketReport/reports/assets/yolo/"
+
+
+def _resolve_render_image_src(url: str) -> str:
+    """Serve repo-bundled YOLO assets via relative path so Oracle VM & offline HTML both work."""
+    if url.startswith(_LOCAL_ASSET_PREFIX):
+        return "assets/yolo/" + url[len(_LOCAL_ASSET_PREFIX):]
+    return url
+
+
 def _e(value: object) -> str:
     return html.escape(str(value), quote=True)
 
@@ -241,8 +251,9 @@ class YoloWebReportGenerator:
         gradient = _ARC_GRADIENTS[c.archetypes[0]]
         if c.hero_image_url:
             alt = c.hero_image_alt or c.title
+            img_src = _resolve_render_image_src(c.hero_image_url)
             hero_inner = (
-                f'<img src="{_e(c.hero_image_url)}" alt="{_e(alt)}" loading="lazy" '
+                f'<img src="{_e(img_src)}" alt="{_e(alt)}" loading="lazy" '
                 'decoding="async" width="1280" height="720" referrerpolicy="no-referrer">'
             )
         else:
