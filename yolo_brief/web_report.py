@@ -98,7 +98,9 @@ table.budget tfoot td{font-weight:800;border-bottom:0;font-size:14.5px;color:#0f
 .checklist{list-style:none;margin:8px 0 0;padding:8px 0 0;border-top:1px dashed #bbf7d0;display:flex;flex-wrap:wrap;gap:6px}
 .checklist li{background:#dcfce7;color:#166534;padding:3px 8px;border-radius:6px;font-size:12px;font-weight:700}
 .gallery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.gallery img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px}
+.gallery.single{grid-template-columns:1fr}
+.gal-item{position:relative;aspect-ratio:16/9;overflow:hidden;border-radius:10px;background:#e2e8f0}
+.gal-item img{width:100%;height:100%;object-fit:cover;object-position:center}
 .actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:auto;padding-top:8px}
 .btn{display:flex;align-items:center;justify-content:center;min-height:44px;border-radius:12px;text-decoration:none;
 font-size:13px;font-weight:700;text-align:center;padding:6px 10px;transition:all .15s ease}
@@ -319,12 +321,13 @@ class YoloWebReportGenerator:
             parts.append(f'<p class="secret">🤫 <b>1인 시크릿 팁</b> · {_e(c.solo_secrets)}</p>')
 
         if c.gallery_images:
+            gal_cls = "gallery single" if len(c.gallery_images) == 1 else "gallery"
             imgs = "".join(
-                f'<img src="{_e(g.url)}" alt="{_e(g.alt)}" loading="lazy" decoding="async" '
-                'width="1280" height="720" referrerpolicy="no-referrer">'
+                f'<div class="gal-item"><img src="{_e(_resolve_render_image_src(g.url))}" alt="{_e(g.alt)}" '
+                'loading="lazy" decoding="async" width="1280" height="720" referrerpolicy="no-referrer"></div>'
                 for g in c.gallery_images
             )
-            parts.append(f'<div class="gallery">{imgs}</div>')
+            parts.append(f'<div class="{gal_cls}">{imgs}</div>')
 
         actions: list[str] = []
         if c.map_naver_url:
