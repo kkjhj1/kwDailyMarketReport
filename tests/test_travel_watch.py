@@ -3171,3 +3171,35 @@ def test_alert_card_discloses_general_fare_only_when_higher():
     tw = dict(watch, dep_time_from_min=540, dep_time_to_min=720)
     tw_card = build_watch_alert_card(tw, _dc_replace(base, general_fare_krw=262_000), res)
     assert "조건 내 실시간 최저가: <b>250,000원</b> (카드할인 기준 · 일반결제 262,000원)" in tw_card
+
+
+def test_alert_card_capture_timestamp_kst_optional():
+    res = CityCatalog(FlightEngine(live_naver=False).destinations).get("FUK")
+    watch = {"dest_code": "FUK", "target_price_krw": 300_000, "watch_mode": "FLEX", "horizon_months": 3}
+    deal = mk_live(price=250_000)
+    # default / explicit None: no timestamp line, no crash
+    assert "포착 시각" not in build_watch_alert_card(watch, deal, res)
+    assert "포착 시각" not in build_watch_alert_card(watch, deal, res, observed_at=None)
+    # tz-aware UTC -> converted to KST; naive -> assumed KST
+    utc = datetime(2026, 11, 24, 3, 30, tzinfo=timezone.utc)
+    assert "🕒 포착 시각: 11/24 12:30 KST" in build_watch_alert_card(watch, deal, res, observed_at=utc)
+    naive = datetime(2026, 11, 24, 12, 30)
+    card = build_watch_alert_card(watch, deal, res, kind="DAILY", observed_at=naive)
+    assert "🕒 포착 시각: 11/24 12:30 KST" in card
+    # core line: placed before the optional section and kept ahead of the footer
+    assert card.index("포착 시각") < card.index("결제 단계")
+
+
+def test_drop_and_daily_cards_carry_capture_timestamp(mem_db):
+    seed_recipient(mem_db, "ts")
+    mem_db.upsert_travel_watch("ts", "FUK", 150_000, watch_mode="FLEX", horizon_months=6,
+                               weekday_option="WEEKEND", notify_mode="DAILY")
+    sender = Recorder()
+    base = {"FUK": [mk_live(price=200_000)]}
+    res = WatchCheckEngine(mem_db, fetcher_from(base), sender=sender, now_fn=kst_clock(2026, 12, 2, 7, 30)).run_once()
+    assert res.daily_count == 1 and "[일일 브리핑]" in sender.calls[-1][1]
+    assert "🕒 포착 시각: 12/02 07:30 KST" in sender.calls[-1][1]
+    drop = {"FUK": [mk_live(price=200_000), mk_live(dep="2027-01-21", ret="2027-01-24", price=188_000)]}
+    res = WatchCheckEngine(mem_db, fetcher_from(drop), sender=sender, now_fn=kst_clock(2026, 12, 3, 18, 30)).run_once()
+    assert res.sent_count == 1 and "[특가 포착]" in sender.calls[-1][1]
+    assert "🕒 포착 시각: 12/03 18:30 KST" in sender.calls[-1][1]

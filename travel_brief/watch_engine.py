@@ -972,7 +972,7 @@ class WatchCheckEngine:
             text = build_watch_alert_card(
                 watch, deal, self.catalog.get(deal.destination_code), prev_seen,
                 kind="DROP", neighbor_deal=tip, scope_label=self._scope_label(watch), initial_price=initial,
-                reference_deal=reference,
+                reference_deal=reference, observed_at=kst_now,
             )
             markup = build_watch_alert_keyboard(watch["dest_code"], deal, include_list=True)
             self._send_and_finalize(watch, deal, claim, text, markup, result, kind="DROP")
@@ -1015,7 +1015,7 @@ class WatchCheckEngine:
         text = build_watch_alert_card(
             watch, best, self.catalog.get(best.destination_code), prev_seen,
             kind="DAILY", neighbor_deal=neighbor_best, scope_label=self._scope_label(watch), initial_price=initial,
-            reference_deal=reference,
+            reference_deal=reference, observed_at=kst_now,
         )
         markup = build_watch_alert_keyboard(watch["dest_code"], best, include_list=True)
         self._send_and_finalize(watch, best, claim, text, markup, result, kind="DAILY")
@@ -1161,6 +1161,7 @@ def build_watch_alert_card(
     scope_label: str = "",
     initial_price: Optional[int] = None,
     reference_deal: Optional[FlightDeal] = None,
+    observed_at: Optional[datetime] = None,
 ) -> str:
     """Single-screen decision card: headline, exact itinerary/times, short-stay traps, target / anchor /
     last-seen comparisons, N-night budget, verified ±1d tip, LCC baggage & far-horizon disclosures.
@@ -1214,6 +1215,9 @@ def build_watch_alert_card(
         core.append(f"🎯 내 목표가 {target:,}원 대비 <b>{saving:,}원({saving_pct:.1f}%)</b> 저렴")
     else:
         core.append(f"🎯 내 목표가 {target:,}원까지 {-saving:,}원 남음")
+    if observed_at is not None:
+        kst_dt = observed_at.astimezone(KST) if observed_at.tzinfo is not None else observed_at.replace(tzinfo=KST)
+        core.append(f"🕒 포착 시각: {kst_dt.strftime('%m/%d %H:%M')} KST")
 
     optional: list[str] = []
     if initial_price and int(initial_price) != price:
