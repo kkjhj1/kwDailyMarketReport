@@ -425,6 +425,25 @@ class ChungyakDatabase:
             rows = conn.execute(sql, (today.isoformat(), int(limit))).fetchall()
         return [self._row_to_notice(r) for r in rows]
 
+    def list_calendar_notices(
+        self, start: date, end: date, *, include_samples: bool = False
+    ) -> list[ChungyakNotice]:
+        """Notices with a receipt period overlapping [start, end] or a winner date inside it (KST dates).
+
+        Windowed query with no LIMIT: in-window notices are never silently dropped however large the table."""
+        s, e = start.isoformat(), end.isoformat()
+        sql = (
+            "SELECT * FROM chungyak_notices WHERE ("
+            "(receipt_start IS NOT NULL AND receipt_end IS NOT NULL AND receipt_start <= ? AND receipt_end >= ?)"
+            " OR (winner_date IS NOT NULL AND winner_date BETWEEN ? AND ?))"
+        )
+        if not include_samples:
+            sql += " AND is_sample = 0"
+        sql += " ORDER BY notice_key"
+        with self._read() as conn:
+            rows = conn.execute(sql, (e, s, s, e)).fetchall()
+        return [self._row_to_notice(r) for r in rows]
+
     # ------------------------------------------------------------------ profiles
     @staticmethod
     def _encode_profile_value(col: str, value: Any) -> Any:
