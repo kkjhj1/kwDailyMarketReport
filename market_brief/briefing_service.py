@@ -664,32 +664,54 @@ def _resolve_market_db(db=None):
     return None
 
 
-def open_manual_broadcast_job(db, bot_id: str, chat_ids: List[str], topic: Optional[str] = None) -> Optional[str]:
+class ManualLedgerError(RuntimeError):
+    """Raised by `open_manual_broadcast_job(..., fail_closed=True)` when the ledger job cannot be created."""
+
+
+def open_manual_broadcast_job(
+    db,
+    bot_id: str,
+    chat_ids: List[str],
+    topic: Optional[str] = None,
+    batch_key: Optional[str] = None,
+    force_reason: Optional[str] = None,
+    fail_closed: bool = False,
+) -> Optional[str]:
     """Creates a delivery_batch/delivery_job ledger entry for an admin manual broadcast.
-    Best-effort: ledger failures never block the actual dispatch. Returns job_id or None."""
+
+    Default (legacy) mode is best-effort: ledger failures never block the dispatch and return None.
+    With `fail_closed=True` any failure raises `ManualLedgerError` so callers never send without a ledger."""
     market_db = _resolve_market_db(db)
     if market_db is None or not chat_ids:
+        if fail_closed:
+            raise ManualLedgerError("발송 원장(DB)을 사용할 수 없거나 대상이 없습니다.")
         return None
     try:
         import uuid
         from market_brief.storage.models import Recipient
 
         now = datetime.now(KST)
-        batch_key = f"MANUAL:{bot_id}:{now.strftime('%Y%m%d%H%M%S')}:{uuid.uuid4().hex[:6]}"
-        acquired, _, job = market_db.acquire_batch_lease(
-            batch_key=batch_key,
+        key = batch_key or f"MANUAL:{bot_id}:{now.strftime('%Y%m%d%H%M%S')}:{uuid.uuid4().hex[:6]}"
+        acquired, reason, job = market_db.acquire_batch_lease(
+            batch_key=key,
             topic=(topic or bot_id).strip().upper(),
             kind="manual",
             scheduled_date=now.date().isoformat(),
             runner_id="admin_manual_broadcast",
-            force_reason=f"MANUAL_BROADCAST:{bot_id}",
+            force_reason=force_reason or f"MANUAL_BROADCAST:{bot_id}",
         )
         if not acquired or job is None:
+            if fail_closed:
+                raise ManualLedgerError(f"발송 원장 잠금 획득 실패: {reason}")
             return None
         market_db.snapshot_job_recipients(job.job_id, [Recipient(chat_id=str(c), name="") for c in chat_ids])
         return job.job_id
+    except ManualLedgerError:
+        raise
     except Exception as exc:
         logger.warning(f"Manual broadcast ledger open failed for {bot_id}: {exc}")
+        if fail_closed:
+            raise ManualLedgerError(f"발송 원장 생성 실패: {exc}") from exc
         return None
 
 
@@ -725,13 +747,251 @@ def finish_manual_broadcast_job(db, job_id: Optional[str], total: int, success: 
         logger.warning(f"Manual broadcast ledger completion failed ({job_id}): {exc}")
 
 
+_VALID_TIERS = ("WHITE", "GREEN", "RED", "BLACK")
+
+
+def _fetch_bot_subscribers(db, bot_id: str) -> List[Any]:
+    if hasattr(db, "get_bot_active_recipients"):
+        return list(db.get_bot_active_recipients(bot_id) or [])
+    if hasattr(db, "get_subscriptions_by_bot"):
+        return list(db.get_subscriptions_by_bot(bot_id, status="ACTIVE") or [])
+    return []
+
+
+def _user_tier_status_map(market_db, chat_ids: List[str]) -> Dict[str, Tuple[str, str]]:
+    """chat_id -> (tier, status) from `users` (missing users default to WHITE/ACTIVE)."""
+    out: Dict[str, Tuple[str, str]] = {}
+    if market_db is None or not chat_ids:
+        return out
+    try:
+        with market_db._connect() as conn:
+            for i in range(0, len(chat_ids), 500):
+                chunk = chat_ids[i:i + 500]
+                marks = ",".join("?" for _ in chunk)
+                for r in conn.execute(
+                    f"SELECT telegram_user_id, tier, status FROM users WHERE telegram_user_id IN ({marks})",
+                    tuple(chunk),
+                ).fetchall():
+                    out[str(r["telegram_user_id"])] = (
+                        str(r["tier"] or "WHITE").upper(),
+                        str(r["status"] or "ACTIVE").upper(),
+                    )
+    except Exception as exc:
+        logger.warning(f"User tier lookup failed: {exc}")
+    return out
+
+
+def resolve_broadcast_targets(
+    db,
+    bot_id: str,
+    target_tiers: Optional[List[str]] = None,
+    target_chat_ids: Optional[List[str]] = None,
+    source_job_id: Optional[str] = None,
+    include_unknown: bool = False,
+) -> Dict[str, Any]:
+    """Resolves the deduplicated, BLOCKED-excluded subscriber chat_ids for a targeted manual broadcast.
+
+    Filters compose as intersection: active subscribers ∩ tiers ∩ explicit chat_ids ∩ (source job FAILED
+    [+UNKNOWN only when `include_unknown`]). Read-only; never sends anything."""
+    market_db = _resolve_market_db(db)
+    subs = _fetch_bot_subscribers(db, bot_id) if db is not None else []
+    ordered: List[str] = []
+    seen: set = set()
+    sub_tier: Dict[str, str] = {}
+    for sub in subs:
+        cid = str(getattr(sub, "chat_id", None) or getattr(sub, "telegram_user_id", None) or "").strip()
+        if not cid or cid == "None" or cid in seen:
+            continue
+        seen.add(cid)
+        ordered.append(cid)
+        tag = str(getattr(sub, "group_tag", "") or "").upper()
+        if tag in _VALID_TIERS:
+            sub_tier[cid] = tag
+
+    info = _user_tier_status_map(market_db, ordered)
+    chat_ids = [c for c in ordered if info.get(c, ("", "ACTIVE"))[1] != "BLOCKED"]
+
+    tiers = [str(t).strip().upper() for t in (target_tiers or []) if str(t).strip()]
+    if tiers:
+        tier_set = set(tiers)
+        chat_ids = [c for c in chat_ids if (info.get(c, (sub_tier.get(c, "WHITE"), ""))[0] or "WHITE") in tier_set]
+
+    explicit = [str(c).strip() for c in (target_chat_ids or []) if str(c).strip()]
+    if explicit:
+        allow = set(explicit)
+        chat_ids = [c for c in chat_ids if c in allow]
+
+    if source_job_id:
+        statuses = {"FAILED", "UNKNOWN"} if include_unknown else {"FAILED"}
+        retry_set: set = set()
+        if market_db is not None:
+            for r in market_db.get_job_recipients(str(source_job_id)):
+                if str(r.get("status") or "").upper() in statuses:
+                    retry_set.add(str(r.get("chat_id")))
+        chat_ids = [c for c in chat_ids if c in retry_set]
+
+    tier_counts: Dict[str, int] = {t: 0 for t in _VALID_TIERS}
+    for c in chat_ids:
+        t = info.get(c, (sub_tier.get(c, "WHITE"), ""))[0] or "WHITE"
+        tier_counts[t] = tier_counts.get(t, 0) + 1
+    return {"chat_ids": chat_ids, "total_targets": len(chat_ids), "tier_counts": tier_counts}
+
+
+def _run_broadcast_worker(
+    db,
+    token: str,
+    job_id: Optional[str],
+    chat_ids: List[str],
+    content_html: str,
+    inline_keyboard: Optional[List[List[Dict[str, str]]]],
+) -> Dict[str, int]:
+    """Sends to each chat_id via SafeTelegramDispatcher, recording per-recipient results and finalizing the job."""
+    sent = failed = unknown = 0
+    try:
+        from travel_brief.channels.telegram import TelegramChannel
+        from travel_brief.channels.telegram_limiter import SafeTelegramDispatcher
+        tg = TelegramChannel(bot_token=token)
+        dispatcher = SafeTelegramDispatcher()
+        rm = {"inline_keyboard": inline_keyboard} if inline_keyboard else None
+        for chat_id in chat_ids:
+            try:
+                status, msg_id, err = dispatcher.send_text_to_recipient(
+                    tg=tg, chat_id=chat_id, text=content_html, parse_mode="HTML", reply_markup=rm
+                )
+                if status == "SENT":
+                    sent += 1
+                elif status == "UNKNOWN":
+                    unknown += 1
+                else:
+                    failed += 1
+                record_manual_broadcast_result(db, job_id, chat_id, status, provider_msg_id=msg_id, error_detail=err)
+            except Exception as exc:
+                failed += 1
+                record_manual_broadcast_result(db, job_id, chat_id, "FAILED", error_detail=str(exc))
+        finish_manual_broadcast_job(db, job_id, total=len(chat_ids), success=sent, fail=failed, unknown=unknown)
+    except Exception as exc:
+        logger.error(f"Broadcast worker failed (job={job_id}): {exc}")
+        market_db = _resolve_market_db(db)
+        if market_db is not None and job_id:
+            try:
+                market_db.fail_job(job_id, str(exc))
+            except Exception:
+                pass
+        raise
+    return {"sent": sent, "failed": failed, "unknown": unknown}
+
+
+def _send_targeted_broadcast(
+    bot_id: str,
+    token: str,
+    content_html: str,
+    inline_keyboard: Optional[List[List[Dict[str, str]]]],
+    db,
+    target_tiers: Optional[List[str]],
+    target_chat_ids: Optional[List[str]],
+    async_mode: bool,
+    source_job_id: Optional[str],
+    include_unknown: bool,
+) -> Dict[str, Any]:
+    market_db = _resolve_market_db(db)
+    if market_db is None:
+        return {"success": False, "error": "발송 원장(DB)을 사용할 수 없습니다."}
+
+    active = market_db.get_active_manual_job_for_bot(bot_id)
+    if active:
+        return {
+            "success": False,
+            "conflict": True,
+            "active_job_id": active.get("job_id"),
+            "error": f"봇 [{bot_id}]의 수동 발송 잡({active.get('job_id')})이 이미 진행 중입니다.",
+        }
+    if source_job_id and market_db.has_manual_retry_for_source(source_job_id):
+        return {"success": False, "conflict": True, "error": "이미 이 잡에 대한 1회 재발송이 실행되었습니다."}
+
+    resolved = resolve_broadcast_targets(
+        db, bot_id,
+        target_tiers=target_tiers, target_chat_ids=target_chat_ids,
+        source_job_id=source_job_id, include_unknown=include_unknown,
+    )
+    chat_ids = resolved["chat_ids"]
+    if not chat_ids:
+        return {
+            "success": True,
+            "bot_id": bot_id,
+            "job_id": None,
+            "total_targets": 0,
+            "sent_count": 0,
+            "failed_count": 0,
+            "tier_counts": resolved["tier_counts"],
+            "message": "조건에 맞는 발송 대상이 없습니다. (발송 0건)",
+        }
+
+    topic = None
+    subs = _fetch_bot_subscribers(db, bot_id)
+    if subs:
+        topic = getattr(subs[0], "subscribed_topics", None)
+    try:
+        job_id = open_manual_broadcast_job(
+            db, bot_id, chat_ids, topic=topic or bot_id,
+            batch_key=f"MANUAL_RETRY:{source_job_id}" if source_job_id else None,
+            fail_closed=True,
+        )
+    except ManualLedgerError as exc:
+        return {"success": False, "bot_id": bot_id, "error": f"발송 원장 생성 실패로 발송을 중단했습니다: {exc}"}
+    if not job_id:
+        return {"success": False, "bot_id": bot_id, "error": "발송 원장 생성 실패로 발송을 중단했습니다."}
+    market_db.mark_job_running(job_id)
+
+    if async_mode:
+        def _bg() -> None:
+            try:
+                _run_broadcast_worker(db, token, job_id, chat_ids, content_html, inline_keyboard)
+            except Exception:
+                pass
+
+        threading.Thread(target=_bg, name=f"broadcast-{job_id}", daemon=True).start()
+        return {
+            "success": True,
+            "async": True,
+            "bot_id": bot_id,
+            "job_id": job_id,
+            "total_targets": len(chat_ids),
+            "tier_counts": resolved["tier_counts"],
+            "message": f"🚀 총 {len(chat_ids)}명 대상 발송을 시작했습니다. 진행률은 발송 이력에서 확인하세요.",
+        }
+
+    try:
+        counts = _run_broadcast_worker(db, token, job_id, chat_ids, content_html, inline_keyboard)
+    except Exception as e:
+        return {"success": False, "bot_id": bot_id, "job_id": job_id, "error": f"브로드캐스트 발송 실패: {e}"}
+    failed_total = counts["failed"] + counts["unknown"]
+    return {
+        "success": True,
+        "bot_id": bot_id,
+        "job_id": job_id,
+        "total_targets": len(chat_ids),
+        "sent_count": counts["sent"],
+        "failed_count": failed_total,
+        "tier_counts": resolved["tier_counts"],
+        "message": f"🚀 총 {len(chat_ids)}명 중 {counts['sent']}명에게 안전하게 발송을 완료했습니다. (실패: {failed_total}건)",
+    }
+
+
 def send_bot_broadcast_message(
     bot_id: str,
     content_html: str,
     inline_keyboard: Optional[List[List[Dict[str, str]]]] = None,
     db=None,
+    target_tiers: Optional[List[str]] = None,
+    target_chat_ids: Optional[List[str]] = None,
+    async_mode: bool = False,
+    source_job_id: Optional[str] = None,
+    include_unknown: bool = False,
 ) -> Dict[str, Any]:
-    """Dispatches briefing message to all active subscribers using SafeTelegramDispatcher."""
+    """Dispatches briefing message to all active subscribers using SafeTelegramDispatcher.
+
+    Legacy call (no targeting/async args) keeps the original behavior. Targeted / async / retry calls go through
+    the guarded path: active-job conflict (409), one-shot MANUAL_RETRY guard, fail-closed ledger, RUNNING mark."""
     token, _ = get_bot_token_and_chat(bot_id, db=db)
     if not token:
         return {
@@ -741,6 +1001,26 @@ def send_bot_broadcast_message(
 
     if db is None:
         return {"success": False, "error": "데이터베이스 연결이 필요합니다."}
+
+    if target_tiers or target_chat_ids or source_job_id or async_mode:
+        return _send_targeted_broadcast(
+            bot_id, token, content_html, inline_keyboard, db,
+            target_tiers, target_chat_ids, bool(async_mode), source_job_id, bool(include_unknown),
+        )
+
+    _legacy_market_db = _resolve_market_db(db)
+    if _legacy_market_db is not None and hasattr(_legacy_market_db, "get_active_manual_job_for_bot"):
+        try:
+            active = _legacy_market_db.get_active_manual_job_for_bot(bot_id)
+        except Exception:
+            active = None
+        if active:
+            return {
+                "success": False,
+                "conflict": True,
+                "active_job_id": active.get("job_id"),
+                "error": f"봇 [{bot_id}]의 수동 발송 잡({active.get('job_id')})이 이미 진행 중입니다.",
+            }
 
     # Fetch active subscriptions
     if hasattr(db, "get_bot_active_recipients"):

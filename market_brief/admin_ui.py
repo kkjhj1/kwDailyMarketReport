@@ -1811,6 +1811,38 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     .sched-badge.ok { background: #d1fae5; color: #047857; }
     .sched-msg-warn { color: #b45309; }
     .sched-msg-err { color: #b91c1c; font-weight: 700; }
+
+    /* 📡 Delivery monitor KPI cards + Dispatch Studio targeting (360px-safe, 44px touch targets) */
+    .dm-card { padding: 12px 14px; min-width: 0; }
+    .dm-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; min-width: 0; }
+    .dm-title { font-size: 14px; font-weight: 800; min-width: 0; overflow-wrap: anywhere; }
+    .dm-kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0; }
+    @media (min-width: 720px) { .dm-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+    .dm-kpi { min-height: 44px; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-sub, #f8fafc); cursor: pointer; text-align: left; font: inherit; color: inherit; overflow-wrap: anywhere; }
+    .dm-kpi.alert { border-color: #fecaca; background: #fef2f2; }
+    .dm-kpi-label { font-size: 11.5px; font-weight: 700; color: var(--text-muted); }
+    .dm-kpi-val { font-size: 17px; font-weight: 800; }
+    .dm-alert-banner { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 12.5px; font-weight: 700; overflow-wrap: anywhere; }
+    .dm-touch { min-height: 44px; min-width: 44px; }
+    .dm-filter-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; min-width: 0; }
+    .dm-filter-row select { min-height: 44px; min-width: 0; width: 100%; }
+    .dm-feed-label { font-size: 13px; font-weight: 800; margin: 14px 0 8px; }
+    .bf-target-box { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 10px; min-width: 0; }
+    .bf-chip-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; min-width: 0; }
+    .bf-chip { min-height: 44px; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border-dark, #cbd5e1); border-radius: 10px; font-size: 13px; font-weight: 700; cursor: pointer; background: #fff; overflow-wrap: anywhere; }
+    .bf-chip input { width: 18px; height: 18px; flex: 0 0 auto; }
+    .bf-target-count { margin-top: 8px; font-size: 12.5px; font-weight: 700; color: #0f172a; overflow-wrap: anywhere; }
+    .bf-retry-badge { margin-bottom: 8px; padding: 8px 10px; border-radius: 8px; background: #eff6ff; color: #1d4ed8; font-size: 12.5px; font-weight: 700; overflow-wrap: anywhere; }
+    .bf-warn { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: #fffbeb; color: #b45309; font-size: 12px; font-weight: 700; overflow-wrap: anywhere; }
+    .bf-edit-area { width: 100%; min-height: 160px; margin-top: 8px; font-family: ui-monospace, monospace; font-size: 12px; box-sizing: border-box; }
+    .bf-progress { height: 10px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin-top: 8px; }
+    .bf-progress-bar { height: 100%; width: 0; background: var(--primary, #2563eb); transition: width 0.3s ease; }
+    .bf-progress-text { margin-top: 6px; font-size: 12px; font-weight: 700; color: #334155; overflow-wrap: anywhere; }
+    .jd-actions { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 10px; min-width: 0; }
+    .jd-btn-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 8px; margin-top: 8px; min-width: 0; }
+    .jd-btn-grid .btn { min-height: 44px; min-width: 0; white-space: normal; }
+    .jd-pick { width: 22px; height: 22px; min-width: 22px; margin-right: 6px; vertical-align: middle; }
+    .jd-pick-label { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; cursor: pointer; }
   </style>
 </head>
 <body>
@@ -2058,6 +2090,16 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <!-- TAB 3: CLEAN DASHBOARD & OPERATIONS                                 -->
     <!-- =================================================================== -->
     <section id="pane-dashboard" class="tab-pane">
+      <!-- 24h Delivery Monitoring KPI & Alert Card -->
+      <div class="card dm-card" style="margin-bottom:12px;">
+        <div class="dm-head">
+          <span class="dm-title">📡 24h 발송 모니터링</span>
+          <button type="button" class="btn btn-sm dm-touch" data-dm-action="refresh" data-dm-host="dashboard">🔃</button>
+        </div>
+        <div id="dmKpiDashboard" class="dm-kpi-grid"><div class="hist-meta">불러오는 중...</div></div>
+        <div id="dmAlertDashboard"></div>
+      </div>
+
       <!-- 1-Row 3-Stat Compact KPI Card -->
       <div class="card" style="margin-bottom:12px; padding:12px 18px;">
         <div class="kpi-compact-strip">
@@ -2125,6 +2167,15 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           </div>
         </div>
 
+        <div class="dm-card" style="border:1px solid var(--border); border-radius:10px; margin-bottom:12px;">
+          <div class="dm-head">
+            <span class="dm-title">📡 24h 발송 모니터링</span>
+            <button type="button" class="btn btn-sm dm-touch" data-dm-action="refresh" data-dm-host="history">🔃</button>
+          </div>
+          <div id="dmKpiHistory" class="dm-kpi-grid"><div class="hist-meta">불러오는 중...</div></div>
+          <div id="dmAlertHistory"></div>
+        </div>
+
         <div class="hist-subtabs">
           <button class="hist-subtab-btn active" data-subpane="dispatch" onclick="switchHistorySubpane('dispatch')">📨 봇 발송 이력</button>
           <button class="hist-subtab-btn" data-subpane="audit" onclick="switchHistorySubpane('audit')">👥 플랫폼 감사 이력</button>
@@ -2136,6 +2187,23 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           <div class="hist-filter-bar">
             <span style="font-size:12px; color:var(--text-muted);">최근 발송 50건</span>
             <button class="btn btn-sm hist-touch" onclick="loadDispatchHistory()">🔃 새로고침</button>
+          </div>
+          <div class="dm-filter-row">
+            <select id="dispatchBotFilter" class="form-select" aria-label="봇별 필터">
+              <option value="">전체 봇</option>
+              <option value="brief_bot">📈 시황</option>
+              <option value="travel_bot">✈️ 여행</option>
+              <option value="admission_bot">🎓 입시</option>
+              <option value="silver_bot">👵 실버케어</option>
+              <option value="kids_bot">👶 자녀</option>
+              <option value="yolo_bot">🏄 욜로</option>
+              <option value="chungyak_bot">🏠 청약</option>
+              <option value="menu_bot">🧭 메뉴봇</option>
+            </select>
+            <select id="dispatchStatusFilter" class="form-select" aria-label="상태 필터">
+              <option value="">전체</option>
+              <option value="failures">🚨 실패·부분실패만</option>
+            </select>
           </div>
           <div class="table-wrap">
             <table class="hist-table">
@@ -2154,6 +2222,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               </tbody>
             </table>
           </div>
+          <div class="dm-feed-label" id="dmFailureFeedAnchor">🚨 최근 발송 오류 통합 피드 <span class="hist-meta">(24h · 정기/수동 + 시황·여행 맞춤 + 청약)</span></div>
+          <div id="dmFailureFeed" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
         </div>
 
         <!-- Sub-pane: Platform Audit Logs -->
@@ -2392,6 +2462,11 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           데이터 생성 중...
         </div>
         <div id="bfPreviewButtons" style="display:flex; gap:6px; margin-top:8px; flex-wrap:wrap;"></div>
+        <button type="button" class="btn btn-sm btn-outline dm-touch" id="bfEditToggle" data-bf-action="toggle-edit" style="margin-top:8px;">✏️ 메시지 직접 편집</button>
+        <div id="bfEditWrap" hidden>
+          <textarea id="bfEditHtml" class="form-textarea bf-edit-area" spellcheck="false" aria-label="텔레그램 HTML 편집"></textarea>
+          <div class="hist-meta">허용 태그: b, strong, i, em, u, ins, s, strike, del, code, pre, a(http/https/tg 링크), blockquote · 그 외 태그·속성은 자동 제거됩니다.</div>
+        </div>
       </div>
 
       <!-- STEP 3: DISPATCH ACTIONS -->
@@ -2399,13 +2474,35 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         <div style="font-size:12px; font-weight:800; color:var(--text-muted); margin-bottom:8px;">
           3단계: 안전 발송 실행
         </div>
+        <div class="bf-target-box" id="bfTargetBox">
+          <div style="font-size:12px; font-weight:800; margin-bottom:6px;">🎯 발송 대상 선택</div>
+          <div id="bfRetryBadge" class="bf-retry-badge" hidden></div>
+          <div id="bfTargetModeBox">
+            <div class="bf-chip-grid">
+              <label class="bf-chip"><input type="radio" name="bfTargetMode" value="all" data-bf-target-mode checked /> 전체 활성 구독자</label>
+              <label class="bf-chip"><input type="radio" name="bfTargetMode" value="tiers" data-bf-target-mode /> 등급 선택 발송</label>
+            </div>
+            <div id="bfTierBox" class="bf-chip-grid" style="margin-top:6px;" hidden>
+              <label class="bf-chip"><input type="checkbox" value="WHITE" data-bf-tier /> ⚪ WHITE</label>
+              <label class="bf-chip"><input type="checkbox" value="GREEN" data-bf-tier /> 🟢 GREEN</label>
+              <label class="bf-chip"><input type="checkbox" value="RED" data-bf-tier /> 🔴 RED</label>
+              <label class="bf-chip"><input type="checkbox" value="BLACK" data-bf-tier /> ⚫ BLACK</label>
+            </div>
+          </div>
+          <div id="bfTargetCount" class="bf-target-count">예상 발송 대상: -</div>
+          <div id="bfUnknownWarn" class="bf-warn" hidden>⚠️ UNKNOWN(전송 여부 불확실) 수신자가 포함되어 있습니다. 이미 메시지를 받은 사용자에게 중복 발송될 수 있습니다.</div>
+        </div>
         <div class="dispatch-actions-grid">
           <button class="btn btn-dark" onclick="dispatchBriefingTest()" style="padding:10px;">
             📱 관리자 나에게만 테스트 발송 (1건)
           </button>
-          <button class="btn btn-primary" onclick="dispatchBriefingSubscribers()" style="padding:10px;">
-            🚀 전체 활성 구독자 일괄 발송 (<span id="bfSubCountText">0</span>명)
+          <button class="btn btn-primary" onclick="dispatchBriefingSubscribers()" style="padding:10px;" id="bfSubDispatchBtn">
+            🚀 <span id="bfSubBtnLabel">전체 활성 구독자 일괄 발송</span> (<span id="bfSubCountText">0</span>명)
           </button>
+        </div>
+        <div id="bfProgressWrap" hidden>
+          <div class="bf-progress"><div class="bf-progress-bar" id="bfProgressBar"></div></div>
+          <div class="bf-progress-text" id="bfProgressText"></div>
         </div>
         <div style="font-size:11.5px; color:#64748b; margin-top:8px;">
           💡 <strong>테스트 발송 권장:</strong> 관리자 텔레그램으로 먼저 1건 전송하여 스마트폰 앱에서 서식과 버튼 링크가 깨지지 않는지 확인한 후 전체 발송을 실행하세요.
@@ -2560,6 +2657,23 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         <button class="btn btn-sm hist-close-btn" onclick="closeModal('jobDetailModal')" aria-label="닫기">✕</button>
       </div>
       <div id="jobDetailSummary" style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px; overflow-wrap:anywhere;"></div>
+      <div id="jobDetailActions" class="jd-actions" hidden>
+        <label class="bf-chip"><input type="checkbox" id="jdIncludeUnknown" data-jd-include-unknown /> ⚠️ UNKNOWN도 재발송 대상에 포함</label>
+        <div id="jdUnknownWarn" class="bf-warn" hidden>⚠️ UNKNOWN은 실제로 전송됐을 수 있습니다. 포함 시 중복 수신이 발생할 수 있으니 신중히 선택하세요.</div>
+        <div class="jd-btn-grid">
+          <button type="button" class="btn btn-primary" data-jd-action="retry">🔁 실패자 선택 재발송 (<span id="jdRetryCount">0</span>명)</button>
+          <button type="button" class="btn btn-outline" data-jd-action="blocked">🚫 차단 유저 일괄 정리 (<span id="jdBlockedCount">0</span>명)</button>
+        </div>
+        <div id="jdBlockedPanel" hidden style="margin-top:8px;">
+          <div class="bf-chip-grid">
+            <label class="bf-chip"><input type="radio" name="jdBlockedAction" value="UNSUBSCRIBE_BOT" data-jd-blocked-action checked /> 이 봇 구독 해지</label>
+            <label class="bf-chip"><input type="radio" name="jdBlockedAction" value="BLOCK_USER" data-jd-blocked-action /> 전체 차단 (모든 봇)</label>
+          </div>
+          <div class="jd-btn-grid">
+            <button type="button" class="btn btn-dark" data-jd-action="blocked-apply">선택한 조치 실행 (텔레그램 발송 없음)</button>
+          </div>
+        </div>
+      </div>
       <div id="jobDetailList" class="hist-card-list"></div>
     </div>
   </div>
@@ -3973,13 +4087,245 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       toast('⛔ 저장 실패 [' + st + '] ' + msg);
     }
 
-    async function openBriefingModal(botId) {
-      const bot = S.bots.find(b => b.bot_id === botId);
-      if (!bot) return;
+    // ---------------------------------------------------------------------
+    // 🎯 Dispatch Studio: targeting / editing / async progress
+    //   New elements use data-* + delegated addEventListener (no inline handlers), esc() for all values.
+    // ---------------------------------------------------------------------
+    const BF = { retry: null, edited: false, pollTimer: null, previewSeq: 0, previewTimer: null };
+    const TG_ALLOWED_TAGS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'INS', 'S', 'STRIKE', 'DEL', 'CODE', 'PRE', 'A', 'BLOCKQUOTE']);
+    const TG_DROP_TAGS = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'TEMPLATE', 'NOSCRIPT', 'SVG', 'MATH', 'LINK', 'META']);
+
+    function isSafeTgHref(href) {
+      const h = String(href || '').trim().toLowerCase();
+      return h.indexOf('http://') === 0 || h.indexOf('https://') === 0 || h.indexOf('tg://') === 0;
+    }
+
+    // Strict Telegram allowlist sanitizer: unknown tags are unwrapped (text kept), dangerous tags dropped,
+    // every attribute removed except a safe http(s)/tg href on <a>. Parsing happens in an inert <template>.
+    function sanitizeTelegramHtml(raw) {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = String(raw || '');
+      const out = document.createElement('div');
+      const walk = (src, dst) => {
+        Array.from(src.childNodes).forEach(n => {
+          if (n.nodeType === 3) { dst.appendChild(document.createTextNode(n.nodeValue)); return; }
+          if (n.nodeType !== 1) return;
+          const tag = String(n.tagName || '').toUpperCase();
+          if (TG_DROP_TAGS.has(tag)) return;
+          if (!TG_ALLOWED_TAGS.has(tag)) { walk(n, dst); return; }
+          const el = document.createElement(tag.toLowerCase());
+          if (tag === 'A') {
+            const href = n.getAttribute('href') || '';
+            if (isSafeTgHref(href)) {
+              el.setAttribute('href', href.trim());
+              el.setAttribute('target', '_blank');
+              el.setAttribute('rel', 'noopener noreferrer');
+            }
+          }
+          walk(n, el);
+          dst.appendChild(el);
+        });
+      };
+      walk(tpl.content, out);
+      return out.innerHTML;
+    }
+
+    // Telegram-safe outbound HTML (sanitized; browser-only entities like &nbsp; normalized to numeric form).
+    function telegramOutboundHtml(raw) {
+      return sanitizeTelegramHtml(raw)
+        .split(' target="_blank" rel="noopener noreferrer"').join('')
+        .split('&nbsp;').join('&#160;');
+    }
+
+    function bfSelectedTiers() {
+      return Array.from(document.querySelectorAll('#bfTierBox [data-bf-tier]')).filter(c => c.checked).map(c => c.value);
+    }
+
+    function bfTargetMode() {
+      const r = document.querySelector('input[name="bfTargetMode"]:checked');
+      return r ? r.value : 'all';
+    }
+
+    function bfTargetPayload() {
+      if (BF.retry) {
+        return {
+          source_job_id: BF.retry.sourceJobId,
+          target_chat_ids: BF.retry.targetChatIds,
+          include_unknown: !!BF.retry.includeUnknown,
+        };
+      }
+      if (bfTargetMode() === 'tiers') return { target_tiers: bfSelectedTiers() };
+      return {};
+    }
+
+    function scheduleTargetPreview() {
+      clearTimeout(BF.previewTimer);
+      BF.previewTimer = setTimeout(refreshTargetPreview, 200);
+    }
+
+    async function refreshTargetPreview() {
+      const bid = document.getElementById('bfBotId').value;
+      const countEl = document.getElementById('bfTargetCount');
+      if (!bid || !countEl) return;
+      const payload = bfTargetPayload();
+      if (!BF.retry && bfTargetMode() === 'tiers' && (!payload.target_tiers || payload.target_tiers.length === 0)) {
+        countEl.textContent = '예상 발송 대상: 0명 (등급을 1개 이상 선택하세요)';
+        document.getElementById('bfSubCountText').textContent = '0';
+        return;
+      }
+      const seq = ++BF.previewSeq;
+      countEl.textContent = '예상 발송 대상 계산 중...';
+      try {
+        const res = await req(`/api/platform/bots/${encodeURIComponent(bid)}/target-preview`, { method: 'POST', body: payload });
+        if (seq !== BF.previewSeq) return;
+        const tc = res.tier_counts || {};
+        const parts = ['WHITE', 'GREEN', 'RED', 'BLACK'].filter(t => Number(tc[t] || 0) > 0).map(t => `${t} ${Number(tc[t] || 0)}`);
+        countEl.textContent = `예상 발송 대상: ${Number(res.total_targets || 0)}명` + (parts.length ? ` (${parts.join(' · ')})` : '');
+        document.getElementById('bfSubCountText').textContent = String(Number(res.total_targets || 0));
+      } catch (e) {
+        if (seq !== BF.previewSeq) return;
+        countEl.textContent = '예상 발송 대상 계산 실패: ' + e.message;
+      }
+    }
+
+    function bfRenderPreviewFromHtml(raw) {
+      document.getElementById('bfPreviewBox').innerHTML = sanitizeTelegramHtml(raw);
+    }
+
+    function bfStopPolling() {
+      if (BF.pollTimer) { clearTimeout(BF.pollTimer); BF.pollTimer = null; }
+    }
+
+    function bfShowProgress(job, fallbackTotal) {
+      const wrap = document.getElementById('bfProgressWrap');
+      const bar = document.getElementById('bfProgressBar');
+      const txt = document.getElementById('bfProgressText');
+      if (!wrap || !bar || !txt) return;
+      wrap.hidden = false;
+      const total = Number((job && job.total_targets) || fallbackTotal || 0);
+      const ok = Number((job && job.success_count) || 0);
+      const fail = Number((job && job.fail_count) || 0);
+      const unk = Number((job && job.unknown_count) || 0);
+      const done = ok + fail + unk;
+      const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+      bar.style.width = pct + '%';
+      const st = String((job && job.status) || 'RUNNING').toUpperCase();
+      txt.textContent = `${st} · ${done}/${total} (${pct}%) · 성공 ${ok} · 실패 ${fail} · UNKNOWN ${unk}`;
+    }
+
+    function bfPollJob(jobId, total) {
+      bfStopPolling();
+      const startedAt = Date.now();
+      const tick = async () => {
+        try {
+          const res = await req(`/api/history/${encodeURIComponent(jobId)}/details`);
+          const job = res.job || {};
+          bfShowProgress(job, total);
+          const st = String(job.status || '').toUpperCase();
+          if (['SENT', 'PARTIAL', 'FAILED', 'UNKNOWN'].includes(st)) {
+            BF.pollTimer = null;
+            toast(`📨 발송 완료: ${st} · 성공 ${Number(job.success_count || 0)} / 전체 ${Number(job.total_targets || total || 0)}`);
+            if (S.activeTab === 'history') loadDispatchHistory();
+            return;
+          }
+        } catch (e) {
+          document.getElementById('bfProgressText').textContent = '진행률 조회 실패: ' + e.message;
+        }
+        if (Date.now() - startedAt > 30 * 60 * 1000) { BF.pollTimer = null; return; }
+        BF.pollTimer = setTimeout(tick, 1200);
+      };
+      BF.pollTimer = setTimeout(tick, 600);
+    }
+
+    function bfResetStudio(opts) {
+      bfStopPolling();
+      BF.retry = (opts && opts.sourceJobId) ? {
+        sourceJobId: String(opts.sourceJobId),
+        targetChatIds: Array.isArray(opts.targetChatIds) ? opts.targetChatIds.map(String) : [],
+        includeUnknown: !!opts.includeUnknown,
+      } : null;
+      BF.edited = false;
+      document.getElementById('bfEditWrap').hidden = true;
+      document.getElementById('bfEditHtml').value = '';
+      document.getElementById('bfEditToggle').textContent = '✏️ 메시지 직접 편집';
+      document.getElementById('bfProgressWrap').hidden = true;
+      document.getElementById('bfProgressBar').style.width = '0';
+      document.getElementById('bfProgressText').textContent = '';
+      const allRadio = document.querySelector('input[name="bfTargetMode"][value="all"]');
+      if (allRadio) allRadio.checked = true;
+      document.querySelectorAll('#bfTierBox [data-bf-tier]').forEach(c => { c.checked = false; });
+      document.getElementById('bfTierBox').hidden = true;
+      const badge = document.getElementById('bfRetryBadge');
+      const modeBox = document.getElementById('bfTargetModeBox');
+      const warn = document.getElementById('bfUnknownWarn');
+      if (BF.retry) {
+        badge.hidden = false;
+        badge.textContent = `🔁 실패자 재발송 모드 · 원본 잡 ${BF.retry.sourceJobId} · 선택 ${BF.retry.targetChatIds.length}명 (잡당 1회만 허용)`;
+        modeBox.hidden = true;
+        warn.hidden = !BF.retry.includeUnknown;
+        document.getElementById('bfSubBtnLabel').textContent = '실패자 재발송';
+      } else {
+        badge.hidden = true;
+        badge.textContent = '';
+        modeBox.hidden = false;
+        warn.hidden = true;
+        document.getElementById('bfSubBtnLabel').textContent = '전체 활성 구독자 일괄 발송';
+      }
+    }
+
+    (function bindDispatchStudioUi() {
+      const modal = document.getElementById('briefingModal');
+      if (!modal) return;
+      modal.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-bf-action]');
+        if (!btn) return;
+        if (btn.dataset.bfAction === 'toggle-edit') {
+          const wrap = document.getElementById('bfEditWrap');
+          const ta = document.getElementById('bfEditHtml');
+          const opening = wrap.hidden;
+          wrap.hidden = !opening;
+          btn.textContent = opening ? '👁️ 편집 닫기 (미리보기 유지)' : '✏️ 메시지 직접 편집';
+          if (opening && !BF.edited) ta.value = (currentBriefingData && currentBriefingData.content_html) || '';
+          if (opening) ta.focus();
+        }
+      });
+      modal.addEventListener('input', (ev) => {
+        if (ev.target && ev.target.id === 'bfEditHtml') {
+          BF.edited = true;
+          const raw = ev.target.value;
+          bfRenderPreviewFromHtml(raw);
+          if (currentBriefingData) currentBriefingData.content_html = telegramOutboundHtml(raw);
+        }
+      });
+      modal.addEventListener('change', (ev) => {
+        const t = ev.target;
+        if (!t) return;
+        if (t.hasAttribute('data-bf-target-mode')) {
+          document.getElementById('bfTierBox').hidden = bfTargetMode() !== 'tiers';
+          document.getElementById('bfSubBtnLabel').textContent = bfTargetMode() === 'tiers' ? '선택 등급 구독자 발송' : '전체 활성 구독자 일괄 발송';
+          scheduleTargetPreview();
+        } else if (t.hasAttribute('data-bf-tier')) {
+          scheduleTargetPreview();
+        }
+      });
+    })();
+
+    async function openBriefingModal(botId, opts = null) {
+      let bot = S.bots.find(b => b.bot_id === botId);
+      if (!bot && opts && opts.sourceJobId) {
+        try {
+          const bRes = await req('/api/platform/bots');
+          S.bots = bRes.bots || [];
+          bot = S.bots.find(b => b.bot_id === botId);
+        } catch (e) { /* handled below */ }
+      }
+      if (!bot) { if (opts && opts.sourceJobId) toast('재발송 대상 봇을 찾을 수 없습니다: ' + botId); return; }
       document.getElementById('bfBotId').value = botId;
       document.getElementById('bfModalTitle').textContent = `🚀 [${bot.name}] 정규 브리핑 생성 & 발송 센터`;
       document.getElementById('bfSubCountText').textContent = bot.active_subscribers || 0;
       document.getElementById('bfCustomText').value = '';
+      bfResetStudio(opts);
+      refreshTargetPreview();
 
       try {
         const pRes = await req(`/api/platform/bots/${botId}/presets`);
@@ -4015,7 +4361,9 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         });
         currentBriefingData = res;
         document.getElementById('bfGeneratedAt').textContent = `생성시각: ${res.generated_at}`;
-        document.getElementById('bfPreviewBox').innerHTML = res.content_html;
+        bfRenderPreviewFromHtml(res.content_html);
+        BF.edited = false;
+        document.getElementById('bfEditHtml').value = res.content_html || '';
 
         const btnBox = document.getElementById('bfPreviewButtons');
         if (res.inline_keyboard && res.inline_keyboard.length > 0) {
@@ -4060,21 +4408,45 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         return;
       }
       const subCount = document.getElementById('bfSubCountText').textContent;
-      if (!confirm(`정말로 활성 구독자 (${subCount}명) 전체에게 이 정규 브리핑을 발송하시겠습니까?`)) return;
+      const targeting = bfTargetPayload();
+      if (!BF.retry && bfTargetMode() === 'tiers' && (!targeting.target_tiers || targeting.target_tiers.length === 0)) {
+        alert('발송할 등급을 1개 이상 선택하세요.');
+        return;
+      }
+      let confirmMsg = `정말로 활성 구독자 (${subCount}명) 전체에게 이 정규 브리핑을 발송하시겠습니까?`;
+      if (BF.retry) {
+        confirmMsg = `원본 잡 ${BF.retry.sourceJobId}의 실패자 ${subCount}명에게 재발송하시겠습니까? (잡당 1회만 허용)`;
+        if (BF.retry.includeUnknown) confirmMsg += '\\n\\n⚠️ UNKNOWN 수신자가 포함되어 중복 수신이 발생할 수 있습니다.';
+      } else if (targeting.target_tiers) {
+        confirmMsg = `선택 등급(${targeting.target_tiers.join(', ')}) 구독자 ${subCount}명에게 발송하시겠습니까?`;
+      }
+      if (!confirm(confirmMsg)) return;
 
+      const btn = document.getElementById('bfSubDispatchBtn');
+      if (btn) btn.disabled = true;
       try {
-        toast('🚀 구독자들에게 안전 발송 중...');
-        const res = await req(`/api/platform/bots/${bid}/dispatch-subscribers`, {
+        toast('🚀 구독자 발송 잡을 생성 중...');
+        const content = BF.edited ? telegramOutboundHtml(document.getElementById('bfEditHtml').value) : currentBriefingData.content_html;
+        const res = await req(`/api/platform/bots/${encodeURIComponent(bid)}/dispatch-subscribers`, {
           method: 'POST',
           body: {
-            content_html: currentBriefingData.content_html,
-            inline_keyboard: currentBriefingData.inline_keyboard
+            content_html: content,
+            inline_keyboard: currentBriefingData.inline_keyboard,
+            async_mode: true,
+            ...targeting,
           }
         });
-        alert(res.message || '✅ 구독자 발송 완료!');
-        closeModal('briefingModal');
+        if (res.async && res.job_id) {
+          toast(res.message || '🚀 발송을 시작했습니다.');
+          bfShowProgress({ status: 'RUNNING', total_targets: res.total_targets }, res.total_targets);
+          bfPollJob(res.job_id, res.total_targets);
+        } else {
+          alert(res.message || '✅ 구독자 발송 완료!');
+        }
       } catch (e) {
         alert('구독자 발송 실패: ' + e.message);
+      } finally {
+        if (btn) btn.disabled = false;
       }
     }
 
@@ -4167,6 +4539,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     // TAB 3: DASHBOARD
     // =========================================================================
     async function loadDashboard() {
+      loadDeliveryMonitor('dashboard');
       try {
         const [ov, setRes] = await Promise.all([
           req('/api/platform/overview'),
@@ -4603,8 +4976,15 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
 
     async function loadDispatchHistory() {
       const tbody = document.getElementById('dispatchHistoryBody');
+      loadDeliveryMonitor('history');
       try {
-        const jobs = await req('/api/history?limit=50');
+        const hp = new URLSearchParams();
+        hp.set('limit', '50');
+        const botF = document.getElementById('dispatchBotFilter');
+        const stF = document.getElementById('dispatchStatusFilter');
+        if (botF && botF.value) hp.set('bot_id', botF.value);
+        if (stF && stF.value === 'failures') hp.set('only_failures', 'true');
+        const jobs = await req('/api/history?' + hp.toString());
         if (!Array.isArray(jobs) || jobs.length === 0) {
           tbody.innerHTML = '<tr><td colspan="6" class="empty-cell" style="text-align:center; padding:28px; color:var(--text-muted);">발송 이력이 없습니다.</td></tr>';
           return;
@@ -4649,31 +5029,237 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       }
     }
 
+    // ---------------------------------------------------------------------
+    // 📡 Delivery failure monitoring (KPI cards, unified failure feed, job-detail actions)
+    // ---------------------------------------------------------------------
+    const ERR_CAT_BADGES = {
+      BOT_BLOCKED: ['🚫 403 차단', 'bad'],
+      TRANSIENT_ERROR: ['⏳ 일시 오류', 'warn'],
+      UNKNOWN_DELIVERY: ['⚠️ UNKNOWN', 'warn'],
+      RATE_LIMIT: ['⏱️ 429 제한', 'info'],
+    };
+    const TOPIC_TO_BOT = { FINANCE: 'brief_bot', TRAVEL: 'travel_bot', ADMISSION: 'admission_bot', EDUCATION: 'admission_bot', KIDS: 'kids_bot', YOLO: 'yolo_bot', SILVER: 'silver_bot', CHUNGYAK: 'chungyak_bot', PORTAL: 'menu_bot' };
+    const JD = { jobId: null, botId: null, rows: [] };
+
+    function errorCategoryBadge(cat) {
+      const b = ERR_CAT_BADGES[String(cat || '').toUpperCase()];
+      return b ? `<span class="hist-badge ${b[1]}">${esc(b[0])}</span>` : '';
+    }
+
+    function jobBotId(job) {
+      if (!job) return '';
+      const bk = String(job.batch_key || '');
+      if (bk.indexOf('MANUAL:') === 0) return bk.split(':')[1] || '';
+      const fr = String(job.force_reason || '');
+      if (fr.indexOf('MANUAL_BROADCAST:') === 0) return fr.slice('MANUAL_BROADCAST:'.length);
+      return TOPIC_TO_BOT[String(job.topic || '').toUpperCase()] || '';
+    }
+
+    function renderDeliveryMonitor(host, d) {
+      const box = document.getElementById(host === 'dashboard' ? 'dmKpiDashboard' : 'dmKpiHistory');
+      const alertBox = document.getElementById(host === 'dashboard' ? 'dmAlertDashboard' : 'dmAlertHistory');
+      if (!box) return;
+      const rate = Number(d.success_rate_pct ?? 100);
+      const badJobs = Number(d.failed_jobs || 0) + Number(d.partial_jobs || 0);
+      const unk = Number((d.error_counts || {}).UNKNOWN_DELIVERY || 0);
+      const blocked = Number(d.blocked_count || 0);
+      const cards = [
+        ['✅ 성공률', `${rate.toFixed(1)}%`, rate < 95],
+        ['🚨 실패·부분실패 잡', `${badJobs}건`, badJobs > 0],
+        ['⚠️ UNKNOWN', `${unk}건`, unk > 0],
+        ['🚫 403 차단 감지', `${blocked}명`, blocked > 0],
+      ];
+      box.innerHTML = cards.map(c => `
+        <button type="button" class="dm-kpi${c[2] ? ' alert' : ''}" data-dm-action="jump-failures">
+          <span class="dm-kpi-label">${esc(c[0])}</span>
+          <span class="dm-kpi-val">${esc(c[1])}</span>
+        </button>`).join('');
+      if (alertBox) {
+        const msgs = [];
+        if (badJobs > 0) msgs.push(`실패·부분실패 잡 ${badJobs}건`);
+        if (blocked > 0) msgs.push(`봇 차단(403) ${blocked}명 정리 필요`);
+        if (unk > 0) msgs.push(`UNKNOWN ${unk}건 확인 필요`);
+        alertBox.innerHTML = msgs.length ? `<div class="dm-alert-banner">🚨 최근 ${esc(d.window_hours || 24)}시간 경보: ${esc(msgs.join(' · '))}</div>` : '';
+      }
+    }
+
+    function renderFailureFeed(d) {
+      const feed = document.getElementById('dmFailureFeed');
+      if (!feed) return;
+      const items = Array.isArray(d.recent_failures) ? d.recent_failures : [];
+      if (items.length === 0) {
+        feed.innerHTML = '<div class="hist-meta">최근 24시간 발송 오류가 없습니다. ✅</div>';
+        return;
+      }
+      feed.innerHTML = items.map(f => {
+        const src = f.source === 'JOB' ? '정기/수동' : (f.source === 'CHUNGYAK' ? '청약' : '맞춤 알림');
+        const who = f.display_name || f.chat_id || '-';
+        const jobBtn = f.job_id ? `<button type="button" class="btn btn-sm hist-touch" data-dm-action="open-job" data-job-id="${esc(f.job_id)}">상세</button>` : '';
+        return `
+          <div class="hist-card">
+            <div class="hist-card-top">
+              <span><b>${esc(who)}</b> <span class="hist-meta"><code>${esc(f.chat_id || '')}</code></span></span>
+              <span>${errorCategoryBadge(f.error_category)} ${deliveryStatusBadge(f.status)}</span>
+            </div>
+            <div class="hist-meta">${esc(src)} · ${esc(f.bot_id || f.topic || '-')} · ${esc(utcToKst(f.occurred_at))}</div>
+            ${f.error_detail ? `<div class="hist-diff-line" style="color:var(--danger);">${esc(f.error_detail)}</div>` : ''}
+            ${jobBtn}
+          </div>`;
+      }).join('');
+    }
+
+    async function loadDeliveryMonitor(host) {
+      const box = document.getElementById(host === 'dashboard' ? 'dmKpiDashboard' : 'dmKpiHistory');
+      try {
+        // _retriedAuth: never pop the token modal from a background KPI refresh.
+        const d = await req('/api/platform/delivery-monitor?hours=24&limit=30', { _retriedAuth: true });
+        renderDeliveryMonitor(host, d);
+        if (host === 'history') renderFailureFeed(d);
+      } catch (e) {
+        if (box) box.innerHTML = `<div class="hist-meta">발송 모니터링 로드 실패: ${esc(e.message)}</div>`;
+        const feed = document.getElementById('dmFailureFeed');
+        if (host === 'history' && feed) feed.innerHTML = `<div class="hist-meta">오류 피드 로드 실패: ${esc(e.message)}</div>`;
+      }
+    }
+
+    function jumpToFailureView() {
+      const stF = document.getElementById('dispatchStatusFilter');
+      if (stF) stF.value = 'failures';
+      HIST.subpane = 'dispatch';
+      switchTab('history');
+      setTimeout(() => {
+        const anchor = document.getElementById('dispatchHistoryBody');
+        if (anchor && anchor.scrollIntoView) anchor.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 150);
+    }
+
+    function jdRefreshCounts() {
+      const picks = Array.from(document.querySelectorAll('#jobDetailList .jd-pick'));
+      const inclUnknown = document.getElementById('jdIncludeUnknown').checked;
+      picks.forEach(p => {
+        if (p.dataset.status === 'UNKNOWN') {
+          p.disabled = !inclUnknown;
+          if (!inclUnknown) p.checked = false;
+        }
+      });
+      document.getElementById('jdUnknownWarn').hidden = !inclUnknown;
+      document.getElementById('jdRetryCount').textContent = String(picks.filter(p => p.checked && !p.disabled).length);
+    }
+
+    function jdBlockedTargets() {
+      return JD.rows.filter(r => r.error_category === 'BOT_BLOCKED' && String(r.user_status || '').toUpperCase() !== 'BLOCKED').map(r => String(r.chat_id));
+    }
+
     async function openJobDetail(jobId) {
       document.getElementById('jobDetailTitle').textContent = `📨 발송 상세 · ${jobId}`;
       document.getElementById('jobDetailSummary').textContent = '';
+      document.getElementById('jobDetailActions').hidden = true;
+      document.getElementById('jdBlockedPanel').hidden = true;
+      document.getElementById('jdIncludeUnknown').checked = false;
+      JD.jobId = jobId; JD.botId = null; JD.rows = [];
       const list = document.getElementById('jobDetailList');
       list.innerHTML = '<div class="hist-meta">불러오는 중...</div>';
       document.getElementById('jobDetailModal').classList.add('open');
       try {
         const res = await req(`/api/history/${encodeURIComponent(jobId)}/details`);
         const rows = res.recipients || [];
-        const cnt = { SENT: 0, FAILED: 0, OTHER: 0 };
-        rows.forEach(r => { const s = String(r.status || '').toUpperCase(); if (s === 'SENT') cnt.SENT++; else if (s === 'FAILED') cnt.FAILED++; else cnt.OTHER++; });
-        document.getElementById('jobDetailSummary').textContent = `총 ${rows.length}명 · 성공 ${cnt.SENT} · 실패 ${cnt.FAILED} · 기타 ${cnt.OTHER}`;
-        list.innerHTML = rows.map(r => `
+        JD.rows = rows;
+        JD.botId = jobBotId(res.job);
+        const cnt = { SENT: 0, FAILED: 0, UNKNOWN: 0, OTHER: 0 };
+        rows.forEach(r => { const s = String(r.status || '').toUpperCase(); if (s === 'SENT') cnt.SENT++; else if (s === 'FAILED') cnt.FAILED++; else if (s === 'UNKNOWN') cnt.UNKNOWN++; else cnt.OTHER++; });
+        document.getElementById('jobDetailSummary').textContent = `총 ${rows.length}명 · 성공 ${cnt.SENT} · 실패 ${cnt.FAILED} · UNKNOWN ${cnt.UNKNOWN} · 기타 ${cnt.OTHER}` + (JD.botId ? ` · 봇 ${JD.botId}` : '');
+        list.innerHTML = rows.map(r => {
+          const s = String(r.status || '').toUpperCase();
+          const pick = (s === 'FAILED' || s === 'UNKNOWN')
+            ? `<label class="jd-pick-label"><input type="checkbox" class="jd-pick" data-chat-id="${esc(r.chat_id)}" data-status="${esc(s)}" ${s === 'FAILED' ? 'checked' : 'disabled'} /></label>`
+            : '';
+          const blockedTag = String(r.user_status || '').toUpperCase() === 'BLOCKED' ? ' <span class="hist-badge bad">차단됨</span>' : '';
+          return `
           <div class="hist-card">
             <div class="hist-card-top">
-              <span><b>${esc(r.name || '-')}</b> <span class="hist-meta"><code>${esc(r.chat_id)}</code></span></span>
-              ${deliveryStatusBadge(r.status)}
+              <span>${pick}<b>${esc(r.name || '-')}</b> <span class="hist-meta"><code>${esc(r.chat_id)}</code></span>${blockedTag}</span>
+              <span>${errorCategoryBadge(r.error_category)} ${deliveryStatusBadge(r.status)}</span>
             </div>
             ${r.error_detail ? `<div class="hist-diff-line" style="color:var(--danger);">${esc(r.error_detail)}</div>` : ''}
             <div class="hist-meta">${esc(utcToKst(r.updated_at))}</div>
-          </div>`).join('') || '<div class="hist-meta">수신자 스냅샷이 없습니다.</div>';
+          </div>`;
+        }).join('') || '<div class="hist-meta">수신자 스냅샷이 없습니다.</div>';
+        const hasActions = (cnt.FAILED + cnt.UNKNOWN) > 0 || jdBlockedTargets().length > 0;
+        document.getElementById('jobDetailActions').hidden = !hasActions;
+        document.getElementById('jdBlockedCount').textContent = String(jdBlockedTargets().length);
+        const unsubRadio = document.querySelector('input[name="jdBlockedAction"][value="UNSUBSCRIBE_BOT"]');
+        const blockRadio = document.querySelector('input[name="jdBlockedAction"][value="BLOCK_USER"]');
+        if (unsubRadio && blockRadio) {
+          unsubRadio.disabled = !JD.botId;
+          if (!JD.botId) blockRadio.checked = true; else unsubRadio.checked = true;
+        }
+        jdRefreshCounts();
       } catch (e) {
         list.innerHTML = `<div style="color:var(--danger);">상세 로드 실패: ${esc(e.message)}</div>`;
       }
     }
+
+    async function jdApplyBlocked() {
+      const chatIds = jdBlockedTargets();
+      if (chatIds.length === 0) { toast('정리할 차단 유저가 없습니다.'); return; }
+      const sel = document.querySelector('input[name="jdBlockedAction"]:checked');
+      const action = sel ? sel.value : 'UNSUBSCRIBE_BOT';
+      if (action === 'UNSUBSCRIBE_BOT' && !JD.botId) { alert('이 잡의 봇을 확인할 수 없어 구독 해지를 할 수 없습니다. 전체 차단을 선택하세요.'); return; }
+      const label = action === 'BLOCK_USER' ? '전체 차단(모든 봇 구독 해지 + 차단 상태)' : `${JD.botId} 구독 해지`;
+      if (!confirm(`403 차단 유저 ${chatIds.length}명을 ${label} 처리하시겠습니까?\\n(텔레그램 메시지는 발송되지 않습니다)`)) return;
+      try {
+        const res = await req('/api/platform/users/handle-blocked', {
+          method: 'POST',
+          body: { chat_ids: chatIds, action, bot_id: JD.botId || null },
+        });
+        toast(`🚫 차단 유저 정리: 성공 ${Number(res.succeeded || 0)} / 실패 ${Number(res.failed || 0)}`);
+        openJobDetail(JD.jobId);
+        loadDeliveryMonitor('history');
+      } catch (e) {
+        alert('차단 유저 정리 실패: ' + e.message);
+      }
+    }
+
+    function jdStartRetry() {
+      const picks = Array.from(document.querySelectorAll('#jobDetailList .jd-pick')).filter(p => p.checked && !p.disabled);
+      if (picks.length === 0) { toast('재발송할 실패자를 선택하세요.'); return; }
+      if (!JD.botId) { alert('이 잡의 발송 봇을 확인할 수 없어 재발송할 수 없습니다.'); return; }
+      const includeUnknown = document.getElementById('jdIncludeUnknown').checked && picks.some(p => p.dataset.status === 'UNKNOWN');
+      const targetChatIds = picks.map(p => p.dataset.chatId);
+      closeModal('jobDetailModal');
+      openBriefingModal(JD.botId, { sourceJobId: JD.jobId, targetChatIds, includeUnknown });
+    }
+
+    (function bindDeliveryMonitorUi() {
+      document.addEventListener('click', (ev) => {
+        const el = ev.target.closest('[data-dm-action]');
+        if (!el) return;
+        const act = el.dataset.dmAction;
+        if (act === 'jump-failures') jumpToFailureView();
+        else if (act === 'refresh') loadDeliveryMonitor(el.dataset.dmHost || 'history');
+        else if (act === 'open-job' && el.dataset.jobId) openJobDetail(el.dataset.jobId);
+      });
+      const jdModal = document.getElementById('jobDetailModal');
+      if (jdModal) {
+        jdModal.addEventListener('click', (ev) => {
+          const el = ev.target.closest('[data-jd-action]');
+          if (!el) return;
+          const act = el.dataset.jdAction;
+          if (act === 'retry') jdStartRetry();
+          else if (act === 'blocked') document.getElementById('jdBlockedPanel').hidden = !document.getElementById('jdBlockedPanel').hidden;
+          else if (act === 'blocked-apply') jdApplyBlocked();
+        });
+        jdModal.addEventListener('change', (ev) => {
+          const t = ev.target;
+          if (!t) return;
+          if (t.hasAttribute('data-jd-include-unknown') || t.classList.contains('jd-pick')) jdRefreshCounts();
+        });
+      }
+      ['dispatchBotFilter', 'dispatchStatusFilter'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('change', () => loadDispatchHistory());
+      });
+    })();
 
     function debouncedLoadAuditLogs() {
       clearTimeout(auditSearchDebounce);

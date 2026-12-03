@@ -46,6 +46,75 @@ DEFAULT_THRESHOLDS = {
 # Active intraday volatility target-watch caps per tier (separate from `tier_policies.max_bots`).
 MARKET_WATCH_TIER_LIMITS: dict[str, int] = {"WHITE": 3, "GREEN": 5, "RED": 10, "BLACK": 20}
 
+# bot_id -> delivery_batches.topic (manual broadcasts record the bot topic_code as the batch topic).
+BOT_TOPIC_MAP: dict[str, str] = {
+    "brief_bot": "FINANCE",
+    "travel_bot": "TRAVEL",
+    "admission_bot": "ADMISSION",
+    "kids_bot": "KIDS",
+    "yolo_bot": "YOLO",
+    "silver_bot": "SILVER",
+    "chungyak_bot": "CHUNGYAK",
+    "menu_bot": "PORTAL",
+}
+
+DELIVERY_ERROR_CATEGORIES = ("BOT_BLOCKED", "RATE_LIMIT", "UNKNOWN_DELIVERY", "TRANSIENT_ERROR")
+
+_BOT_BLOCKED_MARKERS = ("403", "blocked by the user", "user is deactivated", "chat not found", "bot was blocked")
+_RATE_LIMIT_MARKERS = ("429", "too many requests", "retry after")
+
+
+def classify_delivery_error(status: str | None, error_detail: str | None) -> str:
+    """Classify a delivery outcome into an admin-facing error category (pure, never raises)."""
+    st = str(status or "").strip().upper()
+    if st == "UNKNOWN":
+        return "UNKNOWN_DELIVERY"
+    detail = str(error_detail or "").lower()
+    if detail:
+        if any(m in detail for m in _BOT_BLOCKED_MARKERS):
+            return "BOT_BLOCKED"
+        if any(m in detail for m in _RATE_LIMIT_MARKERS):
+            return "RATE_LIMIT"
+    if st == "FAILED" or detail:
+        return "TRANSIENT_ERROR"
+    return "NONE"
+
+
+def _is_memory_path(db_path: str) -> bool:
+    p = str(db_path or "").strip()
+    return p == ":memory:" or p.startswith("file::memory:")
+
+
+def _apply_file_pragmas(conn: sqlite3.Connection) -> None:
+    """WAL + busy_timeout for file-backed SQLite so admin reads never block bot writers (best-effort)."""
+    try:
+        conn.execute("PRAGMA busy_timeout=15000")
+        conn.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.Error:
+        pass
+
+
+def _parse_utc_ts(value: Any) -> datetime | None:
+    """Parse naive-UTC `YYYY-MM-DD HH:MM:SS`, ISO `...Z` or offset ISO strings into aware UTC datetimes."""
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    raw = raw.replace("T", " ")
+    if raw.endswith("Z") or raw.endswith("z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        try:
+            dt = datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
 
 class MarketBriefDatabase:
     """Thread-safe SQLite database manager supporting ACID transactions and atomic lease locks."""
@@ -69,6 +138,8 @@ class MarketBriefDatabase:
         shared_memory = self._memory_connection
         conn = shared_memory or sqlite3.connect(self.db_path, timeout=15.0)
         conn.row_factory = sqlite3.Row
+        if shared_memory is None:
+            _apply_file_pragmas(conn)
         try:
             with conn:
                 yield conn
@@ -396,6 +467,8 @@ class MarketBriefDatabase:
         """`BEGIN IMMEDIATE` write transaction (cross-process safe write lock for check-then-write sequences)."""
         conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
+        if not _is_memory_path(self.db_path):
+            conn.execute("PRAGMA busy_timeout=15000")
         conn.execute("BEGIN IMMEDIATE")
         try:
             yield conn
@@ -1066,14 +1139,42 @@ class MarketBriefDatabase:
             row = db.execute("SELECT * FROM bot_schedules_pending ORDER BY id DESC LIMIT 1").fetchone()
             return dict(row) if row else None
 
-    def get_recent_jobs(self, limit: int = 15) -> list[dict[str, Any]]:
+    def get_recent_jobs(
+        self,
+        limit: int = 15,
+        bot_id: str | None = None,
+        status: str | None = None,
+        only_failures: bool = False,
+    ) -> list[dict[str, Any]]:
+        where: list[str] = []
+        params: list[Any] = []
+        bid = str(bot_id or "").strip()
+        if bid:
+            clauses = ["j.batch_key LIKE ?", "j.force_reason = ?", "UPPER(b.topic) = ?"]
+            params.extend([f"MANUAL:{bid}:%", f"MANUAL_BROADCAST:{bid}", bid.upper()])
+            mapped = BOT_TOPIC_MAP.get(bid)
+            if mapped:
+                clauses.append("UPPER(b.topic) = ?")
+                params.append(mapped)
+            where.append("(" + " OR ".join(clauses) + ")")
+        st = str(status or "").strip().upper()
+        if st:
+            where.append("UPPER(j.status) = ?")
+            params.append(st)
+        if only_failures:
+            where.append(
+                "(UPPER(j.status) IN ('FAILED', 'PARTIAL', 'UNKNOWN')"
+                " OR COALESCE(j.fail_count, 0) > 0 OR COALESCE(j.unknown_count, 0) > 0)"
+            )
+        where_sql = ("WHERE " + " AND ".join(where)) if where else ""
         with self._connect() as db:
             rows = db.execute(
-                """SELECT j.*, b.topic, b.kind, b.scheduled_date
+                f"""SELECT j.*, b.topic, b.kind, b.scheduled_date
                    FROM delivery_jobs j
                    JOIN delivery_batches b ON j.batch_key = b.batch_key
+                   {where_sql}
                    ORDER BY j.started_at DESC LIMIT ?""",
-                (limit,),
+                (*params, limit),
             ).fetchall()
             return [dict(r) for r in rows]
 
@@ -1086,7 +1187,8 @@ class MarketBriefDatabase:
                               NULLIF(TRIM(r.name), ''),
                               '수신자'
                           ) AS name,
-                          r.channel
+                          r.channel,
+                          COALESCE(u.status, 'ACTIVE') AS user_status
                    FROM delivery_job_recipients jr
                    LEFT JOIN users u ON jr.chat_id = u.telegram_user_id
                    LEFT JOIN recipients r ON jr.chat_id = r.chat_id
@@ -1094,7 +1196,249 @@ class MarketBriefDatabase:
                    ORDER BY jr.updated_at ASC""",
                 (job_id,),
             ).fetchall()
-            return [dict(r) for r in rows]
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["error_category"] = classify_delivery_error(d.get("status"), d.get("error_detail"))
+                out.append(d)
+            return out
+
+    # =========================================================================
+    # Manual Broadcast Guards & Delivery Monitoring (Admin Dispatch Studio)
+    # =========================================================================
+
+    _MANUAL_ACTIVE_WINDOW_MIN = 30
+
+    def get_active_manual_job_for_bot(self, bot_id: str) -> dict[str, Any] | None:
+        """Newest PENDING/RUNNING manual (or manual-retry) job for `bot_id` started within the last 30 minutes.
+
+        Stale jobs (>30m) are ignored so a crashed worker can never lock the bot permanently."""
+        bid = str(bot_id or "").strip()
+        if not bid:
+            return None
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=self._MANUAL_ACTIVE_WINDOW_MIN)).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+        with self._connect() as db:
+            row = db.execute(
+                """SELECT j.job_id, j.batch_key, j.status, j.started_at, j.total_targets
+                   FROM delivery_jobs j
+                   WHERE (j.batch_key LIKE ? OR (j.batch_key LIKE 'MANUAL_RETRY:%' AND j.force_reason = ?))
+                     AND UPPER(j.status) IN ('PENDING', 'RUNNING')
+                     AND j.started_at >= ?
+                   ORDER BY j.started_at DESC LIMIT 1""",
+                (f"MANUAL:{bid}:%", f"MANUAL_BROADCAST:{bid}", cutoff),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def has_manual_retry_for_source(self, source_job_id: str) -> bool:
+        key = f"MANUAL_RETRY:{str(source_job_id or '').strip()}"
+        with self._connect() as db:
+            row = db.execute(
+                """SELECT 1 FROM delivery_batches WHERE batch_key = ?
+                   UNION SELECT 1 FROM delivery_jobs WHERE batch_key = ?""",
+                (key, key),
+            ).fetchone()
+            return row is not None
+
+    def mark_job_running(self, job_id: str) -> None:
+        with self._connect() as db:
+            db.execute(
+                "UPDATE delivery_jobs SET status = 'RUNNING', started_at = CURRENT_TIMESTAMP WHERE job_id = ?",
+                (job_id,),
+            )
+
+    def get_job_summary(self, job_id: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute(
+                """SELECT j.job_id, j.batch_key, b.topic, b.kind, j.status, j.total_targets,
+                          j.success_count, j.fail_count, j.unknown_count, j.started_at, j.finished_at,
+                          j.force_reason
+                   FROM delivery_jobs j
+                   LEFT JOIN delivery_batches b ON j.batch_key = b.batch_key
+                   WHERE j.job_id = ?""",
+                (job_id,),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            # Live progress for in-flight jobs (counts are only finalized by complete_job()).
+            if str(d.get("status") or "").upper() in ("PENDING", "RUNNING"):
+                agg = db.execute(
+                    """SELECT COUNT(*) AS total,
+                              SUM(CASE WHEN status = 'SENT' THEN 1 ELSE 0 END) AS sent,
+                              SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END) AS failed,
+                              SUM(CASE WHEN status = 'UNKNOWN' THEN 1 ELSE 0 END) AS unknown,
+                              SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END) AS pending
+                       FROM delivery_job_recipients WHERE job_id = ?""",
+                    (job_id,),
+                ).fetchone()
+                d["total_targets"] = int(agg["total"] or 0) or int(d.get("total_targets") or 0)
+                d["success_count"] = int(agg["sent"] or 0)
+                d["fail_count"] = int(agg["failed"] or 0)
+                d["unknown_count"] = int(agg["unknown"] or 0)
+                d["pending_count"] = int(agg["pending"] or 0)
+            return d
+
+    def get_delivery_monitor_summary(self, hours: int = 24, failure_limit: int = 30) -> dict[str, Any]:
+        """24h (default) delivery KPIs + unified recent-failure feed across job/watch/chungyak ledgers.
+
+        Timestamps are compared in UTC; chungyak `scheduled_at_kst` is ignored. Sidecars are opened read-only and
+        are never created."""
+        hours = max(1, min(int(hours or 24), 24 * 30))
+        failure_limit = max(1, min(int(failure_limit or 30), 200))
+        cutoff_dt = datetime.now(timezone.utc) - timedelta(hours=hours)
+        cutoff = cutoff_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+        def recent(ts: Any) -> bool:
+            dt = _parse_utc_ts(ts)
+            return dt is not None and dt >= cutoff_dt
+
+        failures: list[dict[str, Any]] = []
+        totals = {
+            "total_jobs": 0, "failed_jobs": 0, "partial_jobs": 0, "running_jobs": 0,
+            "total_targets": 0, "sent": 0, "fail": 0, "unknown": 0,
+        }
+        with self._connect() as db:
+            for j in db.execute(
+                """SELECT status, total_targets, success_count, fail_count, unknown_count, started_at
+                   FROM delivery_jobs WHERE started_at >= ?""",
+                (cutoff,),
+            ).fetchall():
+                if not recent(j["started_at"]):
+                    continue
+                st = str(j["status"] or "").upper()
+                totals["total_jobs"] += 1
+                if st == "FAILED":
+                    totals["failed_jobs"] += 1
+                elif st == "PARTIAL":
+                    totals["partial_jobs"] += 1
+                elif st in ("PENDING", "RUNNING"):
+                    totals["running_jobs"] += 1
+                totals["total_targets"] += int(j["total_targets"] or 0)
+                totals["sent"] += int(j["success_count"] or 0)
+                totals["fail"] += int(j["fail_count"] or 0)
+                totals["unknown"] += int(j["unknown_count"] or 0)
+
+            for r in db.execute(
+                f"""SELECT jr.job_id, jr.chat_id, jr.status, jr.error_detail, jr.updated_at,
+                           j.batch_key, j.force_reason, b.topic,
+                           {self._NAME_SQL.format(chat='jr.chat_id')} AS display_name,
+                           COALESCE(u.status, 'ACTIVE') AS user_status
+                    FROM delivery_job_recipients jr
+                    JOIN delivery_jobs j ON j.job_id = jr.job_id
+                    LEFT JOIN delivery_batches b ON b.batch_key = j.batch_key
+                    LEFT JOIN users u ON u.telegram_user_id = jr.chat_id
+                    LEFT JOIN recipients r ON r.chat_id = jr.chat_id
+                    WHERE UPPER(jr.status) IN ('FAILED', 'UNKNOWN') AND jr.updated_at >= ?
+                    ORDER BY jr.updated_at DESC LIMIT ?""",
+                (cutoff, failure_limit * 4),
+            ).fetchall():
+                if not recent(r["updated_at"]):
+                    continue
+                force_reason = str(r["force_reason"] or "")
+                src_bot = force_reason.split(":", 1)[1] if force_reason.startswith("MANUAL_BROADCAST:") else None
+                failures.append({
+                    "source": "JOB",
+                    "bot_id": src_bot,
+                    "topic": r["topic"],
+                    "job_id": r["job_id"],
+                    "chat_id": r["chat_id"],
+                    "display_name": r["display_name"],
+                    "user_status": r["user_status"],
+                    "status": str(r["status"] or "").upper(),
+                    "error_detail": r["error_detail"],
+                    "occurred_at": r["updated_at"],
+                })
+
+            for table, bot in (("market_watch_deliveries", "brief_bot"), ("travel_watch_deliveries", "travel_bot")):
+                if not self._table_exists(db, table):
+                    continue
+                cols = self._table_columns(db, table)
+                ts_col = "updated_at" if "updated_at" in cols else "created_at"
+                for r in db.execute(
+                    f"""SELECT d.delivery_key, d.chat_id, d.status, d.error_detail, d.{ts_col} AS ts
+                        FROM {table} d
+                        WHERE UPPER(d.status) IN ('FAILED', 'UNKNOWN') AND d.{ts_col} >= ?
+                        ORDER BY d.{ts_col} DESC LIMIT ?""",
+                    (cutoff[:10], failure_limit * 4),
+                ).fetchall():
+                    if not recent(r["ts"]):
+                        continue
+                    failures.append({
+                        "source": "CUSTOM_WATCH",
+                        "bot_id": bot,
+                        "topic": None,
+                        "job_id": None,
+                        "delivery_key": r["delivery_key"],
+                        "chat_id": r["chat_id"],
+                        "display_name": None,
+                        "user_status": None,
+                        "status": str(r["status"] or "").upper(),
+                        "error_detail": r["error_detail"],
+                        "occurred_at": r["ts"],
+                    })
+
+        conn = self._open_readonly_sidecar(self.CHUNGYAK_DB_FILE)
+        if conn is not None:
+            try:
+                if self._table_exists(conn, "chungyak_deliveries"):
+                    cols = self._table_columns(conn, "chungyak_deliveries")
+                    ts_col = "updated_at" if "updated_at" in cols else "created_at"
+                    for r in conn.execute(
+                        f"""SELECT delivery_key, chat_id, status, error_detail, {ts_col} AS ts
+                            FROM chungyak_deliveries
+                            WHERE UPPER(status) IN ('FAILED', 'UNKNOWN')
+                            ORDER BY {ts_col} DESC LIMIT ?""",
+                        (failure_limit * 4,),
+                    ).fetchall():
+                        if not recent(r["ts"]):
+                            continue
+                        failures.append({
+                            "source": "CHUNGYAK",
+                            "bot_id": "chungyak_bot",
+                            "topic": "CHUNGYAK",
+                            "job_id": None,
+                            "delivery_key": str(r["delivery_key"] or "").split(":")[0],
+                            "chat_id": self._mask_chat_id(r["chat_id"]),
+                            "display_name": None,
+                            "user_status": None,
+                            "status": str(r["status"] or "").upper(),
+                            "error_detail": r["error_detail"],
+                            "occurred_at": r["ts"],
+                        })
+            except sqlite3.Error:
+                pass
+            finally:
+                conn.close()
+
+        error_counts = {k: 0 for k in DELIVERY_ERROR_CATEGORIES}
+        for f in failures:
+            cat = classify_delivery_error(f["status"], f["error_detail"])
+            f["error_category"] = cat
+            if cat in error_counts:
+                error_counts[cat] += 1
+        epoch = datetime.min.replace(tzinfo=timezone.utc)
+        failures.sort(key=lambda f: _parse_utc_ts(f.get("occurred_at")) or epoch, reverse=True)
+
+        denom = totals["sent"] + totals["fail"] + totals["unknown"]
+        success_rate = round(totals["sent"] / denom * 100, 1) if denom else 100.0
+        return {
+            "window_hours": hours,
+            "cutoff_utc": cutoff,
+            "total_jobs": totals["total_jobs"],
+            "failed_jobs": totals["failed_jobs"],
+            "partial_jobs": totals["partial_jobs"],
+            "running_jobs": totals["running_jobs"],
+            "total_targets": totals["total_targets"],
+            "success_count": totals["sent"],
+            "fail_count": totals["fail"],
+            "unknown_count": totals["unknown"],
+            "success_rate_pct": success_rate,
+            "error_counts": error_counts,
+            "blocked_count": error_counts["BOT_BLOCKED"],
+            "recent_failures": failures[:failure_limit],
+        }
 
     # =========================================================================
     # Backward Compatibility with AlertStore

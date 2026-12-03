@@ -310,6 +310,24 @@ class BriefingTestDispatchRequest(BaseModel):
 class BriefingSubscriberDispatchRequest(BaseModel):
     content_html: str
     inline_keyboard: list[list[dict[str, str]]] | None = None
+    target_tiers: list[str] | None = None
+    target_chat_ids: list[str] | None = None
+    async_mode: bool = False
+    source_job_id: str | None = None
+    include_unknown: bool = False
+
+
+class TargetPreviewRequest(BaseModel):
+    target_tiers: list[str] | None = None
+    target_chat_ids: list[str] | None = None
+    source_job_id: str | None = None
+    include_unknown: bool = False
+
+
+class HandleBlockedUsersRequest(BaseModel):
+    chat_ids: list[str]
+    action: str
+    bot_id: str | None = None
 
 
 def fetch_telegram_profile_name(token: str, chat_id: str) -> str:
@@ -1054,6 +1072,20 @@ def create_admin_app(
             raise HTTPException(status_code=400, detail=res.get("error", "테스트 발송 실패"))
         return res
 
+    @app.post("/api/platform/bots/{bot_id}/target-preview")
+    def preview_broadcast_targets(bot_id: str, req: TargetPreviewRequest, request: Request):
+        verify_admin_token(request)
+        from market_brief.briefing_service import resolve_broadcast_targets
+        res = resolve_broadcast_targets(
+            sub_engine,
+            bot_id,
+            target_tiers=req.target_tiers,
+            target_chat_ids=req.target_chat_ids,
+            source_job_id=req.source_job_id,
+            include_unknown=req.include_unknown,
+        )
+        return {"bot_id": bot_id, "total_targets": res["total_targets"], "tier_counts": res["tier_counts"]}
+
     @app.post("/api/platform/bots/{bot_id}/dispatch-subscribers")
     def dispatch_subscribers_briefing(bot_id: str, req: BriefingSubscriberDispatchRequest):
         from market_brief.briefing_service import send_bot_broadcast_message
@@ -1062,10 +1094,69 @@ def create_admin_app(
             content_html=req.content_html,
             inline_keyboard=req.inline_keyboard,
             db=sub_engine,
+            target_tiers=req.target_tiers,
+            target_chat_ids=req.target_chat_ids,
+            async_mode=req.async_mode,
+            source_job_id=(req.source_job_id or "").strip() or None,
+            include_unknown=req.include_unknown,
         )
+        if res.get("conflict"):
+            raise HTTPException(status_code=409, detail=res.get("error", "이미 진행 중인 발송이 있습니다."))
         if not res.get("success"):
             raise HTTPException(status_code=400, detail=res.get("error", "구독자 발송 실패"))
         return res
+
+    _BLOCKED_ACTIONS = ("BLOCK_USER", "UNSUBSCRIBE_BOT")
+
+    @app.post("/api/platform/users/handle-blocked")
+    def handle_blocked_users(req: HandleBlockedUsersRequest, request: Request):
+        verify_admin_token(request)
+        action = (req.action or "").strip().upper()
+        if action not in _BLOCKED_ACTIONS:
+            raise HTTPException(status_code=400, detail=f"action은 {', '.join(_BLOCKED_ACTIONS)} 중 하나여야 합니다.")
+        bot_id = (req.bot_id or "").strip()
+        if action == "UNSUBSCRIBE_BOT" and not bot_id:
+            raise HTTPException(status_code=400, detail="UNSUBSCRIBE_BOT 작업에는 bot_id가 필요합니다.")
+        chat_ids: list[str] = []
+        for c in req.chat_ids or []:
+            cid = str(c).strip()
+            if cid and cid not in chat_ids:
+                chat_ids.append(cid)
+        if not chat_ids:
+            raise HTTPException(status_code=400, detail="처리할 chat_id가 없습니다.")
+        if len(chat_ids) > 500:
+            raise HTTPException(status_code=400, detail="한 번에 최대 500명까지 처리할 수 있습니다.")
+        results = []
+        ok = 0
+        for cid in chat_ids:
+            try:
+                if action == "BLOCK_USER":
+                    r = sub_engine.block_user(cid, actor="ADMIN", reason="BOT_BLOCKED")
+                else:
+                    r = sub_engine.unsubscribe_bot(cid, bot_id, actor="ADMIN", reason="BOT_BLOCKED")
+                success = bool(r.get("success"))
+                results.append({"chat_id": cid, "success": success, "code": r.get("code")})
+            except KeyError:
+                success = False
+                results.append({"chat_id": cid, "success": False, "code": "USER_NOT_FOUND"})
+            except Exception as exc:
+                success = False
+                results.append({"chat_id": cid, "success": False, "code": "ERROR", "error": str(exc)[:200]})
+            ok += 1 if success else 0
+        return {
+            "success": ok > 0,
+            "action": action,
+            "bot_id": bot_id or None,
+            "processed": len(chat_ids),
+            "succeeded": ok,
+            "failed": len(chat_ids) - ok,
+            "results": results,
+        }
+
+    @app.get("/api/platform/delivery-monitor")
+    def get_delivery_monitor(request: Request, hours: int = 24, limit: int = 30):
+        verify_admin_token(request)
+        return db.get_delivery_monitor_summary(hours=hours, failure_limit=limit)
 
     # =========================================================================
     # Legacy Zero-Breaking API Routes (100% Backward Compatible)
@@ -1520,13 +1611,18 @@ def create_admin_app(
         }
 
     @app.get("/api/history")
-    def get_history(limit: int = 15):
-        return db.get_recent_jobs(limit=limit)
+    def get_history(limit: int = 15, bot_id: str = "", status: str = "", only_failures: bool = False):
+        return db.get_recent_jobs(
+            limit=limit,
+            bot_id=(bot_id or "").strip() or None,
+            status=(status or "").strip() or None,
+            only_failures=only_failures,
+        )
 
     @app.get("/api/history/{job_id}/details")
     def get_history_details(job_id: str):
         recipients = db.get_job_recipients(job_id)
-        return {"job_id": job_id, "recipients": recipients}
+        return {"job_id": job_id, "recipients": recipients, "job": db.get_job_summary(job_id)}
 
     # =========================================================================
     # 🎯 Custom Watches & Custom Deliveries (Admin Sync; read-only except admin deactivate)

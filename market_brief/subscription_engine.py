@@ -80,6 +80,7 @@ class SubscriptionEngine:
         """Acquires an immediate write lock (`BEGIN IMMEDIATE`) to prevent race conditions."""
         conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
+        self._apply_busy_timeout(conn)
         conn.execute("BEGIN IMMEDIATE")
         try:
             yield conn
@@ -90,10 +91,20 @@ class SubscriptionEngine:
         finally:
             conn.close()
 
+    def _apply_busy_timeout(self, conn: sqlite3.Connection) -> None:
+        path = str(self.db_path or "").strip()
+        if path == ":memory:" or path.startswith("file::memory:"):
+            return
+        try:
+            conn.execute("PRAGMA busy_timeout=15000")
+        except sqlite3.Error:
+            pass
+
     @contextmanager
     def _read_conn(self):
         conn = sqlite3.connect(self.db_path, timeout=15.0)
         conn.row_factory = sqlite3.Row
+        self._apply_busy_timeout(conn)
         try:
             yield conn
         finally:
@@ -1787,6 +1798,56 @@ class SubscriptionEngine:
                 "max_slots": None if policy.is_unlimited else policy.max_bots,
                 "active_subscriptions": active_subs,
             }
+
+    def block_user(self, telegram_user_id: str, actor: str = "ADMIN", reason: str = "BOT_BLOCKED") -> dict[str, Any]:
+        """Atomically blocks a platform user: status=BLOCKED, all live subscriptions cancelled, legacy recipient
+        deactivated, audit logged. Pure DB operation (never touches Telegram transport). Raises KeyError if absent."""
+        uid = str(telegram_user_id).strip()
+        now_str = now_kst_str()
+        with self._exclusive_tx() as conn:
+            user = conn.execute("SELECT * FROM users WHERE telegram_user_id = ?", (uid,)).fetchone()
+            if not user:
+                raise KeyError(uid)
+            prev_status = user["status"]
+            cancelled_bot_ids = [
+                r["bot_id"]
+                for r in conn.execute(
+                    """SELECT bot_id FROM subscriptions
+                       WHERE telegram_user_id = ? AND status IN ('ACTIVE', 'SUSPENDED_OVER_QUOTA')""",
+                    (uid,),
+                ).fetchall()
+            ]
+            conn.execute(
+                "UPDATE users SET status = 'BLOCKED', updated_at = ? WHERE telegram_user_id = ?",
+                (now_str, uid),
+            )
+            cur = conn.execute(
+                """UPDATE subscriptions SET status = 'CANCELLED', cancelled_at = ?
+                   WHERE telegram_user_id = ? AND status IN ('ACTIVE', 'SUSPENDED_OVER_QUOTA')""",
+                (now_str, uid),
+            )
+            cancelled = cur.rowcount
+            conn.execute(
+                "UPDATE recipients SET is_active = 0, inactivation_reason = ? WHERE chat_id = ?",
+                (reason, uid),
+            )
+            self._log_audit_in_tx(
+                conn,
+                uid,
+                None,
+                "USER_BLOCKED",
+                actor=actor,
+                detail={"reason": reason, "previous_status": prev_status, "cancelled_subscriptions": cancelled},
+            )
+        for bid in cancelled_bot_ids:
+            self.deactivate_domain_alerts(uid, bid)  # DB-only, best-effort, never raises
+        return {
+            "success": True,
+            "code": "USER_BLOCKED",
+            "telegram_user_id": uid,
+            "previous_status": prev_status,
+            "cancelled_subscriptions": cancelled,
+        }
 
     # =========================================================================
     # Broadcast Target Resolution, Matrix & Analytics Overview
