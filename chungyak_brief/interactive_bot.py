@@ -74,7 +74,9 @@ MORNING_WINDOW_MINUTES = 15
 KST_FMT = "%Y-%m-%d %H:%M:%S"
 DISCLAIMER = "ℹ️ 최종 자격은 입주자모집공고 원문으로 확인하세요."
 DAILY_DIGEST_LIMIT = 8
-LIST_VIEW_LIMIT = 5
+LIST_VIEW_LIMIT = 5  # legacy constant (pre-pagination); `/today` now pages LIST_PAGE_SIZE slim cards
+LIST_PAGE_SIZE = 3
+LIST_PAGE_MAX_DIGITS = 4
 
 
 # =========================================================================================================
@@ -624,8 +626,19 @@ CAL_REGION_CLIP = 12
 CAL_TYPE_CLIP = 10
 CAL_PRICE_CLIP = 12
 CAL_WEB_PATH = "/chungyak/calendar"
+PORTAL_WEB_PATH = "/chungyak"
 _WEEKDAYS_KO = ("월", "화", "수", "목", "금", "토", "일")
 _MONTH_RE = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
+
+
+def portal_web_url(environ: Optional[dict[str, str]] = None) -> Optional[str]:
+    """Public mobile card-view portal URL (`{REPORT_BASE_URL origin}/chungyak`), else None.
+
+    Same host policy as `calendar_web_url`: only an explicitly configured public http(s) origin is used."""
+    cal = calendar_web_url(None, environ)
+    if not cal:
+        return None
+    return cal[: -len(CAL_WEB_PATH)] + PORTAL_WEB_PATH
 
 
 def calendar_web_url(month: Optional[str] = None, environ: Optional[dict[str, str]] = None) -> Optional[str]:
@@ -903,7 +916,12 @@ class ChungyakInteractiveBot:
                 profile = self.db.update_profile(chat_id, preferred_regions=None)
             view = self.render_question(profile, "rg")
         elif action == "list":
-            view = self.render_list(profile)
+            # `cy:list` (legacy, no arg) / malformed page -> page 0; render clamps the upper bound.
+            page = self._ranged_int_or_none(arg, 0, 10 ** LIST_PAGE_MAX_DIGITS - 1) or 0
+            view = self.render_list(profile, page)
+        elif action == "card":
+            idx = self._ranged_int_or_none(arg, 0, 10 ** LIST_PAGE_MAX_DIGITS - 1) or 0
+            view = self.render_card(profile, idx)
         elif action == "cal":
             week = arg if arg in CAL_WEEKS else "0"
             filt = parts[3] if len(parts) > 3 and parts[3] in CAL_FILTERS else "a"
@@ -1273,21 +1291,68 @@ class ChungyakInteractiveBot:
         rows.append([_btn(unknown_label, f"cy:{prefix}:U")] + back)
         return title + " 를 골라주세요.", {"inline_keyboard": rows}
 
-    def render_list(self, profile: UserProfile) -> tuple[str, dict[str, Any]]:
+    def list_items(self, profile: UserProfile) -> list[tuple[ChungyakNotice, Any]]:
+        """Open notices for `/today` (INELIGIBLE excluded), ELIGIBLE first then by receipt start.
+        `cy:list:<page>` and `cy:card:<idx>` both index into this exact order."""
         notices = self.db.list_open_notices(self.today_provider(), include_samples=self.include_samples)
         scored = [(n, self.engine.evaluate(n, profile)) for n in notices]
         order = {EligibilityStatus.ELIGIBLE: 0, EligibilityStatus.PARTIAL_UNKNOWN: 1, EligibilityStatus.INELIGIBLE: 2}
-        scored.sort(key=lambda x: (order[x[1].status], x[0].receipt_start or date.max))
-        shown = [x for x in scored if x[1].status != EligibilityStatus.INELIGIBLE][:LIST_VIEW_LIMIT]
-        kb = {"inline_keyboard": [
-            [_btn("⬅️ 내 조건", "cy:home"), _btn("🔄 새로고침", "cy:list")],
-            [_btn("📅 청약 캘린더", "cy:cal:0:m")],
-        ]}
-        if not shown:
-            return "📋 <b>진행중 공고</b>\n지금 조건에 맞는 공고가 없어요.", kb
-        blocks = [render_notice_block(n, r) for n, r in shown]
-        header = f"📋 <b>진행중 공고</b> · <b>{len(shown)}</b>건"
-        return split_blocks(header, blocks, DISCLAIMER)[0][0], kb
+        scored.sort(key=lambda x: (order[x[1].status], x[0].receipt_start or date.max, x[0].notice_key))
+        return [x for x in scored if x[1].status != EligibilityStatus.INELIGIBLE]
+
+    def render_list(self, profile: UserProfile, page: int = 0) -> tuple[str, dict[str, Any]]:
+        """`/today` · `cy:list:<page>`: LIST_PAGE_SIZE 3-line slim cards per page, separated by TG_DIVIDER."""
+        items = self.list_items(profile)
+        total = len(items)
+        total_pages = max(1, -(-total // LIST_PAGE_SIZE))
+        page = page if isinstance(page, int) and page >= 0 else 0
+        page = min(page, total_pages - 1)
+        kb: list[list[dict[str, str]]] = []
+        if total_pages > 1:
+            pager: list[dict[str, str]] = []
+            if page > 0:
+                pager.append(_btn("◀ 이전", f"cy:list:{page - 1}"))
+            pager.append(_btn(f"{page + 1}/{total_pages}", f"cy:list:{page}"))
+            if page < total_pages - 1:
+                pager.append(_btn("다음 ▶", f"cy:list:{page + 1}"))
+            kb.append(pager)
+        if total:
+            kb.append([_btn("🔍 1건씩 크게 보기", f"cy:card:{page * LIST_PAGE_SIZE}")])
+        kb.append([_btn("📅 청약 캘린더", "cy:cal:0:m:r:0")])
+        web = portal_web_url()
+        if web:
+            kb.append([{"text": "🌐 웹에서 크게 보기", "url": web}])
+        kb.append([_btn("🏠 홈", "cy:home"), _btn("🔄 새로고침", f"cy:list:{page}")])
+        markup = {"inline_keyboard": kb}
+        if not total:
+            return "📋 <b>진행중 공고</b>\n지금 조건에 맞는 공고가 없어요.", markup
+        start = page * LIST_PAGE_SIZE
+        shown = items[start:start + LIST_PAGE_SIZE]
+        blocks = [render_notice_block(n, r, compact=True) for n, r in shown]
+        header = f"📋 <b>진행중 공고</b> · <b>{total}</b>건 · {page + 1}/{total_pages}쪽"
+        return split_blocks(header, blocks, DISCLAIMER)[0][0], markup
+
+    def render_card(self, profile: UserProfile, idx: int = 0) -> tuple[str, dict[str, Any]]:
+        """`cy:card:<idx>`: 1 notice in full detail (compact=False) with ◀/▶ slide navigation."""
+        items = self.list_items(profile)
+        total = len(items)
+        if not total:
+            return self.render_list(profile, 0)
+        idx = idx if isinstance(idx, int) and idx >= 0 else 0
+        idx = min(idx, total - 1)
+        notice, result = items[idx]
+        header = f"🔍 <b>공고 {idx + 1}/{total}</b>"
+        text = split_blocks(header, [render_notice_block(notice, result)], DISCLAIMER)[0][0]
+        kb: list[list[dict[str, str]]] = []
+        nav: list[dict[str, str]] = []
+        if idx > 0:
+            nav.append(_btn("◀ 이전", f"cy:card:{idx - 1}"))
+        if idx < total - 1:
+            nav.append(_btn("다음 ▶", f"cy:card:{idx + 1}"))
+        if nav:
+            kb.append(nav)
+        kb.append([_btn("📋 목록으로", f"cy:list:{idx // LIST_PAGE_SIZE}"), _btn("🏠 홈", "cy:home")])
+        return text, {"inline_keyboard": kb}
 
     def calendar_window(self, week: str = "0") -> tuple[date, date]:
         """(start, end) inclusive 7-day KST window: week "0" = today..+6d, "1" = today+7d..+13d."""
@@ -1512,6 +1577,7 @@ __all__ = [
     "COMMANDS_ALL",
     "COMMANDS_CAL",
     "calendar_web_url",
+    "portal_web_url",
     "ChungyakAlertService",
     "ChungyakInteractiveBot",
     "build_demo_dispatcher",

@@ -119,6 +119,16 @@ def run_demo(now_kst: Optional[datetime] = None) -> int:
     listing = channel.call_log[-1][1]["text"]
     print("-" * 72)
     print(f"[2] 진행중 공고 (visible={measure_message(listing)[0]}, html={measure_message(listing)[1]})\n{listing}")
+    list_cbs = [b.get("callback_data") or "url" for row in channel.call_log[-1][1]["reply_markup"]["inline_keyboard"]
+                for b in row]
+    print(f"    buttons={list_cbs}")
+    bot.handle_update({"callback_query": {"id": "cb_card", "data": "cy:card:0",
+                                          "message": {"chat": {"id": chat}, "message_id": 10}}})
+    card = channel.call_log[-1][1]
+    card_cbs = [b.get("callback_data") or "url" for row in card["reply_markup"]["inline_keyboard"] for b in row]
+    print("-" * 72)
+    print(f"[2a] 1건씩 크게 보기 cy:card:0 (visible={measure_message(card['text'])[0]}) buttons={card_cbs}\n"
+          f"{card['text']}")
     bot.handle_update({"message": {"chat": {"id": chat, "type": "private"}, "text": "서울 경기 84 10억 무주택 신혼"}})
     preview = channel.call_log[-1][1]
     save_cb = preview["reply_markup"]["inline_keyboard"][0][0]["callback_data"]

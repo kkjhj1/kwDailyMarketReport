@@ -555,6 +555,10 @@ class InteractiveTests(unittest.TestCase):
         for _text, markup in views:
             for row in markup["inline_keyboard"]:
                 for btn in row:
+                    if "url" in btn:  # 🌐 web buttons appear only when REPORT_BASE_URL is configured
+                        self.assertTrue(btn["url"].startswith(("https://", "http://")), btn)
+                        self.assertNotIn("callback_data", btn)
+                        continue
                     data = btn["callback_data"]
                     count += 1
                     self.assertTrue(data.startswith("cy:"), data)
@@ -1784,7 +1788,7 @@ class CalendarBotTests(unittest.TestCase):
     def test_home_and_list_have_calendar_button(self):
         profile = self.db.ensure_profile("u1")
         self.assertIn("cy:cal:0:a", self.datas(self.bot.render_home(profile)[1]))
-        self.assertIn("cy:cal:0:m", self.datas(self.bot.render_list(profile)[1]))
+        self.assertIn("cy:cal:0:m:r:0", self.datas(self.bot.render_list(profile)[1]))
 
     @staticmethod
     def rows(markup: dict) -> list[list[str]]:
@@ -2785,6 +2789,328 @@ class RoleHubUxTests(unittest.TestCase):
             self.assertIn(expected, seen)
         self.assertNotIn("cy:sc:-1", seen)  # stepper never offers out-of-range values
         self.assertNotIn("cy:by:1919", seen)
+
+
+# =========================================================================================================
+# Option A: 텔레그램 3줄 슬림 카드 + 3건/페이지 목록 + 1건씩 슬라이드, 모바일 웹 카드뷰 (/chungyak)
+# =========================================================================================================
+TG_DIVIDER_TEXT = "──────────────"
+LIST_TODAY = date(2026, 12, 1)
+
+
+def _units(text: str) -> int:
+    """Conservative 360px width estimate (ASCII = 1, everything else = 2, FE0F/ZWJ = 0)."""
+    return sum(0 if ord(ch) in (0xFE0F, 0x200D) else (1 if ord(ch) < 0x2500 else 2) for ch in text)
+
+
+class SlimCardTemplateTests(unittest.TestCase):
+    def test_compact_block_is_three_lines_with_badge_strategy_and_link(self):
+        n = make_notice("K1", cmpet_summary="최고 12.5:1")
+        res = EligibilityEngine().evaluate(n, eligible_profile())
+        block = render_notice_block(n, res, compact=True)
+        lines = block.split("\n")
+        self.assertEqual(len(lines), 3, block)
+        self.assertTrue(lines[0].startswith("🏢 <b>테스트 단지 K1</b> <i>"))
+        self.assertIn("📍 경기 화성시 · 🗓 12.02~12.31", lines[1])
+        self.assertIn("💰 <b>5.2억</b>", lines[1])
+        self.assertIn("📊 <b>최고 12.5:1</b>", lines[1])
+        self.assertTrue(lines[2].startswith(res.status.badge))
+        self.assertIn('<a href="https://www.applyhome.co.kr">공고</a>', lines[2])
+        self.assertTrue(within_limits(block))
+        # full detail stays the default (supply/winner/청약홈 공고 보기)
+        full = render_notice_block(n, res)
+        self.assertIn("청약홈 공고 보기", full)
+        self.assertGreater(len(full.split("\n")), 3)
+
+    def test_compact_block_escapes_and_drops_unsafe_link(self):
+        n = make_notice("K2", house_name=XSS * 3, region_sigungu=XSS, homepage_url="javascript:alert(1)",
+                        revision=2)
+        block = render_notice_block(n, compact=True)
+        self.assertNotIn("<script>", block)
+        self.assertNotIn("<a ", block)
+        self.assertIn("✏️ 정정", block.split("\n")[0])
+        self.assertEqual(len(block.split("\n")), 2)  # no result + no safe link -> 2 lines
+        self.assertTrue(within_limits(block))
+        self.assertLessEqual(len(re.sub(r"<[^>]+>", "", block.split("\n")[0])), 80)
+
+    def test_split_blocks_separates_cards_with_divider(self):
+        parts = split_blocks("📋 <b>헤더</b>", ["A", "B", "C"], "꼬리")
+        self.assertEqual(len(parts), 1)
+        text, idxs = parts[0]
+        self.assertEqual(idxs, [0, 1, 2])
+        self.assertEqual(text, f"📋 <b>헤더</b>\n\nA\n{TG_DIVIDER_TEXT}\nB\n{TG_DIVIDER_TEXT}\nC\n\n꼬리")
+        from market_brief.channels.tg_ui_style import TG_DIVIDER
+
+        self.assertEqual(TG_DIVIDER, TG_DIVIDER_TEXT)
+
+
+class SlimListPaginationTests(unittest.TestCase):
+    def setUp(self):
+        self._env = patch.dict(os.environ, {}, clear=False)
+        self._env.start()
+        os.environ.pop("REPORT_BASE_URL", None)
+        self.db = ChungyakDatabase(":memory:")
+        self.channel = ChungyakTelegramChannel(token="", dry_run=True)
+        self.bot = ChungyakInteractiveBot(db=self.db, channel=self.channel, today_provider=lambda: LIST_TODAY)
+        for i in range(7):
+            self.db.upsert_notice(make_notice(f"L{i}", receipt_start=date(2026, 11, 20) + timedelta(days=i),
+                                              receipt_end=date(2026, 12, 20)))
+
+    def tearDown(self):
+        self.db.close()
+        self._env.stop()
+
+    def cb(self, data: str):
+        return self.bot.handle_update({"callback_query": {"id": "q", "data": data,
+                                                          "message": {"chat": {"id": "u1"}, "message_id": 7}}})
+
+    def last_view(self) -> dict:
+        return [p for m, p in self.channel.call_log if m in ("editMessageText", "sendMessage")][-1]
+
+    @staticmethod
+    def datas(markup: dict) -> list[str]:
+        return [b["callback_data"] for row in markup["inline_keyboard"] for b in row if "callback_data" in b]
+
+    @staticmethod
+    def texts(markup: dict) -> list[str]:
+        return [b["text"] for row in markup["inline_keyboard"] for b in row]
+
+    def assert_markup_ok(self, markup: dict) -> None:
+        limits = {1: 34, 2: 16, 3: 10}
+        for row in markup["inline_keyboard"]:
+            self.assertIn(len(row), limits, row)
+            for btn in row:
+                self.assertLessEqual(_units(btn["text"]), limits[len(row)], btn["text"])
+                if "callback_data" in btn:
+                    self.assertTrue(callback_ok(btn["callback_data"]), btn["callback_data"])
+
+    def test_today_shows_three_slim_cards_per_page(self):
+        self.assertEqual(ib.LIST_PAGE_SIZE, 3)
+        self.assertEqual(self.bot.handle_update({"message": {"chat": {"id": "u1"}, "text": "/today"}}), "/today")
+        view = self.last_view()
+        text = view["text"]
+        self.assertIn("진행중 공고", text)
+        self.assertIn("<b>7</b>건 · 1/3쪽", text)
+        self.assertEqual(text.count(TG_DIVIDER_TEXT), 2)
+        self.assertEqual(text.count("🏢 "), 3)
+        self.assertNotIn("청약홈 공고 보기", text)  # slim cards only on list pages
+        self.assertTrue(within_limits(text))
+        datas = self.datas(view["reply_markup"])
+        self.assertEqual(datas[:2], ["cy:list:0", "cy:list:1"])  # page 0: no ◀ 이전
+        for expected in ("cy:card:0", "cy:cal:0:m:r:0", "cy:home", "cy:list:0"):
+            self.assertIn(expected, datas)
+        self.assertNotIn("◀ 이전", self.texts(view["reply_markup"]))
+        self.assertIn("1/3", self.texts(view["reply_markup"]))
+        self.assertFalse(any("url" in b for row in view["reply_markup"]["inline_keyboard"] for b in row))
+        self.assert_markup_ok(view["reply_markup"])
+
+    def test_list_page_navigation_and_clamp(self):
+        keys = [n.notice_key for n, _ in self.bot.list_items(UserProfile(chat_id="u1"))]
+        self.assertEqual(len(keys), 7)
+        self.assertEqual(self.cb("cy:list:1"), "list")
+        mid = self.last_view()
+        self.assertIn("2/3쪽", mid["text"])
+        for k in keys[3:6]:
+            self.assertIn(f"테스트 단지 {k.split(':')[1]}", mid["text"])
+        self.assertEqual(self.datas(mid["reply_markup"])[:3], ["cy:list:0", "cy:list:1", "cy:list:2"])
+        self.assertIn("cy:card:3", self.datas(mid["reply_markup"]))
+        self.assert_markup_ok(mid["reply_markup"])
+        self.cb("cy:list:99")  # clamped to the last page
+        last = self.last_view()
+        self.assertIn("3/3쪽", last["text"])
+        self.assertEqual(last["text"].count("🏢 "), 1)
+        self.assertNotIn("다음 ▶", self.texts(last["reply_markup"]))
+        for legacy in ("cy:list", "cy:list:abc", "cy:list:-1", "cy:list:99999"):
+            with self.subTest(data=legacy):
+                self.cb(legacy)
+                self.assertIn("1/3쪽", self.last_view()["text"])
+
+    def test_card_slide_full_detail(self):
+        self.assertEqual(self.cb("cy:card:0"), "card")
+        first = self.last_view()
+        self.assertIn("공고 1/7", first["text"])
+        self.assertIn("청약홈 공고 보기", first["text"])  # compact=False full detail
+        self.assertEqual(first["text"].count("🏢 "), 1)
+        self.assertTrue(within_limits(first["text"]))
+        datas = self.datas(first["reply_markup"])
+        self.assertEqual(datas, ["cy:card:1", "cy:list:0", "cy:home"])
+        self.assert_markup_ok(first["reply_markup"])
+        self.cb("cy:card:4")
+        mid = self.datas(self.last_view()["reply_markup"])
+        self.assertEqual(mid, ["cy:card:3", "cy:card:5", "cy:list:1", "cy:home"])
+        self.cb("cy:card:99")  # clamped to the last notice
+        last = self.last_view()
+        self.assertIn("공고 7/7", last["text"])
+        self.assertEqual(self.datas(last["reply_markup"]), ["cy:card:5", "cy:list:2", "cy:home"])
+
+    def test_web_button_only_with_report_base_url(self):
+        profile = UserProfile(chat_id="u1")
+        os.environ["REPORT_BASE_URL"] = "https://reports.example.com/some/path"
+        markup = self.bot.render_list(profile)[1]
+        urls = [b["url"] for row in markup["inline_keyboard"] for b in row if "url" in b]
+        self.assertEqual(urls, ["https://reports.example.com/chungyak"])
+        self.assertIn("🌐 웹에서 크게 보기", self.texts(markup))
+        self.assert_markup_ok(markup)
+        self.assertEqual(ib.portal_web_url({"REPORT_BASE_URL": "http://127.0.0.1:8002"}), None)
+        self.assertEqual(ib.portal_web_url({}), None)
+        os.environ.pop("REPORT_BASE_URL", None)
+        markup = self.bot.render_list(profile)[1]
+        self.assertFalse(any("url" in b for row in markup["inline_keyboard"] for b in row))
+
+    def test_empty_list_has_no_card_button(self):
+        db = ChungyakDatabase(":memory:")
+        try:
+            bot = ChungyakInteractiveBot(db=db, channel=self.channel, today_provider=lambda: LIST_TODAY)
+            text, markup = bot.render_list(UserProfile(chat_id="u1"))
+            self.assertIn("공고가 없어요", text)
+            self.assertNotIn("cy:card:0", self.datas(markup))
+            self.assertEqual(bot.render_card(UserProfile(chat_id="u1"), 3)[0], text)  # empty card -> list
+        finally:
+            db.close()
+
+
+class ChungyakListingsPortalTests(unittest.TestCase):
+    TODAY = date(2026, 12, 10)
+
+    def setUp(self):
+        from fastapi.testclient import TestClient
+
+        from admin_server import create_admin_app
+        from market_brief.storage.db import MarketBriefDatabase
+
+        os.environ.pop("ADMIN_API_TOKEN", None)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.alerts = str(self.dir / "alerts.sqlite3")
+        self.client = TestClient(create_admin_app(db_path=self.alerts, env_path=self.dir / "empty.env"))
+        self.mdb = MarketBriefDatabase(self.alerts)
+        self.sidecar = self.dir / "chungyak_brief.sqlite3"
+
+    def tearDown(self):
+        try:
+            self.tmp.cleanup()
+        except Exception:
+            pass
+
+    def _seed(self, base: date):
+        d = lambda n: base + timedelta(days=n)  # noqa: E731
+        cdb = ChungyakDatabase(self.sidecar)
+        cdb.upsert_notice(make_notice("OPEN", receipt_start=d(-9), receipt_end=d(5), winner_date=d(12),
+                                      min_price_eok=Decimal("12.3400000000000001"),
+                                      max_area_m2=Decimal("84.99"),
+                                      max_cmpet_rate=Decimal("1234.56789012345678"),
+                                      cmpet_summary="최고 1234.56789012345678:1", house_name=XSS))
+        cdb.upsert_notice(make_notice("TODAYEND", receipt_start=d(-5), receipt_end=d(0),
+                                      homepage_url="javascript:alert(1)"))
+        cdb.upsert_notice(make_notice("UP", notice_type=NoticeType.MOOSUNWI, region_sido="서울",
+                                      region_sigungu="강남구", receipt_start=d(10), receipt_end=d(12)))
+        cdb.upsert_notice(make_notice("CLOSED", receipt_start=d(-20), receipt_end=d(-15)))
+        cdb.upsert_notice(make_notice("OLD", receipt_start=d(-100), receipt_end=d(-95)))
+        cdb.upsert_notice(make_notice("SMP", is_sample=True, receipt_start=d(-1), receipt_end=d(3)))
+        cdb.close()
+
+    def test_missing_db_and_table_return_empty_without_creating(self):
+        res = self.mdb.list_chungyak_listings(today=self.TODAY)
+        self.assertEqual(res, {"today": "2026-12-10", "items": [], "regions": [], "truncated": False})
+        api = self.client.get("/api/chungyak/listings")
+        self.assertEqual((api.status_code, api.json()["items"]), (200, []))
+        self.assertFalse(self.sidecar.exists())
+        sqlite3.connect(self.sidecar).close()
+        self.assertEqual(self.mdb.list_chungyak_listings(today=self.TODAY)["items"], [])
+
+    def test_badges_order_filters_and_exact_decimal_text(self):
+        self._seed(self.TODAY)
+        res = self.mdb.list_chungyak_listings(today=self.TODAY)
+        keys = [i["notice_key"].split(":")[1] for i in res["items"]]
+        self.assertEqual(keys, ["TODAYEND", "OPEN", "UP"])  # open (마감 임박순) -> upcoming; closed/sample excluded
+        by = {i["notice_key"].split(":")[1]: i for i in res["items"]}
+        self.assertEqual((by["TODAYEND"]["status"], by["TODAYEND"]["badge"], by["TODAYEND"]["d_day"]),
+                         ("open", "오늘마감", 0))
+        self.assertEqual((by["OPEN"]["status"], by["OPEN"]["badge"]), ("open", "접수중 D-5"))
+        self.assertEqual((by["UP"]["status"], by["UP"]["badge"]), ("upcoming", "접수예정 D-10"))
+        self.assertEqual(by["OPEN"]["min_price_eok"], "12.3400000000000001")
+        self.assertEqual(by["OPEN"]["max_cmpet_rate"], "1234.56789012345678")
+        self.assertEqual(by["OPEN"]["max_area_m2"], "84.99")
+        self.assertIsInstance(by["OPEN"]["min_area_m2"], str)
+        self.assertEqual(by["OPEN"]["house_name"], XSS)  # raw in JSON; the page escapes it
+        self.assertEqual(by["OPEN"]["homepage_url"], "https://www.applyhome.co.kr")
+        self.assertIsNone(by["TODAYEND"]["homepage_url"])  # non-https dropped
+        self.assertEqual(set(res["regions"]), {"경기", "서울"})
+        everything = self.mdb.list_chungyak_listings(status="all", today=self.TODAY)
+        keys_all = [i["notice_key"].split(":")[1] for i in everything["items"]]
+        self.assertEqual(keys_all, ["TODAYEND", "OPEN", "UP", "CLOSED"])  # OLD (> 45d) excluded
+        self.assertEqual(everything["items"][-1]["badge"], "마감")
+        only = self.mdb.list_chungyak_listings(region="서울", notice_type="MOOSUNWI", today=self.TODAY)
+        self.assertEqual([i["notice_key"].split(":")[1] for i in only["items"]], ["UP"])
+        self.assertEqual(set(only["regions"]), {"경기", "서울"})  # dropdown options ignore region/type filters
+        capped = self.mdb.list_chungyak_listings(limit=1, today=self.TODAY)
+        self.assertEqual((len(capped["items"]), capped["truncated"]), (1, True))
+
+    def test_old_db_without_competition_columns(self):
+        _make_legacy_notices(self.sidecar)
+        conn = sqlite3.connect(self.sidecar)
+        conn.execute("UPDATE chungyak_notices SET receipt_start = '2026-12-05', receipt_end = '2026-12-12', "
+                     "min_price_eok = '7.10'")
+        conn.commit()
+        conn.close()
+        res = self.mdb.list_chungyak_listings(today=self.TODAY)
+        self.assertEqual(len(res["items"]), 1)
+        item = res["items"][0]
+        self.assertIsNone(item["max_cmpet_rate"])
+        self.assertIsNone(item["cmpet_summary"])
+        self.assertEqual((item["min_price_eok"], item["badge"]), ("7.10", "접수중 D-2"))
+        conn = sqlite3.connect(self.sidecar)
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(chungyak_notices)").fetchall()}
+        finally:
+            conn.close()
+        self.assertNotIn("cmpet_summary", cols)  # never migrated by the admin reader
+
+    def test_reader_is_sidecar_readonly_and_float_free(self):
+        reader = (ROOT / "market_brief/storage/db.py").read_text(encoding="utf-8")
+        start = reader.index("def list_chungyak_listings")
+        body = reader[start:reader.index("\n    def ", start + 10)]
+        self.assertIn("_open_readonly_sidecar", body)
+        self.assertIn('_table_exists(conn, "chungyak_notices")', body)
+        self.assertIn("_table_columns(conn, \"chungyak_notices\")", body)
+        self.assertNotIn("ChungyakDatabase", body)
+        self.assertNotIn("float(", body)
+
+    def test_listings_api_filters_and_validation(self):
+        today_kst = datetime.now(KST).date()
+        self._seed(today_kst)
+        res = self.client.get("/api/chungyak/listings", params={"notice_type": "MOOSUNWI"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual([i["notice_key"].split(":")[1] for i in res.json()["items"]], ["UP"])
+        self.assertEqual(res.json()["today"], today_kst.isoformat())
+        all_res = self.client.get("/api/chungyak/listings", params={"status": "all"}).json()
+        self.assertIn("CLOSED", [i["notice_key"].split(":")[1] for i in all_res["items"]])
+        for params in ({"status": "bad"}, {"notice_type": "NOPE"}, {"region": "<script>"}):
+            with self.subTest(params=params):
+                self.assertEqual(self.client.get("/api/chungyak/listings", params=params).status_code, 400)
+
+    def test_portal_page_mobile_safe_and_calendar_still_served(self):
+        page = self.client.get("/chungyak")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("text/html", page.headers["content-type"])
+        html_text = page.text
+        for needle in ("box-sizing:border-box", "min-height:44px", "min-width:0", "overflow-x:hidden",
+                       'data-tab="listings"', 'data-tab="calendar"', "📋 청약 물건", "📅 청약 캘린더",
+                       "aria-selected", "aria-pressed", "addEventListener", "/api/chungyak/listings",
+                       "/api/chungyak/calendar", "function esc(", "전체", "일반", "무순위", "공공", "임의", "취소",
+                       "접수·예정", "청약홈 공고"):
+            self.assertIn(needle, html_text)
+        for banned in ("onclick=", "onchange=", "Number(", "parseFloat("):
+            self.assertNotIn(banned, html_text)
+        self.assertIn('id="cy-root" data-month="', html_text)
+        cal_tab = self.client.get("/chungyak", params={"tab": "calendar", "month": "2026-12"}).text
+        self.assertIn('data-month="2026-12" data-tab="calendar"', cal_tab)
+        hostile = self.client.get("/chungyak", params={"tab": "<script>x</script>", "month": "<script>"}).text
+        self.assertIn('data-tab="listings"', hostile)
+        self.assertNotIn("<script>x", hostile)
+        cal = self.client.get("/chungyak/calendar")
+        self.assertEqual(cal.status_code, 200)
+        self.assertIn("text/html", cal.headers["content-type"])
 
 
 if __name__ == "__main__":

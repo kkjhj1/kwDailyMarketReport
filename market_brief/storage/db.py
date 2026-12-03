@@ -2000,6 +2000,159 @@ class MarketBriefDatabase:
             "filters": {"region": region_f, "notice_type": type_f, "event_type": event_f},
         }
 
+    # Public mobile card-view portal (`GET /api/chungyak/listings`): public notice fields only (zero PII).
+    _CHUNGYAK_LISTING_COLS = (
+        "notice_key", "notice_type", "house_type", "house_name", "region_sido", "region_sigungu",
+        "supply_households", "receipt_start", "receipt_end", "winner_date", "homepage_url", "min_price_eok",
+        "min_area_m2", "max_area_m2", "max_cmpet_rate", "cmpet_summary",
+    )
+    CHUNGYAK_LISTING_STATUSES = ("open", "all")
+    _CHUNGYAK_LISTING_LOOKBACK_DAYS = 45
+    _CHUNGYAK_LISTING_SCAN = 1000
+
+    @classmethod
+    def normalize_listing_filters(
+        cls, region: str | None = "", notice_type: str | None = "", status: str | None = "open"
+    ) -> tuple[str, str, str]:
+        """Validates `/api/chungyak/listings` filters. Raises ValueError when malformed."""
+        region_raw, ntype, _ = cls.normalize_calendar_filters(region, notice_type, "")
+        st = (status or "open").strip().lower()
+        if st not in cls.CHUNGYAK_LISTING_STATUSES:
+            raise ValueError("status is invalid")
+        return region_raw, ntype, st
+
+    @staticmethod
+    def _iso_date(value: Any) -> date | None:
+        raw = str(value or "").strip()[:10]
+        try:
+            return date.fromisoformat(raw) if len(raw) == 10 else None
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _listing_badge(rs: date | None, re_: date | None, today: date) -> tuple[str, int | None, str]:
+        """(status, d_day, badge). open: rs <= today <= re; upcoming: rs > today; closed: re < today."""
+        if rs is not None and rs > today:
+            n = (rs - today).days
+            return "upcoming", n, f"접수예정 D-{n}"
+        if re_ is not None and re_ < today:
+            return "closed", None, "마감"
+        if re_ is not None:
+            n = (re_ - today).days
+            return "open", n, ("오늘마감" if n == 0 else f"접수중 D-{n}")
+        return "closed", None, "마감"
+
+    def list_chungyak_listings(
+        self,
+        region: str = "",
+        notice_type: str = "",
+        status: str = "open",
+        limit: int = 120,
+        *,
+        today: date | None = None,
+    ) -> dict[str, Any]:
+        """Read-only chungyak sidecar card list for the mobile portal (never instantiates the chungyak DB class).
+
+        status "open" -> 접수중 + 접수예정; "all" -> also notices closed within the last 45 days.
+        D-day / badge are computed server-side (KST today). Sample notices are excluded, `homepage_url` is
+        https-only, Decimal TEXT stays exact strings, and competition columns absent on pre-migration sidecars
+        fall back to None. Missing file/table -> {"today", "items": [], "regions": [], "truncated": False}.
+        """
+        region_f, type_f, status_f = self.normalize_listing_filters(region, notice_type, status)
+        limit = max(1, min(int(limit or 120), 300))
+        today_d = today or datetime.now(timezone(timedelta(hours=9))).date()
+        today_s = today_d.isoformat()
+        empty: dict[str, Any] = {"today": today_s, "items": [], "regions": [], "truncated": False}
+        conn = self._open_readonly_sidecar(self.CHUNGYAK_DB_FILE)
+        if conn is None:
+            return empty
+        try:
+            if not self._table_exists(conn, "chungyak_notices"):
+                return empty
+            present = self._table_columns(conn, "chungyak_notices")
+            if not {"notice_key", "receipt_start", "receipt_end"} <= present:
+                return empty
+            cols = [c for c in self._CHUNGYAK_LISTING_COLS if c in present]
+            sample_filter = " AND is_sample = 0" if "is_sample" in present else ""
+            if status_f == "open":
+                window = "receipt_end >= ?"
+                params: list[Any] = [today_s]
+            else:
+                cutoff = (today_d - timedelta(days=self._CHUNGYAK_LISTING_LOOKBACK_DAYS)).isoformat()
+                window = "(receipt_end >= ? OR receipt_start >= ?)"
+                params = [cutoff, cutoff]
+            base_where = f"receipt_start IS NOT NULL AND receipt_end IS NOT NULL AND {window}{sample_filter}"
+            regions: list[str] = []
+            if "region_sido" in present:
+                region_sql = (
+                    f"SELECT DISTINCT region_sido FROM chungyak_notices WHERE {base_where} "
+                    "AND region_sido IS NOT NULL AND region_sido != '' ORDER BY region_sido LIMIT 50"
+                )
+                regions = [str(r[0]) for r in conn.execute(region_sql, tuple(params)).fetchall()]
+            extra = ""
+            if region_f:
+                if "region_sido" not in present:
+                    return {**empty, "regions": regions}
+                extra += " AND region_sido = ?"
+                params.append(region_f)
+            if type_f:
+                extra += " AND notice_type = ?"
+                params.append(type_f)
+            sql = (
+                f"SELECT {', '.join(cols)} FROM chungyak_notices WHERE {base_where}{extra} "
+                "ORDER BY receipt_end, receipt_start, notice_key LIMIT ?"
+            )
+            params.append(self._CHUNGYAK_LISTING_SCAN)
+            rows = [dict(r) for r in conn.execute(sql, tuple(params)).fetchall()]
+        except sqlite3.Error:
+            return empty
+        finally:
+            conn.close()
+
+        rank = {"open": 0, "upcoming": 1, "closed": 2}
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            rs, re_ = self._iso_date(r.get("receipt_start")), self._iso_date(r.get("receipt_end"))
+            st, d_day, badge = self._listing_badge(rs, re_, today_d)
+            if status_f == "open" and st == "closed":
+                continue
+            url = str(r.get("homepage_url") or "").strip()
+            ntype = str(r.get("notice_type") or "")
+            summary = r.get("cmpet_summary")
+            items.append({
+                "notice_key": r.get("notice_key"),
+                "notice_type": ntype,
+                "notice_type_label": self._CHUNGYAK_NOTICE_TYPE_LABELS.get(ntype, ntype),
+                "house_type": r.get("house_type"),
+                "house_name": r.get("house_name"),
+                "region_sido": r.get("region_sido"),
+                "region_sigungu": r.get("region_sigungu"),
+                "supply_households": r.get("supply_households"),
+                "receipt_start": r.get("receipt_start"),
+                "receipt_end": r.get("receipt_end"),
+                "winner_date": r.get("winner_date"),
+                "min_price_eok": self._fmt_decimal_text(r.get("min_price_eok")),
+                "min_area_m2": self._fmt_decimal_text(r.get("min_area_m2")),
+                "max_area_m2": self._fmt_decimal_text(r.get("max_area_m2")),
+                "max_cmpet_rate": self._fmt_decimal_text(r.get("max_cmpet_rate")),
+                "cmpet_summary": str(summary) if summary else None,
+                "homepage_url": url if url.lower().startswith("https://") and len(url) <= 500 else None,
+                "status": st,
+                "d_day": d_day,
+                "badge": badge,
+            })
+        # 접수중 (마감 임박순) -> 접수예정 (시작 임박순) -> 마감 (최근 마감순)
+        groups: dict[str, list[dict[str, Any]]] = {k: [] for k in rank}
+        for it in items:
+            groups[it["status"]].append(it)
+        groups["open"].sort(key=lambda it: (str(it["receipt_end"]), str(it["notice_key"])))
+        groups["upcoming"].sort(key=lambda it: (str(it["receipt_start"]), str(it["notice_key"])))
+        groups["closed"].sort(key=lambda it: str(it["notice_key"]))
+        groups["closed"].sort(key=lambda it: str(it["receipt_end"]), reverse=True)
+        items = groups["open"] + groups["upcoming"] + groups["closed"]
+        truncated = len(items) > limit or len(rows) >= self._CHUNGYAK_LISTING_SCAN
+        return {"today": today_s, "items": items[:limit], "regions": regions, "truncated": truncated}
+
     def list_chungyak_user_profiles(self, limit: int = 100) -> list[dict[str, Any]]:
         """Custom-match conditions per user. chat_id is masked (full ids only via the fail-closed PII API)."""
         limit = max(1, min(int(limit or 100), 500))
