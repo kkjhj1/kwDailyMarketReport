@@ -22,6 +22,11 @@ import urllib.request
 from chungyak_brief.models import ChungyakNotice, EligibilityResult, StrategyState, decimal_text
 from market_brief.channels.http_keepalive import answer_callback_once, open_request
 
+try:  # shared 360px divider ([TG-03]); fallback keeps this channel importable in isolation
+    from market_brief.channels.tg_ui_style import TG_DIVIDER
+except ImportError:  # pragma: no cover
+    TG_DIVIDER = "──────────────"
+
 logger = logging.getLogger(__name__)
 
 MAX_VISIBLE_CHARS = 1800
@@ -144,14 +149,65 @@ def _plain_compact(block: str, limit: int = 300) -> str:
     return esc(_clip(visible, limit))
 
 
+def _compose_compact_block(
+    notice: ChungyakNotice,
+    result: Optional[EligibilityResult],
+    amended: bool,
+    *,
+    with_money: bool = True,
+    with_cmpet: bool = True,
+    with_link: bool = True,
+) -> str:
+    """3-line slim card: 1) 단지명·유형 2) 지역·접수기간·가격·경쟁률 3) 배지·추천전략·공고 링크."""
+    tag = " · ✏️ 정정" if (amended or notice.revision > 1) else ""
+    line1 = f"🏢 <b>{esc(_clip(notice.house_name, 30))}</b> <i>{esc(notice.notice_type.label)}</i>{tag}"
+    loc = " ".join(x for x in (notice.region_sido, notice.region_sigungu) if x) or "지역 미상"
+    line2 = f"📍 {esc(_clip(loc, 14))} · 🗓 {_md(notice.receipt_start)}~{_md(notice.receipt_end)}"
+    price = decimal_text(notice.min_price_eok) if with_money else ""
+    if price:
+        line2 += f" · 💰 <b>{esc(_clip(price, 12))}억</b>"
+    if with_cmpet and notice.cmpet_summary:
+        line2 += f" · 📊 <b>{esc(_clip(notice.cmpet_summary, 20))}</b>"
+    parts: list[str] = []
+    if result is not None:
+        parts.append(esc(result.status.badge))
+        strategy = result.strategy
+        if strategy is not None and strategy.state != StrategyState.NOT_APPLICABLE:
+            parts.append(f"🎯 <b>{esc(_clip(strategy.label, 16))}</b>")
+    link = _safe_link(notice.homepage_url) if with_link else None
+    if link:
+        parts.append(f'<a href="{esc(link)}">공고</a>')
+    lines = [line1, line2]
+    if parts:
+        lines.append(" · ".join(parts))
+    return "\n".join(lines)
+
+
 def render_notice_block(
     notice: ChungyakNotice,
     result: Optional[EligibilityResult] = None,
     *,
     amended: bool = False,
+    compact: bool = False,
 ) -> str:
-    """Fixed slim per-notice block (1행 1정보). [TG-01] single-block guarantee: the result ALWAYS satisfies
-    `within_limits()`; optional parts are dropped in order (경쟁률 -> 가격/면적 -> 링크 -> 사유 축약)."""
+    """Fixed per-notice block. [TG-01] single-block guarantee: the result ALWAYS satisfies `within_limits()`;
+    optional parts are dropped in order (경쟁률 -> 가격/면적 -> 링크 -> 사유 축약).
+
+    `compact=True`  -> 3-line slim card (목록 페이지).
+    `compact=False` -> full detail (1건씩 크게 보기 `cy:card:<i>` / 단건 알림)."""
+    if compact:
+        compact_steps: tuple[dict[str, Any], ...] = (
+            {},
+            {"with_cmpet": False},
+            {"with_cmpet": False, "with_money": False},
+            {"with_cmpet": False, "with_money": False, "with_link": False},
+        )
+        slim = ""
+        for opts in compact_steps:
+            slim = _compose_compact_block(notice, result, amended, **opts)
+            if within_limits(slim):
+                return slim
+        return _plain_compact(slim)
     steps: tuple[dict[str, Any], ...] = (
         {},
         {"with_cmpet": False},
@@ -180,13 +236,14 @@ def split_blocks(
     that cannot fit even alone is compacted (trailing whole lines dropped, then tag-free clipped text) instead
     of ever producing an oversized message."""
     sep = "\n\n"
+    block_sep = f"\n{TG_DIVIDER}\n"  # cards are visually separated by the shared 360px divider
     out: list[tuple[str, list[int]]] = []
     cur: list[int] = []
     blocks = list(blocks)
 
     def compose(idxs: list[int], part: int) -> str:
         head = header if part == 0 else f"{header} <i>(이어서)</i>"
-        body = sep.join(blocks[i] for i in idxs)
+        body = block_sep.join(blocks[i] for i in idxs)
         return sep.join(x for x in (head, body, footer) if x)
 
     def fits(text: str) -> bool:
