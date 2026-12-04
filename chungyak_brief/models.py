@@ -233,6 +233,23 @@ def parse_date(value: Any) -> Optional[date]:
         return None
 
 
+def normalize_move_in_ym(value: Any) -> Optional[str]:
+    """입주예정월 정규화: '202805' / '2028.05' / '2028-05' / '2028/05' -> '2028.05'. Invalid/empty -> None."""
+    if value is None or isinstance(value, bool):
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    for sep in (".", "-", "/"):
+        raw = raw.replace(sep, "")
+    if len(raw) != 6 or not raw.isdigit():
+        return None
+    year, month = int(raw[:4]), int(raw[4:])
+    if not (1990 <= year <= 2100 and 1 <= month <= 12):
+        return None
+    return f"{year:04d}.{month:02d}"
+
+
 @dataclass
 class ChungyakNotice:
     notice_key: str
@@ -262,11 +279,14 @@ class ChungyakNotice:
     # content_hash / revision (no duplicate AMENDED custom alerts).
     max_cmpet_rate: Optional[Decimal] = None
     cmpet_summary: str = ""
+    # 입주예정월 (MVN_PREARNGE_YM, normalized "YYYY.MM"). Additive sidecar: deliberately EXCLUDED from
+    # `hash_payload()` so backfilling it on existing rows never mass-produces AMENDED alerts.
+    move_in_ym: Optional[str] = None
 
     def hash_payload(self) -> dict[str, Any]:
         """Canonical, deterministic subset used for amendment (정정공고) detection.
 
-        Never add `max_cmpet_rate` / `cmpet_summary` here (volatile competition data)."""
+        Never add `max_cmpet_rate` / `cmpet_summary` / `move_in_ym` here (volatile / additive sidecar data)."""
         return {
             "notice_type": self.notice_type.value,
             "house_type": self.house_type.value,

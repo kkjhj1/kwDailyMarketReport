@@ -25,6 +25,7 @@ from chungyak_brief.models import (
     HouseType,
     NoticeType,
     decimal_text,
+    normalize_move_in_ym,
     normalize_sido,
     parse_date,
     to_decimal,
@@ -245,6 +246,7 @@ def parse_record(source: str, rec: dict[str, Any], *, is_sample: bool = False) -
         is_regulated=regulated,
         special_supply_types=parse_special_types(rec),
         is_sample=is_sample,
+        move_in_ym=normalize_move_in_ym(rec.get("MVN_PREARNGE_YM")),  # additive sidecar; not in content_hash
     )
     return notice.ensure_hash()
 
@@ -352,7 +354,7 @@ SAMPLE_RECORDS: list[tuple[str, dict[str, Any]]] = [
         "RCRIT_PBLANC_DE": "2026-11-20", "RCEPT_BGNDE": "2026-12-01", "RCEPT_ENDDE": "2026-12-03",
         "PRZWNER_PRESNATN_DE": "2026-12-10", "PBLANC_URL": "https://www.applyhome.co.kr",
         "SPECLT_RDN_EARTH_AT": "Y", "MIN_SUPLY_AR": "59.9", "MAX_SUPLY_AR": "84.9", "MIN_PRICE_EOK": "9.8",
-        "NWWDS_HSHLDCO": "40", "LFE_FRST_HSHLDCO": "20", "MNYCH_HSHLDCO": "10",
+        "NWWDS_HSHLDCO": "40", "LFE_FRST_HSHLDCO": "20", "MNYCH_HSHLDCO": "10", "MVN_PREARNGE_YM": "202905",
     }),
     ("APT", {
         "HOUSE_MANAGE_NO": "2026910002", "PBLANC_NO": "2026910002", "HOUSE_NM": "[샘플] 동탄 센트럴 푸르지오",
@@ -361,7 +363,7 @@ SAMPLE_RECORDS: list[tuple[str, dict[str, Any]]] = [
         "RCRIT_PBLANC_DE": "2026-11-21", "RCEPT_BGNDE": "2026-12-02", "RCEPT_ENDDE": "2026-12-04",
         "PRZWNER_PRESNATN_DE": "2026-12-11", "PBLANC_URL": "https://www.applyhome.co.kr",
         "SPECLT_RDN_EARTH_AT": "N", "MDAT_TRGET_AREA_SECD": "N", "MIN_SUPLY_AR": "74.5", "MAX_SUPLY_AR": "101.8",
-        "MIN_PRICE_EOK": "5.2", "NWWDS_HSHLDCO": "120", "NWBB_HSHLDCO": "30",
+        "MIN_PRICE_EOK": "5.2", "NWWDS_HSHLDCO": "120", "NWBB_HSHLDCO": "30", "MVN_PREARNGE_YM": "2028-11",
     }),
     ("APT", {
         "HOUSE_MANAGE_NO": "2026910003", "PBLANC_NO": "2026910003", "HOUSE_NM": "[샘플] 3기 신도시 공공분양",

@@ -1,8 +1,11 @@
 """Unified mobile web portal for chungyak notices (`GET /chungyak`).
 
 Two top tabs:
-- `📋 청약 물건` (`listings`): `fetch('/api/chungyak/listings?status=..[&region=..&notice_type=..]')` -> clean cards
-  (server-computed D-day badge, 단지명, 지역·세대수, 접수기간·발표일, 최저분양가·면적, 경쟁률, 청약홈 링크).
+- `📋 청약 물건` (`listings`):
+  `fetch('/api/chungyak/listings?status=..[&region=..|&regions=a,b][&notice_type=..][&max_price=..]')` -> clean cards
+  (server-computed D-day badge, 🔒 규제 / 🏗 입주예정월 tags, 단지명, 지역·세대수, 접수기간·발표일, 최저분양가·면적,
+  경쟁률, 청약홈 링크). The page URL's `?region=` / `?regions=` / `?max_price=` (personalized link from the bot's
+  `🌐 웹에서 크게 보기`) pre-select the 지역 / 예산 filters (string compare only, never numeric parsing).
 - `📅 청약 캘린더` (`calendar`): `fetch('/api/chungyak/calendar?month=YYYY-MM')` -> date-grouped agenda of the month
   (+ link to the full grid calendar `/chungyak/calendar`). Loaded lazily on first open.
 
@@ -30,6 +33,10 @@ NOTICE_TYPE_FILTERS: tuple[tuple[str, str], ...] = (
     ("CANCEL_RE", "취소"),
 )
 STATUS_FILTERS: tuple[tuple[str, str], ...] = (("open", "접수·예정"), ("all", "전체"))
+# 예산 (최저 분양가 상한, 억). Values are Decimal text sent verbatim as `max_price` (server compares with Decimal).
+PRICE_FILTERS: tuple[tuple[str, str], ...] = (
+    ("", "전체"), ("5", "5억 이하"), ("7", "7억 이하"), ("10", "10억 이하"), ("15", "15억 이하"),
+)
 
 
 def _valid_month(value: Optional[str]) -> str:
@@ -52,7 +59,7 @@ button:focus-visible,a.btn:focus-visible,select:focus-visible{outline:3px solid 
 .tabs button{font-weight:700;min-width:0}
 .tabs button[aria-selected="true"]{background:#1570ef;border-color:#1570ef;color:#fff}
 .panel[hidden]{display:none}
-.filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:0 0 8px}
+.filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:0 0 8px}
 .filters label{display:flex;flex-direction:column;font-size:11px;color:#667085;min-width:0}
 .filters select{width:100%;min-width:0;font-size:14px;color:#1f2329;padding:0 4px}
 .count{font-size:13px;color:#475467;margin:4px 2px 8px}
@@ -64,6 +71,7 @@ button:focus-visible,a.btn:focus-visible,select:focus-visible{outline:3px solid 
 .badge.upcoming{background:#eff8ff;color:#175cd3}.badge.closed{background:#f2f4f7;color:#667085}
 .tag{font-size:12px;font-weight:700;border-radius:6px;padding:2px 6px;background:#f2f4f7;color:#344054}
 .tag.t-MOOSUNWI{background:#fff4ed;color:#b93815}.tag.t-PUBLIC{background:#eff8ff;color:#175cd3}
+.tag.reg{background:#fef0c7;color:#93370d}.tag.movein{background:#ecfdf3;color:#05603a}
 .rows{list-style:none;margin:4px 0 0;padding:0}
 .rows li{display:grid;grid-template-columns:minmax(0,4.5em) minmax(0,1fr);gap:6px;font-size:14px;padding:3px 0;
   border-bottom:1px dashed #eaecf0;min-width:0}
@@ -101,6 +109,9 @@ _JS = r"""
   var regionSel = document.getElementById('ls-region');
   var typeSel = document.getElementById('ls-type');
   var statusSel = document.getElementById('ls-status');
+  var priceSel = document.getElementById('ls-price');
+  var PRICE_RE = /^\d{1,4}(\.\d{1,2})?$/;
+  var REGION_BAD_RE = /[<>"'%;\\,]/;
   var calEl = document.getElementById('cal-list');
   var calTitle = document.getElementById('cal-title');
   var calPrev = document.getElementById('cal-prev');
@@ -168,7 +179,10 @@ _JS = r"""
       ? ' · <b>' + esc(it.supply_households) + '</b>세대' : '';
     var out = '<article class="card"><div class="head">' +
       '<span class="badge ' + badgeCls(it) + '">' + esc(it.badge || '') + '</span>' +
-      '<span class="tag t-' + esc(type) + '">' + esc(it.notice_type_label || type) + '</span></div>' +
+      '<span class="tag t-' + esc(type) + '">' + esc(it.notice_type_label || type) + '</span>' +
+      (it.is_regulated === true ? '<span class="tag reg">🔒 규제</span>' : '') +
+      (it.move_in_ym ? '<span class="tag movein">🏗 ' + esc(String(it.move_in_ym).slice(0, 10)) + ' 입주</span>' : '') +
+      '</div>' +
       '<p class="name">' + esc(it.house_name) + '</p><ul class="rows">' +
       row('지역', '📍 ' + esc(loc) + hh) +
       row('접수', esc(md(it.receipt_start)) + ' ~ ' + esc(md(it.receipt_end))) +
@@ -184,19 +198,57 @@ _JS = r"""
     if (it.cmpet_summary) out += row('경쟁률', '📊 <b>' + esc(it.cmpet_summary) + '</b>');
     return out + '</ul>' + linkBtn(it.homepage_url) + '</article>';
   }
+  // 관심지역 2곳 이상은 하나의 콤마 결합 option 값으로 유지한다 (서버 region 값에는 콤마가 없다).
+  function regionLabel(v) {
+    return v.indexOf(',') >= 0 ? '⭐ ' + v.split(',').join('·') : v;
+  }
+  function regionOption(v, selected) {
+    return '<option value="' + esc(v) + '"' + (selected ? ' selected' : '') + '>' + esc(regionLabel(v)) + '</option>';
+  }
   function renderRegions(regions) {
     var cur = regionSel.value;
     var list = Array.isArray(regions) ? regions.slice() : [];
     if (cur && list.indexOf(cur) < 0) list.unshift(cur);
     regionSel.innerHTML = '<option value="">전체</option>' + list.map(function (r) {
-      return '<option value="' + esc(r) + '"' + (r === cur ? ' selected' : '') + '>' + esc(r) + '</option>';
+      return regionOption(String(r), r === cur);
     }).join('');
+  }
+  function hasOption(sel, v) {
+    return Array.prototype.some.call(sel.options, function (o) { return o.value === v; });
+  }
+  function cleanRegion(v) {
+    var s = String(v || '').trim();
+    return (s && s.length <= 20 && !REGION_BAD_RE.test(s)) ? s : '';
+  }
+  // 텔레그램 `🌐 웹에서 크게 보기` 개인화 링크: ?region= / ?regions=a,b / ?max_price= 로 필터를 미리 선택한다.
+  // 문자열 값만 비교·대입한다 (숫자 변환 없음); 형식이 어긋난 값은 조용히 무시한다.
+  function applyQueryPreset() {
+    var params;
+    try { params = new URLSearchParams(window.location.search); } catch (e) { return; }
+    var many = String(params.get('regions') || '').split(',').map(cleanRegion)
+      .filter(function (r, i, arr) { return r && arr.indexOf(r) === i; }).slice(0, 17);
+    var one = cleanRegion(params.get('region'));
+    var initRegion = many.length >= 2 ? many.join(',') : (many[0] || one);
+    if (initRegion) {
+      regionSel.innerHTML = '<option value="">전체</option>' + regionOption(initRegion, true);
+      regionSel.value = initRegion;
+    }
+    var mp = String(params.get('max_price') || '').trim();
+    if (PRICE_RE.test(mp)) {
+      if (!hasOption(priceSel, mp)) {
+        priceSel.insertAdjacentHTML('beforeend', '<option value="' + esc(mp) + '">' + esc(mp + '억 이하') + '</option>');
+      }
+      priceSel.value = mp;
+    }
   }
   function loadListings() {
     var seq = ++state.lsSeq;
     var q = 'status=' + encodeURIComponent(statusSel.value || 'open');
-    if (regionSel.value) q += '&region=' + encodeURIComponent(regionSel.value);
+    var rv = regionSel.value;
+    if (rv && rv.indexOf(',') >= 0) q += '&regions=' + encodeURIComponent(rv);
+    else if (rv) q += '&region=' + encodeURIComponent(rv);
     if (typeSel.value) q += '&notice_type=' + encodeURIComponent(typeSel.value);
+    if (priceSel.value && PRICE_RE.test(priceSel.value)) q += '&max_price=' + encodeURIComponent(priceSel.value);
     listEl.innerHTML = '<div class="status">불러오는 중…</div>';
     countEl.textContent = '';
     fetch('/api/chungyak/listings?' + q, {headers: {'Accept': 'application/json'}})
@@ -209,7 +261,7 @@ _JS = r"""
         countEl.textContent = '총 ' + items.length + '건' + (data.today ? ' · 기준일 ' + data.today : '');
         var html = items.map(listingCard).join('');
         if (!items.length) html = '<div class="empty">조건에 맞는 청약 공고가 없어요.</div>';
-        if (data.truncated) html += '<p class="note">⚠️ 공고가 많아 일부만 표시했어요. 지역·유형 필터로 좁혀 보세요.</p>';
+        if (data.truncated) html += '<p class="note">⚠️ 공고가 많아 일부만 표시했어요. 지역·유형·예산 필터로 좁혀 보세요.</p>';
         listEl.innerHTML = html;
       })
       .catch(function () {
@@ -217,7 +269,7 @@ _JS = r"""
         listEl.innerHTML = '<div class="status">공고를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.</div>';
       });
   }
-  [regionSel, typeSel, statusSel].forEach(function (sel) { sel.addEventListener('change', loadListings); });
+  [regionSel, typeSel, statusSel, priceSel].forEach(function (sel) { sel.addEventListener('change', loadListings); });
 
   // ---------------------------------------------------------------- calendar (date-grouped agenda)
   function calCard(it, kinds) {
@@ -280,6 +332,7 @@ _JS = r"""
   calNext.addEventListener('click', function () { loadCalendar(calNext.getAttribute('data-month')); });
 
   selectTab(root.getAttribute('data-tab') || 'listings');
+  applyQueryPreset();
   loadListings();
 })();
 """
@@ -318,6 +371,7 @@ def render_chungyak_portal_html(initial_month: str = "", initial_tab: str = "lis
         "<label>지역<select id=\"ls-region\" aria-label=\"지역 필터\"><option value=\"\">전체</option></select></label>"
         f"<label>유형<select id=\"ls-type\" aria-label=\"공고 유형 필터\">{_options(NOTICE_TYPE_FILTERS)}</select></label>"
         f"<label>상태<select id=\"ls-status\" aria-label=\"접수 상태 필터\">{_options(STATUS_FILTERS)}</select></label>"
+        f"<label>예산<select id=\"ls-price\" aria-label=\"예산 필터 (최저 분양가)\">{_options(PRICE_FILTERS)}</select></label>"
         "</div>\n"
         "<div class=\"count\" id=\"ls-count\" aria-live=\"polite\"></div>\n"
         "<div id=\"ls-list\" aria-live=\"polite\"></div>\n"

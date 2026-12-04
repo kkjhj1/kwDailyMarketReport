@@ -24,7 +24,7 @@ import secrets
 import threading
 import time as _time
 from typing import Any, Callable, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 from zoneinfo import ZoneInfo
 
 from chungyak_brief.channels.telegram import (
@@ -408,11 +408,15 @@ class ChungyakAlertService:
     def _open_notices(self, today: date) -> list[ChungyakNotice]:
         return self.db.list_open_notices(today, include_samples=self.include_samples)
 
-    def _keyboard(self) -> dict[str, Any]:
-        return {"inline_keyboard": [[
+    def _keyboard(self, profile: Optional[UserProfile] = None) -> dict[str, Any]:
+        rows: list[list[dict[str, Any]]] = [[
             {"text": "⚙️ 내 조건", "callback_data": "cy:home"},
             {"text": "📋 진행중 공고", "callback_data": "cy:list"},
-        ]]}
+        ]]
+        web = portal_web_url(profile)
+        if web:
+            rows.append([{"text": "🌐 웹에서 크게 보기", "url": web}])
+        return {"inline_keyboard": rows}
 
     def _send_bundle(
         self,
@@ -421,11 +425,18 @@ class ChungyakAlertService:
         items: list[tuple[ChungyakNotice, Any, dict[str, Any]]],
         now_utc: datetime,
         bucket: dict[str, Any],
+        profile: Optional[UserProfile] = None,
     ) -> None:
-        """items: [(notice, eligibility_result|None, ledger_row{delivery_key, lease_token})]."""
-        blocks = [render_notice_block(n, r) for n, r, _ in items]
+        """items: [(notice, eligibility_result|None, ledger_row{delivery_key, lease_token})].
+
+        1건 = full detail block, 2건 이상 = 3-line slim cards (TG_DIVIDER 구분). `profile` (CUSTOM_MATCH only)
+        personalizes the `🌐 웹에서 크게 보기` URL with non-PII filters; REGULAR_DAILY passes None (base URL)."""
+        today = to_kst(now_utc).date()
+        compact = len(items) >= 2
+        blocks = [render_notice_block(n, r, compact=compact, today=today) for n, r, _ in items]
+        keyboard = self._keyboard(profile)
         for html_text, idxs in split_blocks(header, blocks, DISCLAIMER):
-            status, msg_id, err = self.dispatcher.send_one(self.channel, chat_id, html_text, reply_markup=self._keyboard())
+            status, msg_id, err = self.dispatcher.send_one(self.channel, chat_id, html_text, reply_markup=keyboard)
             for i in idxs:
                 row = items[i][2]
                 self.db.finalize_delivery(
@@ -469,7 +480,7 @@ class ChungyakAlertService:
                 continue
             bucket["chats"] += 1
             header = f"🌅 <b>밤사이 맞춤 청약 알림</b> · <b>{len(items)}</b>건"
-            self._send_bundle(chat_id, header, items, now_utc, bucket)
+            self._send_bundle(chat_id, header, items, now_utc, bucket, profile=profile)
 
     def _send_regular_daily(self, active: set[str], now_utc: datetime, now_kst: datetime, stats: dict[str, Any]) -> None:
         bucket = stats["regular_daily"]
@@ -549,7 +560,7 @@ class ChungyakAlertService:
                 items.append((notice, result, lease))
             if items:
                 header = f"🔔 <b>맞춤 청약 알림</b> · <b>{len(items)}</b>건"
-                self._send_bundle(chat_id, header, items, now_utc, bucket)
+                self._send_bundle(chat_id, header, items, now_utc, bucket, profile=profile)
 
 
 # =========================================================================================================
@@ -631,14 +642,41 @@ _WEEKDAYS_KO = ("월", "화", "수", "목", "금", "토", "일")
 _MONTH_RE = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
 
 
-def portal_web_url(environ: Optional[dict[str, str]] = None) -> Optional[str]:
+PORTAL_URL_MAX_CHARS = 256
+
+
+def portal_web_url(
+    profile: Optional[UserProfile] = None, environ: Optional[dict[str, str]] = None
+) -> Optional[str]:
     """Public mobile card-view portal URL (`{REPORT_BASE_URL origin}/chungyak`), else None.
 
-    Same host policy as `calendar_web_url`: only an explicitly configured public http(s) origin is used."""
+    Same host policy as `calendar_web_url`: only an explicitly configured public http(s) origin is used.
+    Personalized pre-selection uses an allowlist of NON-PII profile fields only:
+    `region` (1 관심 시·도) / `regions` (2+ 시·도, comma-joined) / `max_price` (Decimal text, 억).
+    `chat_id`, `birth_year`, `chungyak_score`, 통장·예치금 등은 절대 URL에 싣지 않는다.
+    URL length is capped at PORTAL_URL_MAX_CHARS (regions dropped first, then max_price)."""
     cal = calendar_web_url(None, environ)
     if not cal:
         return None
-    return cal[: -len(CAL_WEB_PATH)] + PORTAL_WEB_PATH
+    base = cal[: -len(CAL_WEB_PATH)] + PORTAL_WEB_PATH
+    if profile is None:
+        return base
+    params: list[tuple[str, str]] = []
+    regions = [r for r in (profile.preferred_regions or []) if r in SIDO_NAME_TO_CODE]
+    regions = list(dict.fromkeys(regions))
+    if len(regions) == 1:
+        params.append(("region", regions[0]))
+    elif len(regions) >= 2:
+        params.append(("regions", ",".join(regions)))
+    price = to_decimal(profile.max_price_eok)
+    if price is not None and price > 0:
+        params.append(("max_price", decimal_text(price) or ""))
+    while params:
+        url = f"{base}?{urlencode(params)}"
+        if len(url) <= PORTAL_URL_MAX_CHARS:
+            return url
+        params.pop(0)  # region(s) first, then max_price
+    return base
 
 
 def calendar_web_url(month: Optional[str] = None, environ: Optional[dict[str, str]] = None) -> Optional[str]:
@@ -1319,7 +1357,7 @@ class ChungyakInteractiveBot:
         if total:
             kb.append([_btn("🔍 1건씩 크게 보기", f"cy:card:{page * LIST_PAGE_SIZE}")])
         kb.append([_btn("📅 청약 캘린더", "cy:cal:0:m:r:0")])
-        web = portal_web_url()
+        web = portal_web_url(profile)
         if web:
             kb.append([{"text": "🌐 웹에서 크게 보기", "url": web}])
         kb.append([_btn("🏠 홈", "cy:home"), _btn("🔄 새로고침", f"cy:list:{page}")])
@@ -1328,7 +1366,8 @@ class ChungyakInteractiveBot:
             return "📋 <b>진행중 공고</b>\n지금 조건에 맞는 공고가 없어요.", markup
         start = page * LIST_PAGE_SIZE
         shown = items[start:start + LIST_PAGE_SIZE]
-        blocks = [render_notice_block(n, r, compact=True) for n, r in shown]
+        today = self.today_provider()
+        blocks = [render_notice_block(n, r, compact=True, today=today) for n, r in shown]
         header = f"📋 <b>진행중 공고</b> · <b>{total}</b>건 · {page + 1}/{total_pages}쪽"
         return split_blocks(header, blocks, DISCLAIMER)[0][0], markup
 
@@ -1342,7 +1381,8 @@ class ChungyakInteractiveBot:
         idx = min(idx, total - 1)
         notice, result = items[idx]
         header = f"🔍 <b>공고 {idx + 1}/{total}</b>"
-        text = split_blocks(header, [render_notice_block(notice, result)], DISCLAIMER)[0][0]
+        block = render_notice_block(notice, result, today=self.today_provider())
+        text = split_blocks(header, [block], DISCLAIMER)[0][0]
         kb: list[list[dict[str, str]]] = []
         nav: list[dict[str, str]] = []
         if idx > 0:
@@ -1351,6 +1391,9 @@ class ChungyakInteractiveBot:
             nav.append(_btn("다음 ▶", f"cy:card:{idx + 1}"))
         if nav:
             kb.append(nav)
+        web = portal_web_url(profile)
+        if web:
+            kb.append([{"text": "🌐 웹에서 크게 보기", "url": web}])
         kb.append([_btn("📋 목록으로", f"cy:list:{idx // LIST_PAGE_SIZE}"), _btn("🏠 홈", "cy:home")])
         return text, {"inline_keyboard": kb}
 
