@@ -18,12 +18,27 @@ DEFAULT_KR_HOLIDAYS = frozenset({
     date(2026, 10, 5), date(2026, 10, 9),
     date(2026, 12, 25),
     date(2026, 12, 31),  # KRX 연말 휴장일 (year-end settlement holiday)
+    # --- 2027 (우주항공청 2027 월력요항 + 대체공휴일 규정) ---
+    date(2027, 1, 1),  # 신정
+    date(2027, 2, 6), date(2027, 2, 7), date(2027, 2, 8), date(2027, 2, 9),  # 설 연휴 + 대체공휴일
+    date(2027, 3, 1),  # 삼일절
+    date(2027, 5, 1), date(2027, 5, 3),  # 노동절(토) + 대체공휴일
+    date(2027, 5, 5),  # 어린이날
+    date(2027, 5, 13),  # 부처님오신날
+    date(2027, 6, 6),  # 현충일(일) — 대체공휴일 미적용
+    date(2027, 7, 17), date(2027, 7, 19),  # 제헌절(토) + 대체공휴일
+    date(2027, 8, 15), date(2027, 8, 16),  # 광복절(일) + 대체공휴일
+    date(2027, 9, 14), date(2027, 9, 15), date(2027, 9, 16),  # 추석 연휴
+    date(2027, 10, 3), date(2027, 10, 4),  # 개천절(일) + 대체공휴일
+    date(2027, 10, 9), date(2027, 10, 11),  # 한글날(토) + 대체공휴일
+    date(2027, 12, 25), date(2027, 12, 27),  # 성탄절(토) + 대체공휴일
+    date(2027, 12, 31),  # KRX 연말 휴장일
 })
 
 # 대학수학능력시험일: KRX 개장 1시간 지연 (10:00~16:30 KST)
-CSAT_DATES_KR = frozenset({date(2026, 11, 19)})
+CSAT_DATES_KR = frozenset({date(2026, 11, 19), date(2027, 11, 18)})
 # 신년 증시 개장식: KRX 개장 1시간 지연 (10:00~15:30 KST)
-NEW_YEAR_OPENING_DATES_KR = frozenset({date(2026, 1, 2)})
+NEW_YEAR_OPENING_DATES_KR = frozenset({date(2026, 1, 2), date(2027, 1, 4)})
 
 _FOMC = "🇺🇸 미 FOMC 기준금리 발표 (새벽 04:00 KST)"
 _BOK = "🇰🇷 한국은행 금융통화위원회 기준금리 결정"
@@ -51,6 +66,24 @@ def _build_economic_events_2026() -> dict[date, tuple[str, ...]]:
 
 ECONOMIC_EVENTS_2026: dict[date, tuple[str, ...]] = _build_economic_events_2026()
 
+
+def _build_economic_events_2027() -> dict[date, tuple[str, ...]]:
+    # KRX 파생상품 동시 만기일(3·6·9·12월 둘째 목요일) + 2027 수능 시행일.
+    # FOMC / 금통위 2027 일정은 공식 발표 후 추가한다.
+    events: dict[date, list[str]] = {}
+    groups = (
+        ((date(2027, 3, 11), date(2027, 6, 10), date(2027, 9, 9), date(2027, 12, 9)), _WITCHING),
+        ((date(2027, 11, 18),), _CSAT),
+    )
+    for dates, label in groups:
+        for d in dates:
+            events.setdefault(d, []).append(label)
+    return {d: tuple(v) for d, v in events.items()}
+
+
+ECONOMIC_EVENTS_2027: dict[date, tuple[str, ...]] = _build_economic_events_2027()
+ECONOMIC_EVENTS: dict[date, tuple[str, ...]] = {**ECONOMIC_EVENTS_2026, **ECONOMIC_EVENTS_2027}
+
 DEFAULT_US_HOLIDAYS = frozenset({
     date(2026, 1, 1),
     date(2026, 1, 19),
@@ -62,6 +95,17 @@ DEFAULT_US_HOLIDAYS = frozenset({
     date(2026, 9, 7),
     date(2026, 11, 26),
     date(2026, 12, 25),
+    # --- 2027 NYSE ---
+    date(2027, 1, 1),
+    date(2027, 1, 18),
+    date(2027, 2, 15),
+    date(2027, 3, 26),
+    date(2027, 5, 31),
+    date(2027, 6, 18),
+    date(2027, 7, 5),
+    date(2027, 9, 6),
+    date(2027, 11, 25),
+    date(2027, 12, 24),
 })
 
 
@@ -184,7 +228,7 @@ class MarketCalendar:
         return start <= kst_now.time() < window_end
 
     def get_economic_events(self, d: date) -> list[str]:
-        return list(ECONOMIC_EVENTS_2026.get(d, ()))
+        return list(ECONOMIC_EVENTS.get(d, ()))
 
     def get_session_notice(self, d: date) -> str:
         if d in CSAT_DATES_KR:

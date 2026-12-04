@@ -230,6 +230,64 @@ class HTMLReportRenderer:
         else:
             summary_html = ""
 
+        # 4. Extras synced with Telegram: session notice, economic events, investor flow & leading sectors
+        def _esc(value) -> str:
+            return html.escape(str(value or ""), quote=True)
+
+        notice_txt = str(getattr(briefing, "session_notice", "") or "").strip()
+        notice_html = (
+            f'<div class="session-notice" role="note">{_esc(notice_txt)}</div>' if notice_txt else ""
+        )
+
+        extras_cards: list[str] = []
+        events = [str(e) for e in (getattr(briefing, "economic_events", ()) or ()) if str(e or "").strip()]
+        if briefing.kind == "morning" and events:
+            ev_items = "".join(f'<li class="extra-item">{_esc(e)}</li>' for e in events)
+            extras_cards.append(f"""
+            <div class="extra-card">
+              <div class="extra-title">🗓️ 오늘의 주요 경제 일정</div>
+              <ul class="extra-list">{ev_items}</ul>
+            </div>
+            """)
+
+        trend = getattr(briefing, "investor_trend", None)
+        sectors = [s for s in (getattr(briefing, "leading_sectors", ()) or ()) if getattr(s, "name", "")]
+        if briefing.kind == "closing" and (trend or sectors):
+            body_parts: list[str] = []
+            if trend:
+                flows = [
+                    ("개인", getattr(trend, "personal", "")),
+                    ("외국인", getattr(trend, "foreign", "")),
+                    ("기관", getattr(trend, "institutional", "")),
+                ]
+                flow_items = "".join(
+                    f'<div class="flow-item"><span class="flow-label">{_esc(lbl)}</span>'
+                    f'<span class="flow-val">{_esc(val) if str(val or "").strip() else "—"}</span></div>'
+                    for lbl, val in flows
+                )
+                bizdate = str(getattr(trend, "bizdate", "") or "").strip()
+                date_txt = f' <span class="extra-sub">({_esc(bizdate)})</span>' if bizdate else ""
+                body_parts.append(
+                    f'<div class="extra-subtitle">👥 코스피 투자자별 순매수{date_txt}</div>'
+                    f'<div class="flow-grid">{flow_items}</div>'
+                )
+            if sectors:
+                sec_items = "".join(
+                    f'<li class="extra-item"><span class="sector-name">{_esc(s.name)}</span> '
+                    f'<span class="sector-chg">{_esc(getattr(s, "change_rate", ""))}</span></li>'
+                    for s in sectors
+                )
+                body_parts.append(
+                    f'<div class="extra-subtitle">🚀 주도 업종</div><ul class="extra-list">{sec_items}</ul>'
+                )
+            extras_cards.append(f"""
+            <div class="extra-card">
+              <div class="extra-title">📈 수급 & 주도 업종</div>
+              {''.join(body_parts)}
+            </div>
+            """)
+        extras_html = f'<div class="extras-section">{"".join(extras_cards)}</div>' if extras_cards else ""
+
         doc = f"""<!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -676,6 +734,102 @@ class HTMLReportRenderer:
       font-size: 10px;
     }}
 
+    .session-notice {{
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-main);
+      background: var(--summary-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }}
+    .extras-section {{
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 16px;
+      min-width: 0;
+    }}
+    .extra-card {{
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      box-shadow: var(--shadow-sm);
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }}
+    .extra-title {{
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-main);
+      margin-bottom: 8px;
+    }}
+    .extra-subtitle {{
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-sub);
+      margin: 8px 0 6px;
+    }}
+    .extra-sub {{
+      font-weight: 500;
+      color: var(--text-muted);
+    }}
+    .extra-list {{
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }}
+    .extra-item {{
+      font-size: 13px;
+      color: var(--text-sub);
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }}
+    .sector-chg {{
+      font-weight: 700;
+      color: var(--text-main);
+    }}
+    .flow-grid {{
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+    }}
+    @media (max-width: 439px) {{
+      .flow-grid {{ grid-template-columns: minmax(0, 1fr); }}
+    }}
+    .flow-item {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      background: var(--summary-bg);
+      border-radius: 8px;
+      padding: 6px 10px;
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }}
+    .flow-label {{
+      font-size: 12px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }}
+    .flow-val {{
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-main);
+      min-width: 0;
+      text-align: right;
+    }}
+
     .footer {{
       text-align: center;
       margin-top: 36px;
@@ -700,8 +854,11 @@ class HTMLReportRenderer:
       <span class="badge">{html.escape(kind_badge[0])}</span>
       <h1>{html.escape(briefing.headline)}</h1>
       <div class="as-of">기준: {html.escape(briefing.as_of)} (전 지표 종가 기준)</div>
+      {notice_html}
       {summary_html}
     </div>
+
+    {extras_html}
 
     {macro_html}
 

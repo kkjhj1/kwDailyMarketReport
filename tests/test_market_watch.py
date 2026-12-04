@@ -545,6 +545,69 @@ class TestRichAlertCard(unittest.TestCase):
         self.assertIn("S&amp;P500", text)
         self.assertNotIn("연관 지표", render_watch_alert_html([_item("KOSPI")], T0, context_quotes={}))
 
+    @staticmethod
+    def _ctx_line(text: str, label: str) -> str:
+        rows = [ln for ln in text.splitlines() if ln.startswith("• ") and label in ln]
+        assert len(rows) == 1, (label, rows)
+        return rows[0]
+
+    def test_context_status_tag_us_closed_and_reference(self):
+        # T0 = 10:00 KST Thu -> US regular session closed, KR open.
+        text = render_watch_alert_html([_item("KOSPI")], T0, context_quotes=_all_context_quotes())
+        self.assertTrue(self._ctx_line(text, "S&amp;P500").endswith("(+1.19%) (전일)"))
+        self.assertTrue(self._ctx_line(text, "원/달러").endswith("(+1.19%) (참고)"))
+        kosdaq = self._ctx_line(text, ASSET_CATALOG["KOSDAQ"].label)
+        self.assertTrue(kosdaq.endswith("(+1.19%)"), kosdaq)  # live KR regular quote: no tag
+
+        # US10Y: spec.session_market == "GLOBAL" but q.market == "US" -> still US-closed tag.
+        self.assertEqual(ASSET_CATALOG["US10Y"].session_market, "GLOBAL")
+        text = render_watch_alert_html([_item("USDKRW")], T0, context_quotes=_all_context_quotes())
+        self.assertTrue(self._ctx_line(text, ASSET_CATALOG["US10Y"].label).endswith(" (전일)"))
+        self.assertTrue(self._ctx_line(text, ASSET_CATALOG["KR3Y"].label).endswith(" (참고)"))
+        self.assertLessEqual(visible_len(text), MAX_VISIBLE_CHARS)
+        self.assertLessEqual(len(text), MAX_HTML_CHARS)
+
+    def test_context_status_tag_us_open(self):
+        us_open = datetime(2026, 11, 12, 23, 40, tzinfo=KST)  # 09:40 ET Thu (EST)
+        self.assertTrue(MarketCalendar().get_session_info("US", us_open).is_open)
+        ctx = {s: make_quote(s, q.value, q.previous_close, us_open) for s, q in _all_context_quotes().items()}
+        text = render_watch_alert_html([_item("SP500")], us_open, context_quotes=ctx)
+        nasdaq = self._ctx_line(text, ASSET_CATALOG["NASDAQ_COMPOSITE"].label)
+        self.assertTrue(nasdaq.endswith("(+1.19%)"), nasdaq)  # live US regular quote: no tag
+        self.assertNotIn("(전일)", text)
+        self.assertTrue(self._ctx_line(text, ASSET_CATALOG["US10Y"].label).endswith(" (참고)"))
+
+    def test_context_status_tag_defensive_inputs(self):
+        from types import SimpleNamespace
+
+        from market_brief.market_watch import _context_lines, _context_status_tag
+
+        kr_spec = ASSET_CATALOG["KOSPI"]
+        for sess in ("CLOSED", "after_hours", "PRE_MARKET"):
+            q = SimpleNamespace(session=sess, market="KR")
+            self.assertEqual(_context_status_tag(kr_spec, q, T0), " (전일)")
+        self.assertEqual(_context_status_tag(kr_spec, SimpleNamespace(session="REFERENCE", market="KR"), T0), " (참고)")
+        self.assertEqual(_context_status_tag(kr_spec, SimpleNamespace(session=None, market=None), T0), "")
+        us_spec = ASSET_CATALOG["SP500"]
+        live_us = SimpleNamespace(session="REGULAR", market="US")
+        # naive / missing `now` never raises and never claims off-session
+        self.assertEqual(_context_status_tag(us_spec, live_us, datetime(2026, 11, 12, 10, 0)), "")
+        self.assertEqual(_context_status_tag(us_spec, live_us, None), "")
+        rows = _context_lines([_item("KOSPI")], _all_context_quotes())  # legacy 2-arg call
+        self.assertNotIn("(전일)", "\n".join(rows))
+
+    def test_context_tags_keep_tg01_bounds_worst_case(self):
+        us_open = datetime(2026, 11, 12, 23, 40, tzinfo=KST)
+        for now in (T0, us_open):
+            items = [
+                _item(list(ASSET_CATALOG)[i % len(ASSET_CATALOG)], value=Decimal("123456789.987"),
+                      threshold="123456.789", cond=CONDITION_LEVEL)
+                for i in range(20)
+            ]
+            text = render_watch_alert_html(items, now, context_quotes=_all_context_quotes(), news=_evil_news())
+            self.assertLessEqual(visible_len(text), MAX_VISIBLE_CHARS)
+            self.assertLessEqual(len(text), MAX_HTML_CHARS)
+
     def test_inline_buttons_and_callback_bytes(self):
         url = "http://161.33.196.211:8002/reports/latest.html"
         single = render_watch_alert_card([_item("KOSPI")], T0, report_url=url)["inline_keyboard"]

@@ -407,7 +407,31 @@ def select_context_symbols(items: list[dict[str, Any]], limit: int = ALERT_MAX_C
     return out[:limit]
 
 
-def _context_lines(items: list[dict[str, Any]], context_quotes: dict[str, Quote] | None) -> list[str]:
+_OFF_SESSION_VALUES = frozenset({"CLOSED", "AFTER_HOURS", "PRE_MARKET"})
+
+
+def _context_status_tag(spec: Any, q: Any, now: datetime | None) -> str:
+    """Short status suffix for non-live context quotes: ' (전일)' off-session, ' (참고)' reference."""
+    session = str(getattr(q, "session", "") or "").upper()
+    if session in _OFF_SESSION_VALUES:
+        return " (전일)"
+    is_us = getattr(spec, "session_market", "") == "US" or str(getattr(q, "market", "") or "").upper() == "US"
+    if is_us and now is not None:
+        try:
+            if not MarketCalendar().get_session_info("US", now).is_open:
+                return " (전일)"
+        except Exception:
+            pass
+    if session == "REFERENCE":
+        return " (참고)"
+    return ""
+
+
+def _context_lines(
+    items: list[dict[str, Any]],
+    context_quotes: dict[str, Quote] | None,
+    now: datetime | None = None,
+) -> list[str]:
     if not context_quotes:
         return []
     rows: list[str] = []
@@ -417,7 +441,8 @@ def _context_lines(items: list[dict[str, Any]], context_quotes: dict[str, Quote]
             continue
         spec = ASSET_CATALOG[sym]
         chg = _fmt_change(q, spec.quote_unit == "PERCENT_YIELD")
-        rows.append(f"• {spec.emoji} {_esc(spec.label)} {_esc(_safe_value(q.value, spec.quote_unit))} ({_esc(chg)})")
+        tag = _context_status_tag(spec, q, now)
+        rows.append(f"• {spec.emoji} {_esc(spec.label)} {_esc(_safe_value(q.value, spec.quote_unit))} ({_esc(chg)}){tag}")
         if len(rows) >= ALERT_MAX_CONTEXT:
             break
     return ["🔗 <b>연관 지표</b>", *rows] if rows else []
@@ -450,7 +475,7 @@ def render_watch_alert_html(
         stamp = "-"
     header = ["🔔 <b>[내 변동성 타겟 알림]</b>", TG_DIVIDER]
     footer = ["", f"🕒 {_esc(stamp)} KST 실시간 기준", "⚙️ 조건 변경·삭제: /watch"]
-    ctx = _context_lines(items, context_quotes)
+    ctx = _context_lines(items, context_quotes, now=now)
     nws = _news_lines(news)
 
     def build(n_watch: int, with_ctx: bool, with_news: bool) -> str:
