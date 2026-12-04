@@ -689,10 +689,33 @@ def create_admin_app(
         return {"success": deleted}
 
     @app.get("/api/platform/users")
-    def list_platform_users(q: str = "", tier: str = "", status: str = ""):
-        users = sub_engine.list_users_with_subscriptions(q=q, tier_filter=tier, status_filter=status)
+    def list_platform_users(
+        request: Request,
+        q: str = "",
+        tier: str = "",
+        status: str = "",
+        limit: int | None = None,
+        offset: int = 0,
+    ):
+        verify_admin_token(request)
         tier_counts = sub_engine.get_tier_counts()
-        return {"users": users, "tier_counts": tier_counts}
+        if limit is None:
+            users = sub_engine.list_users_with_subscriptions(q=q, tier_filter=tier, status_filter=status)
+            return {"users": users, "tier_counts": tier_counts}
+        limit_val = max(1, min(int(limit), 200))
+        offset_val = max(0, int(offset or 0))
+        total = sub_engine.count_users(q=q, tier_filter=tier, status_filter=status)
+        users = sub_engine.list_users_with_subscriptions(
+            q=q, tier_filter=tier, status_filter=status, limit=limit_val, offset=offset_val
+        )
+        return {
+            "users": users,
+            "tier_counts": tier_counts,
+            "total": total,
+            "limit": limit_val,
+            "offset": offset_val,
+            "has_more": (offset_val + len(users)) < total,
+        }
 
     @app.post("/api/platform/users")
     def create_platform_user(req: PlatformUserCreateRequest, request: Request):
@@ -858,7 +881,8 @@ def create_admin_app(
         return {"success": True, "user_id": uid, "name": name, "user": user}
 
     @app.get("/api/platform/upgrade-requests")
-    def list_platform_upgrade_requests(status: str | None = None):
+    def list_platform_upgrade_requests(request: Request, status: str | None = None):
+        verify_admin_token(request)
         return {"requests": sub_engine.get_upgrade_requests(status=status)}
 
     @app.post("/api/platform/upgrade-requests/batch-approve")

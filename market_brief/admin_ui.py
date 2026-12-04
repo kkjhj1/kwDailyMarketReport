@@ -398,6 +398,14 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     #botHealthStrip {
       display: none !important;
     }
+    /* Header mini health chip toggles the strip as a compact popover */
+    #botHealthStrip.is-popover {
+      display: flex !important;
+      position: sticky;
+      top: 0;
+      z-index: 190;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    }
 
     /* 🔑 Admin Token Button Visually Hidden */
     #btnAdminToken {
@@ -1843,6 +1851,46 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     .jd-btn-grid .btn { min-height: 44px; min-width: 0; white-space: normal; }
     .jd-pick { width: 22px; height: 22px; min-width: 22px; margin-right: 6px; vertical-align: middle; }
     .jd-pick-label { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; cursor: pointer; }
+
+    /* ===== Unified UX overhaul (4-tab IA, ops action queue, pagination, subtabs) ===== */
+    .bnav-btn { min-height: 44px; min-width: 0; }
+    .ux-touch { min-height: 44px; min-width: 44px; }
+    .header-health-chip { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; gap: 4px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border); background: #fff; font: inherit; font-size: 12px; font-weight: 800; color: #047857; cursor: pointer; white-space: nowrap; }
+    .header-health-chip.is-down { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
+    .header-health-chip.is-unknown { color: var(--text-muted); }
+    .ops-queue { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 12px; min-width: 0; }
+    @media (min-width: 720px) { .ops-queue { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    .ops-queue-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid #fecaca; background: #fef2f2; min-width: 0; overflow-wrap: anywhere; }
+    .ops-queue-card.warn { border-color: #fde68a; background: #fffbeb; }
+    .ops-queue-card .ops-queue-title { font-size: 13px; font-weight: 800; }
+    .ops-queue-card .ops-queue-sub { font-size: 11.5px; color: var(--text-muted); }
+    .ops-queue-card .btn { min-height: 44px; min-width: 44px; white-space: nowrap; }
+    .ops-queue-clear { grid-column: 1 / -1; min-height: 44px; display: flex; align-items: center; padding: 8px 12px; border-radius: 10px; border: 1px solid #bbf7d0; background: #f0fdf4; color: #047857; font-size: 13px; font-weight: 800; overflow-wrap: anywhere; }
+    .user-status-select { min-height: 44px; min-width: 0; max-width: 100%; }
+    .user-pagination-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; margin-top: 10px; min-width: 0; }
+    .user-pagination-bar .btn { min-height: 44px; min-width: 44px; }
+    .user-page-info { text-align: center; font-size: 12.5px; font-weight: 700; color: var(--text-muted); overflow-wrap: anywhere; min-width: 0; }
+    .ctx-empty-wrap { margin-top: 8px; min-width: 0; }
+    .ctx-empty-wrap > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 12.5px; font-weight: 700; color: var(--text-muted); user-select: none; }
+    .bot-subtabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 6px; margin-bottom: 12px; min-width: 0; }
+    .bot-subtab-btn { min-height: 44px; min-width: 0; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--border); background: #fff; font: inherit; font-size: 12.5px; font-weight: 800; color: var(--text-muted); cursor: pointer; overflow-wrap: anywhere; }
+    .bot-subtab-btn.active { color: var(--primary); border-color: var(--primary); background: var(--primary-soft, #eff6ff); }
+    .bot-sim-btn { min-height: 44px; min-width: 44px; }
+    .bot-subpane { min-width: 0; }
+    @media (max-width: 520px) { .bot-subtabs { grid-template-columns: repeat(3, minmax(0, 1fr)); } .bot-sim-btn { grid-column: 1 / -1; } }
+    .sched-summary { margin-bottom: 12px; min-width: 0; }
+    .sched-summary-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; }
+    .sched-summary-table th, .sched-summary-table td { padding: 6px 6px; border-bottom: 1px solid var(--border); text-align: left; overflow-wrap: anywhere; vertical-align: middle; }
+    .sched-summary-row { cursor: pointer; min-height: 44px; }
+    .sched-summary-row td:first-child { font-weight: 800; }
+    .sched-summary-row:hover { background: var(--surface-sub, #f8fafc); }
+    .sched-summary-cards { display: none; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+    .sched-summary-card { min-height: 44px; width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: #fff; font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+    .sched-task.sched-focus { box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.35); }
+    @media (max-width: 640px) { .sched-summary-table { display: none; } .sched-summary-cards { display: grid; } }
+    .cd-domain-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; min-width: 0; }
+    .cd-domain-btn { min-height: 44px; min-width: 0; border-radius: 10px; border: 1px solid var(--border); background: #fff; font: inherit; font-size: 13px; font-weight: 800; color: var(--text-muted); cursor: pointer; overflow-wrap: anywhere; }
+    .cd-domain-btn.active { color: var(--primary); border-color: var(--primary); background: var(--primary-soft, #eff6ff); }
   </style>
 </head>
 <body>
@@ -1914,7 +1962,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
     </div>
     <div class="header-actions">
-      <span class="pill" title="실시간 정상 작동"><span class="dot"></span> <span id="topStatusText">실시간 정상 작동</span></span>
+      <button type="button" id="headerMiniHealth" class="header-health-chip is-unknown" data-health-action="toggle" aria-controls="botHealthStrip" aria-expanded="false" title="봇 가동 상태 보기">⚪ 확인 중</button>
       <button class="btn btn-sm btn-ghost" id="btnAdminToken" style="display:none;" aria-hidden="true" onclick="openAdminTokenModal()" title="관리자 API 인증키 설정" aria-label="관리자 API 인증키 설정">
         <span>🔑</span> <span class="btn-text" id="adminTokenBtnLabel">인증키</span>
       </button>
@@ -1933,51 +1981,34 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <div id="schedulerTimer" style="display:none;" aria-hidden="true"></div>
   </div>
 
-  <!-- 3 Core Tabs -->
-  <nav class="tab-bar">
-    <button class="tab-btn active" data-tab="users" onclick="switchTab('users')">
-      👥 1. 유저 &amp; 등급 관리<span id="userPendingBadge" class="tab-badge" style="display:none;"></span>
+  <!-- 4 Core Tabs (운영 · 회원 · 봇·발송 · 이력·감사) -->
+  <nav class="tab-bar" aria-label="관리자 메인 탭">
+    <button type="button" class="tab-btn active" data-tab="dashboard">📊 운영</button>
+    <button type="button" class="tab-btn" data-tab="users">
+      👥 회원<span id="userPendingBadge" class="tab-badge" style="display:none;"></span>
     </button>
-    <button class="tab-btn" data-tab="bots" onclick="switchTab('bots')">
-      🤖 2. 봇 목록 &amp; 메시지 발송
-    </button>
-    <button class="tab-btn" data-tab="dashboard" onclick="switchTab('dashboard')">
-      📊 3. 운영 현황
-    </button>
-    <button class="tab-btn" data-tab="history" onclick="switchTab('history')">
-      📜 이력 센터
-    </button>
-    <button class="tab-btn" data-tab="kids" onclick="switchTab('kids')">
-      👶 키즈 카탈로그
-    </button>
+    <button type="button" class="tab-btn" data-tab="bots">🤖 봇·발송</button>
+    <button type="button" class="tab-btn" data-tab="history">📜 이력·감사</button>
   </nav>
 
-  <!-- Mobile Bottom Navigation Bar (App Navigation) -->
-  <nav class="bottom-nav">
-    <button class="bnav-btn active" data-bnav="users" onclick="switchTab('users')">
+  <!-- Mobile Bottom Navigation Bar (4 buttons, 44px touch targets) -->
+  <nav class="bottom-nav" aria-label="모바일 메인 탭">
+    <button type="button" class="bnav-btn active" data-bnav="dashboard">
+      <span class="bnav-icon">📊</span>
+      <span class="bnav-label">운영</span>
+    </button>
+    <button type="button" class="bnav-btn" data-bnav="users">
       <span class="bnav-icon">👥</span>
-      <span class="bnav-label">유저 관리</span>
+      <span class="bnav-label">회원</span>
       <span id="bnavPendingBadge" class="bnav-badge" style="display:none;"></span>
     </button>
-    <button class="bnav-btn" data-bnav="bots" onclick="switchTab('bots')">
+    <button type="button" class="bnav-btn" data-bnav="bots">
       <span class="bnav-icon">🤖</span>
-      <span class="bnav-label">봇 &amp; 발송</span>
+      <span class="bnav-label">봇·발송</span>
     </button>
-    <button class="bnav-btn" data-bnav="dashboard" onclick="switchTab('dashboard')">
-      <span class="bnav-icon">📊</span>
-      <span class="bnav-label">운영 현황</span>
-    </button>
-    <button class="bnav-btn" data-bnav="history" onclick="switchTab('history')">
+    <button type="button" class="bnav-btn" data-bnav="history">
       <span class="bnav-icon">📜</span>
-      <span class="bnav-label">이력 센터</span>
-    </button>
-    <button class="bnav-btn" data-bnav="kids" onclick="switchTab('kids')">
-      <span class="bnav-icon">👶</span>
-      <span class="bnav-label">키즈</span>
-    </button>
-    <button class="bnav-btn" onclick="openSimModal()">
-      <span class="bnav-icon">🧪</span>
-      <span class="bnav-label">시뮬레이터</span>
+      <span class="bnav-label">이력·감사</span>
     </button>
   </nav>
 
@@ -1986,7 +2017,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <!-- =================================================================== -->
     <!-- TAB 1: USERS & TIER MANAGEMENT (DEFAULT FIRST TAB)                  -->
     <!-- =================================================================== -->
-    <section id="pane-users" class="tab-pane active">
+    <section id="pane-users" class="tab-pane">
       <!-- User Subtabs Switcher (44px Touch Target) -->
       <div class="user-subtabs">
         <button class="user-subtab-btn active" data-user-subtab="users" onclick="switchUserSubTab('users')" type="button" aria-selected="true" aria-controls="userSubPaneUsers">
@@ -2023,11 +2054,21 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             <div class="user-search-wrap">
               <input type="text" id="userSearch" class="form-input" placeholder="🔍 이름, ID, 메모 검색..." oninput="debouncedSearchUsers()" />
             </div>
+            <select id="userStatusFilter" class="form-select user-status-select" aria-label="회원 상태 필터">
+              <option value="">전체</option>
+              <option value="ACTIVE">🟢 정상 (ACTIVE)</option>
+              <option value="BLOCKED">🚫 차단 (BLOCKED)</option>
+            </select>
           </div>
 
           <!-- Accordion User List (44px Slim 1-Line Header + Drawer) -->
           <div id="userAccordionContainer" class="user-accordion-list">
             <div style="text-align:center; padding:32px; color:var(--text-muted);">회원 목록을 불러오는 중...</div>
+          </div>
+          <div id="userPaginationBar" class="user-pagination-bar" aria-label="회원 목록 페이지">
+            <button type="button" class="btn btn-sm" data-user-page="prev" disabled>◀ 이전</button>
+            <span id="userPageInfo" class="user-page-info">-</span>
+            <button type="button" class="btn btn-sm" data-user-page="next" disabled>다음 ▶</button>
           </div>
         </div>
       </div>
@@ -2052,6 +2093,15 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <!-- TAB 2: BOTS & DIRECT BROADCAST HUB                                  -->
     <!-- =================================================================== -->
     <section id="pane-bots" class="tab-pane">
+      <!-- Bot Subtabs (44px): 봇 현황 & 발송 | 자동 실행 주기 | 콘텐츠 카탈로그 + 시뮬레이터 -->
+      <div class="bot-subtabs" role="tablist" aria-label="봇·발송 하위 메뉴">
+        <button type="button" class="bot-subtab-btn active" data-bot-subtab="status" aria-selected="true">📡 봇 현황 &amp; 발송</button>
+        <button type="button" class="bot-subtab-btn" data-bot-subtab="schedules" aria-selected="false">⏰ 자동 실행 주기</button>
+        <button type="button" class="bot-subtab-btn" data-bot-subtab="kids" aria-selected="false">👶 콘텐츠 카탈로그</button>
+        <button type="button" class="btn btn-sm bot-sim-btn" data-bot-action="open-sim">🧪 시뮬레이터</button>
+      </div>
+
+      <div id="botSubPaneStatus" class="bot-subpane" data-bot-subpane="status">
       <!-- 📡 7대 봇 실시간 통합 상황판 (Master Status Strip) -->
       <div class="card" style="margin-bottom:16px;">
         <div class="card-header" style="margin-bottom:0; padding-bottom:6px;">
@@ -2069,8 +2119,10 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       <div id="botDetailInspector" class="bot-detail-inspector">
         <div style="text-align:center; padding:32px; color:var(--text-muted);">봇을 선택해주세요.</div>
       </div>
+      </div>
 
       <!-- ⏰ 자동 실행 주기 관리 (ADMIN-MANAGED crontab, 저장 시 즉시 실행·발송 없음) -->
+      <div id="botSubPaneSchedules" class="bot-subpane" data-bot-subpane="schedules" style="display:none;">
       <div id="scheduleManagerCard" class="card">
         <div class="card-header">
           <div style="min-width:0;">
@@ -2080,8 +2132,50 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           <button class="btn sched-touch" onclick="loadSchedules()">🔄 새로고침</button>
         </div>
         <div id="schedStatusBanner"></div>
+        <div id="schedSummary" class="sched-summary"></div>
         <div id="schedTaskList" class="sched-grid">
           <div style="grid-column: 1 / -1; text-align:center; padding:16px; color:var(--text-muted);">실행 주기를 불러오는 중...</div>
+        </div>
+      </div>
+      </div>
+
+      <!-- 👶 Kids Compass 콘텐츠 카탈로그 (bot sub-pane; id kept for legacy lookups) -->
+      <div id="pane-kids" class="bot-subpane" data-bot-subpane="kids" style="display:none;">
+        <div class="card">
+          <div class="card-header" style="margin-bottom:12px;">
+            <div>
+              <h2 class="card-title">👶 Kids Compass 콘텐츠 카탈로그</h2>
+              <p class="card-desc">놀이·발달·먹거리 가이드를 조회하고 검증된 JSON만 임포트합니다.</p>
+            </div>
+            <button class="btn btn-primary hist-touch" type="button" onclick="loadKidsCatalog()">🔃 목록 새로고침</button>
+          </div>
+          <div class="hist-filter-bar" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;">
+            <select id="kidsCatalogDomain" class="form-select hist-touch" aria-label="카탈로그 영역">
+              <option value="">전체 영역</option>
+              <option value="PLAY">놀이</option>
+              <option value="DEV_GUIDE">발달 가이드</option>
+              <option value="FOOD">먹거리</option>
+            </select>
+            <input id="kidsCatalogStage" class="form-input" placeholder="stage_code 필터" maxlength="64" />
+            <button class="btn hist-touch" type="button" onclick="loadKidsCatalog()">🔍 조회</button>
+          </div>
+          <div id="kidsCatalogList" class="hist-card-list">
+            <div class="hist-meta">카탈로그를 불러오는 중...</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header" style="margin-bottom:10px;">
+            <div>
+              <h3 class="card-title">⬆️ JSON 카탈로그 임포트</h3>
+              <p class="card-desc">최대 512KB · 서버가 content_id·HTML 유사 마크업·세부 필드를 검증합니다.</p>
+            </div>
+          </div>
+          <textarea id="kidsCatalogImportJson" class="form-textarea" rows="10" spellcheck="false" placeholder='{"items":[{"content_id":"custom_play","domain":"PLAY","stage_code":"M0_11","title":"제목","summary":"요약","detail":{}}]}'></textarea>
+          <div style="display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap; margin-top:10px;">
+            <button class="btn hist-touch" type="button" onclick="document.getElementById('kidsCatalogImportJson').value=''">지우기</button>
+            <button class="btn btn-primary hist-touch" type="button" onclick="importKidsCatalog()">✅ 검증 후 임포트</button>
+          </div>
+          <div id="kidsCatalogImportStatus" class="hist-meta" style="margin-top:8px;"></div>
         </div>
       </div>
     </section>
@@ -2089,7 +2183,16 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <!-- =================================================================== -->
     <!-- TAB 3: CLEAN DASHBOARD & OPERATIONS                                 -->
     <!-- =================================================================== -->
-    <section id="pane-dashboard" class="tab-pane">
+    <section id="pane-dashboard" class="tab-pane active">
+      <!-- 🚦 대응 큐: 처리 필요한 운영 이슈 (발송 실패 · 등업 대기 · 스케줄 이상) -->
+      <div class="card" style="margin-bottom:12px; padding:12px 14px;">
+        <div class="dm-head">
+          <span class="dm-title">🚦 대응 큐</span>
+          <button type="button" class="btn btn-sm ux-touch" data-ops-action="refresh" aria-label="대응 큐 새로고침">🔃</button>
+        </div>
+        <div id="opsActionQueue" class="ops-queue" aria-live="polite"><div class="hist-meta">확인 중...</div></div>
+      </div>
+
       <!-- 24h Delivery Monitoring KPI & Alert Card -->
       <div class="card dm-card" style="margin-bottom:12px;">
         <div class="dm-head">
@@ -2163,16 +2266,13 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="card">
         <div class="card-header" style="margin-bottom:10px;">
           <div>
-            <h2 class="card-title">📜 이력 센터 (발송 및 플랫폼 감사)</h2>
+            <h2 class="card-title">📜 이력·감사 (발송 및 플랫폼 감사)</h2>
           </div>
         </div>
 
-        <div class="dm-card" style="border:1px solid var(--border); border-radius:10px; margin-bottom:12px;">
-          <div class="dm-head">
-            <span class="dm-title">📡 24h 발송 모니터링</span>
-            <button type="button" class="btn btn-sm dm-touch" data-dm-action="refresh" data-dm-host="history">🔃</button>
-          </div>
-          <div id="dmKpiHistory" class="dm-kpi-grid"><div class="hist-meta">불러오는 중...</div></div>
+        <!-- Legacy KPI hosts kept hidden (24h KPI lives on 📊 운영 tab; no visual duplication) -->
+        <div id="dmHistoryLegacyHost" style="display:none;" aria-hidden="true">
+          <div id="dmKpiHistory" class="dm-kpi-grid"></div>
           <div id="dmAlertHistory"></div>
         </div>
 
@@ -2273,6 +2373,12 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
 
         <!-- Sub-pane: Custom Watch Deliveries + Watches & Travel 2-Track Prefs -->
         <div id="subpane-custom-dispatch" class="hist-subpane">
+          <div class="cd-domain-seg" id="customDomainSeg" role="tablist" aria-label="맞춤 발송 도메인">
+            <button type="button" class="cd-domain-btn active" data-cd-domain="market" aria-pressed="true">📈 시황</button>
+            <button type="button" class="cd-domain-btn" data-cd-domain="travel" aria-pressed="false">✈️ 여행</button>
+            <button type="button" class="cd-domain-btn" data-cd-domain="chungyak" aria-pressed="false">🏠 청약</button>
+          </div>
+          <div data-cd-group="watch">
           <div class="watch-panel" id="watchPanel">
             <div class="watch-panel-head">
               <h3 class="watch-panel-title">🛰️ 맞춤 감시·선호 현황</h3>
@@ -2318,8 +2424,10 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             </table>
           </div>
           <div class="hist-meta" id="customDispatchMore" style="margin-top:8px;"></div>
+          </div>
 
           <!-- Chungyak bot (sidecar, read-only): notices / masked profiles / ledger (QUEUED_MORNING vs UNKNOWN) -->
+          <div data-cd-group="chungyak" style="display:none;">
           <div class="watch-panel chungyak-panel" id="chungyakPanel" style="margin-top:14px;">
             <div class="watch-panel-head">
               <h3 class="watch-panel-title">🏠 청약 알림 현황</h3>
@@ -2346,49 +2454,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             <div class="watch-section-label">📋 최근 공고</div>
             <div id="chungyakNoticeList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
           </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- =================================================================== -->
-    <!-- TAB 5: KIDS CONTENT CATALOG                                          -->
-    <!-- =================================================================== -->
-    <section id="pane-kids" class="tab-pane">
-      <div class="card">
-        <div class="card-header" style="margin-bottom:12px;">
-          <div>
-            <h2 class="card-title">👶 Kids Compass 콘텐츠 카탈로그</h2>
-            <p class="card-desc">놀이·발달·먹거리 가이드를 조회하고 검증된 JSON만 임포트합니다.</p>
-          </div>
-          <button class="btn btn-primary hist-touch" type="button" onclick="loadKidsCatalog()">🔃 목록 새로고침</button>
-        </div>
-        <div class="hist-filter-bar" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;">
-          <select id="kidsCatalogDomain" class="form-select hist-touch" aria-label="카탈로그 영역">
-            <option value="">전체 영역</option>
-            <option value="PLAY">놀이</option>
-            <option value="DEV_GUIDE">발달 가이드</option>
-            <option value="FOOD">먹거리</option>
-          </select>
-          <input id="kidsCatalogStage" class="form-input" placeholder="stage_code 필터" maxlength="64" />
-          <button class="btn hist-touch" type="button" onclick="loadKidsCatalog()">🔍 조회</button>
-        </div>
-        <div id="kidsCatalogList" class="hist-card-list">
-          <div class="hist-meta">카탈로그를 불러오는 중...</div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-header" style="margin-bottom:10px;">
-          <div>
-            <h3 class="card-title">⬆️ JSON 카탈로그 임포트</h3>
-            <p class="card-desc">최대 512KB · 서버가 content_id·HTML 유사 마크업·세부 필드를 검증합니다.</p>
           </div>
         </div>
-        <textarea id="kidsCatalogImportJson" class="form-textarea" rows="10" spellcheck="false" placeholder='{"items":[{"content_id":"custom_play","domain":"PLAY","stage_code":"M0_11","title":"제목","summary":"요약","detail":{}}]}'></textarea>
-        <div style="display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap; margin-top:10px;">
-          <button class="btn hist-touch" type="button" onclick="document.getElementById('kidsCatalogImportJson').value=''">지우기</button>
-          <button class="btn btn-primary hist-touch" type="button" onclick="importKidsCatalog()">✅ 검증 후 임포트</button>
-        </div>
-        <div id="kidsCatalogImportStatus" class="hist-meta" style="margin-top:8px;"></div>
       </div>
     </section>
 
@@ -2708,11 +2775,19 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       upgradeRequests: [],
       overview: null,
       tierFilter: '',
-      activeTab: 'users',
+      userStatusFilter: '',
+      activeTab: 'dashboard',
       thresholds: {},
       userBotContexts: {},
       userBotContextEpochs: {},
       kidsCatalog: [],
+      userPageLimit: 30,
+      userPageOffset: 0,
+      userTotal: 0,
+      userLoadEpoch: 0,
+      botSubTab: 'status',
+      customDomain: 'market',
+      customLoadedDomains: {},
     };
     let searchDebounce = null;
 
@@ -2811,16 +2886,79 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       return data;
     }
 
+    const MAIN_TABS = ['dashboard', 'users', 'bots', 'history'];
+
     function switchTab(tab) {
+      // Legacy alias: 키즈 카탈로그 is now a sub-pane of 🤖 봇·발송
+      if (tab === 'kids') {
+        const loading = switchTab('bots');
+        switchBotSubTab('kids');
+        return loading;
+      }
+      if (!MAIN_TABS.includes(tab)) tab = 'dashboard';
       S.activeTab = tab;
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
       document.querySelectorAll('.bnav-btn').forEach(b => b.classList.toggle('active', b.dataset.bnav === tab));
       document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === `pane-${tab}`));
       if (tab === 'users') return loadUsers();
-      if (tab === 'bots') return loadBots();
+      if (tab === 'bots') {
+        if (S.botSubTab === 'kids') loadKidsCatalog();
+        return loadBots();
+      }
       if (tab === 'dashboard') return loadDashboard();
       if (tab === 'history') return loadHistoryCenter();
-      if (tab === 'kids') return loadKidsCatalog();
+    }
+
+    function switchBotSubTab(sub) {
+      if (!['status', 'schedules', 'kids'].includes(sub)) sub = 'status';
+      const changed = S.botSubTab !== sub;
+      S.botSubTab = sub;
+      document.querySelectorAll('.bot-subtab-btn').forEach(b => {
+        const on = b.dataset.botSubtab === sub;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      document.querySelectorAll('#pane-bots .bot-subpane').forEach(p => {
+        p.style.display = p.dataset.botSubpane === sub ? '' : 'none';
+      });
+      if (sub === 'kids' && changed) loadKidsCatalog();
+      if (sub === 'schedules' && changed && !SCH.data) loadSchedules();
+    }
+
+    // Delegated navigation (tabs, bottom nav, bot subtabs, simulator, health chip) — no inline handlers
+    function initNavDelegation() {
+      document.addEventListener('click', event => {
+        const t = event.target;
+        if (!t || !t.closest) return;
+        const tabBtn = t.closest('.tab-bar [data-tab], .bottom-nav [data-bnav]');
+        if (tabBtn) { switchTab(tabBtn.dataset.tab || tabBtn.dataset.bnav); return; }
+        const botSub = t.closest('[data-bot-subtab]');
+        if (botSub) { switchBotSubTab(botSub.dataset.botSubtab); return; }
+        const botAct = t.closest('[data-bot-action="open-sim"]');
+        if (botAct) { openSimModal(); return; }
+        const healthBtn = t.closest('[data-health-action="toggle"]');
+        if (healthBtn) { toggleHealthPopover(); return; }
+        const opsBtn = t.closest('[data-ops-action]');
+        if (opsBtn) { handleOpsAction(opsBtn); return; }
+        const pageBtn = t.closest('[data-user-page]');
+        if (pageBtn && !pageBtn.disabled) { pageUsers(pageBtn.dataset.userPage === 'next' ? 1 : -1); return; }
+        const schedRow = t.closest('[data-sched-focus]');
+        if (schedRow) { focusScheduleTask(schedRow.dataset.schedFocus); return; }
+        const cdBtn = t.closest('[data-cd-domain]');
+        if (cdBtn) { switchCustomDomain(cdBtn.dataset.cdDomain); }
+      });
+      const statusSel = document.getElementById('userStatusFilter');
+      if (statusSel) statusSel.addEventListener('change', () => filterUserStatus(statusSel.value));
+    }
+
+    function toggleHealthPopover(force) {
+      const strip = document.getElementById('botHealthStrip');
+      const chip = document.getElementById('headerMiniHealth');
+      if (!strip) return;
+      const open = strip.classList.toggle('is-popover', force);
+      strip.setAttribute('aria-hidden', open ? 'false' : 'true');
+      if (chip) chip.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open) refreshBotHealth();
     }
 
     function refreshCurrentTab() {
@@ -2918,13 +3056,41 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
 
     function filterTier(t) {
       S.tierFilter = t;
+      S.userPageOffset = 0;
       document.querySelectorAll('.filter-btn').forEach(b => b.classList.toggle('active', b.dataset.tier === t));
+      loadUsers();
+    }
+
+    function filterUserStatus(status) {
+      S.userStatusFilter = ['ACTIVE', 'BLOCKED'].includes(status) ? status : '';
+      S.userPageOffset = 0;
       loadUsers();
     }
 
     function debouncedSearchUsers() {
       clearTimeout(searchDebounce);
-      searchDebounce = setTimeout(loadUsers, 200);
+      searchDebounce = setTimeout(() => { S.userPageOffset = 0; loadUsers(); }, 200);
+    }
+
+    function pageUsers(dir) {
+      const next = S.userPageOffset + dir * S.userPageLimit;
+      if (next < 0 || (dir > 0 && next >= S.userTotal)) return;
+      S.userPageOffset = next;
+      loadUsers();
+    }
+
+    function renderUserPagination(shown) {
+      const bar = document.getElementById('userPaginationBar');
+      if (!bar) return;
+      const info = document.getElementById('userPageInfo');
+      const prev = bar.querySelector('[data-user-page="prev"]');
+      const next = bar.querySelector('[data-user-page="next"]');
+      const total = Number(S.userTotal || 0);
+      const from = total > 0 && shown > 0 ? S.userPageOffset + 1 : 0;
+      const to = S.userPageOffset + shown;
+      if (info) info.textContent = total > 0 ? `${from}–${to} / 총 ${total}명` : '총 0명';
+      if (prev) prev.disabled = S.userPageOffset <= 0;
+      if (next) next.disabled = to >= total;
     }
 
     function updateTierFilterCounts(counts) {
@@ -3060,17 +3226,56 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         ? `<div>정기 다이제스트: <b>${cySub.enabled ? 'ON' : 'OFF'}</b></div><div style="font-size:12px; color:var(--text-muted);">${esc(chungyakRegularLine(cySub))}</div>`
         : '<div>정기 다이제스트 미구독</div>';
 
+      const hasData = userBotContextHasData(userId, ctx);
+      const sections = [
+        ['brief_bot', section('brief_bot', '📈 시황봇 감시', briefRows + unavailable(brief))],
+        ['travel_bot', section('travel_bot', '✈️ 여행봇 감시·2-Track', travelRows + `<div style="margin-top:6px; color:var(--text-muted);">정기 브리핑: <b>${travel.prefs?.weekly_enabled === false ? 'OFF' : 'ON'}</b> · 특가 감시: <b>${travel.prefs?.drop_paused ? 'PAUSE' : 'ON'}</b></div>` + unavailable(travel))],
+        ['kids_bot', section('kids_bot', '👶 자녀봇 설정', `<div>지역: <b>${botContextValue(profile.default_region)}</b></div><div>알림: 주말 ${profile.alert_weekend_brief === 0 ? 'OFF' : 'ON'} · D-day ${profile.alert_dday_reserve === 0 ? 'OFF' : 'ON'}</div><div>자녀: ${children}</div><div>임신: ${pregnancy}</div><div>활성 복약 타이머: <b>${botContextValue(kids.active_dose_timers, '0')}건</b></div>${unavailable(kids)}`)],
+        ['admission_bot', section('admission_bot', '🎓 입시봇 설정', admissionRows + unavailable(ctx.admission_bot))],
+        ['yolo_bot', section('yolo_bot', '🏄 욜로봇 프로필', yolo.archetype ? `<div>아키타입: <b>${botContextValue(yolo.archetype)}</b></div><div>상태: ${botContextValue(yolo.profile_state)}</div>` : '<div>프로필 설정이 없습니다.</div>' + unavailable(ctx.yolo_bot))],
+        ['silver_bot', section('silver_bot', '👵 실버봇 부모 프로필', parents + unavailable(ctx.silver_bot))],
+        ['chungyak_bot', section('chungyak_bot', '🏠 청약봇 설정', cyProfileHtml + cySubHtml + unavailable(ctx.chungyak_bot))],
+      ];
+      const filled = sections.filter(([botId]) => hasData[botId]).map(([, html]) => html);
+      const empty = sections.filter(([botId]) => !hasData[botId]).map(([, html]) => html);
+      const emptyCount = empty.length;
       card.innerHTML = `
         <div class="drawer-card-title">🤖 봇별 맞춤 설정 &amp; 감시 현황</div>
-        <div class="drawer-grid" style="margin-bottom:0;">
-          ${section('brief_bot', '📈 시황봇 감시', briefRows + unavailable(brief))}
-          ${section('travel_bot', '✈️ 여행봇 감시·2-Track', travelRows + `<div style="margin-top:6px; color:var(--text-muted);">정기 브리핑: <b>${travel.prefs?.weekly_enabled === false ? 'OFF' : 'ON'}</b> · 특가 감시: <b>${travel.prefs?.drop_paused ? 'PAUSE' : 'ON'}</b></div>` + unavailable(travel))}
-          ${section('kids_bot', '👶 자녀봇 설정', `<div>지역: <b>${botContextValue(profile.default_region)}</b></div><div>알림: 주말 ${profile.alert_weekend_brief === 0 ? 'OFF' : 'ON'} · D-day ${profile.alert_dday_reserve === 0 ? 'OFF' : 'ON'}</div><div>자녀: ${children}</div><div>임신: ${pregnancy}</div><div>활성 복약 타이머: <b>${botContextValue(kids.active_dose_timers, '0')}건</b></div>${unavailable(kids)}`)}
-          ${section('admission_bot', '🎓 입시봇 설정', admissionRows + unavailable(ctx.admission_bot))}
-          ${section('yolo_bot', '🏄 욜로봇 프로필', yolo.archetype ? `<div>아키타입: <b>${botContextValue(yolo.archetype)}</b></div><div>상태: ${botContextValue(yolo.profile_state)}</div>` : '<div>프로필 설정이 없습니다.</div>' + unavailable(ctx.yolo_bot))}
-          ${section('silver_bot', '👵 실버봇 부모 프로필', parents + unavailable(ctx.silver_bot))}
-          ${section('chungyak_bot', '🏠 청약봇 설정', cyProfileHtml + cySubHtml + unavailable(ctx.chungyak_bot))}
-        </div>`;
+        ${filled.length
+          ? `<div class="drawer-grid" style="margin-bottom:0;">${filled.join('')}</div>`
+          : '<div style="font-size:12px; color:var(--text-muted);">구독 중이거나 설정이 저장된 봇이 없습니다.</div>'}
+        ${emptyCount ? `<details class="ctx-empty-wrap"><summary>미구독·빈 봇 설정 (${emptyCount}개) 보기</summary>
+          <div class="drawer-grid" style="margin-bottom:0;">${empty.join('')}</div>
+        </details>` : ''}`;
+    }
+
+    // Per-bot "has real data" decision: active subscription OR genuinely stored user data.
+    // `available: true` and default travel prefs alone never count as data.
+    function userBotContextHasData(userId, ctx) {
+      const c = ctx || {};
+      const u = (S.users || []).find(x => String(x.telegram_user_id) === String(userId));
+      const subs = new Set(((u && u.active_subscriptions) || []).map(s => String(s.bot_id)));
+      const subscribed = (...ids) => ids.some(id => subs.has(id));
+      const nonEmpty = v => Array.isArray(v) && v.length > 0;
+      const brief = c.brief_bot || {};
+      const travel = c.travel_bot || {};
+      const prefs = travel.prefs || {};
+      const kids = c.kids_bot || {};
+      const adm = c.admission_bot || {};
+      const yolo = c.yolo_bot || {};
+      const silver = c.silver_bot || {};
+      const cy = c.chungyak_bot || {};
+      const kidsProfile = kids.profile && typeof kids.profile === 'object' && Object.keys(kids.profile).length > 0;
+      const yoloProfile = yolo.profile && typeof yolo.profile === 'object' && Object.keys(yolo.profile).length > 0;
+      return {
+        brief_bot: subscribed('brief_bot') || nonEmpty(brief.watches),
+        travel_bot: subscribed('travel_bot') || nonEmpty(travel.watches) || prefs.weekly_enabled === false || prefs.drop_paused === true,
+        kids_bot: subscribed('kids_bot') || kidsProfile || nonEmpty(kids.children) || !!kids.pregnancy || Number(kids.active_dose_timers || 0) > 0,
+        admission_bot: subscribed('admission_bot', 'edu_bot') || nonEmpty(adm.subscribers),
+        yolo_bot: subscribed('yolo_bot') || yoloProfile,
+        silver_bot: subscribed('silver_bot') || nonEmpty(silver.parents),
+        chungyak_bot: subscribed('chungyak_bot') || !!cy.profile || !!cy.regular_sub,
+      };
     }
 
     async function loadUserBotContext(userId, epoch) {
@@ -3122,6 +3327,10 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const p = new URLSearchParams();
       if (q) p.set('q', q);
       if (S.tierFilter) p.set('tier', S.tierFilter);
+      if (S.userStatusFilter) p.set('status', S.userStatusFilter);
+      p.set('limit', String(S.userPageLimit));
+      p.set('offset', String(S.userPageOffset));
+      const epoch = ++S.userLoadEpoch;
 
       try {
         const [uRes, bRes, reqRes] = await Promise.all([
@@ -3129,12 +3338,21 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           req('/api/platform/bots'),
           req('/api/platform/upgrade-requests')
         ]);
+        // Drop stale responses (a newer search/filter/page request superseded this one)
+        if (epoch !== S.userLoadEpoch) return;
         S.users = uRes.users || [];
         S.bots = bRes.bots || [];
         S.upgradeRequests = reqRes.requests || [];
+        S.userTotal = Number(uRes.total ?? S.users.length);
+        if (S.users.length === 0 && S.userPageOffset > 0 && S.userTotal > 0) {
+          // Page emptied (e.g. after delete) -> step back to the last valid page
+          S.userPageOffset = Math.max(0, Math.floor((S.userTotal - 1) / S.userPageLimit) * S.userPageLimit);
+          return loadUsers();
+        }
 
         updateTierFilterCounts(uRes.tier_counts);
         renderUpgradeRequests(S.upgradeRequests);
+        renderUserPagination(S.users.length);
 
         const container = document.getElementById('userAccordionContainer');
         if (!container) return;
@@ -3258,7 +3476,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           `;
         }).join('');
       } catch (e) {
-        toast('유저 목록 로드 오류: ' + e.message);
+        if (epoch === S.userLoadEpoch) toast('유저 목록 로드 오류: ' + e.message);
       } finally {
         hideSplashLoader();
       }
@@ -3854,7 +4072,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     // =====================================================================
     // ⏰ 자동 실행 주기 관리 (cron 0=일 .. 6=토)
     // =====================================================================
-    const SCH = { data: null, drafts: {}, previews: {}, previewTimers: {}, pendingMigration: null };
+    const SCH = { data: null, drafts: {}, previews: {}, previewTimers: {}, pendingMigration: null, lastStatus: {} };
     const SCH_DOW_LABELS = ['일', '월', '화', '수', '목', '금', '토'];
     const SCH_PRESETS = [
       { id: 'basic3', label: '기본 3회 (07:30·12:30·18:30)', times: ['07:30', '12:30', '18:30'] },
@@ -3934,6 +4152,75 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       if (readonly.length) html += renderScheduleReadOnly(readonly);
       list.innerHTML = html;
       editable.forEach(t => renderSchedulePreview(t.task_id));
+      renderScheduleSummary();
+    }
+
+    // Normalized draft-vs-loaded comparison (key order independent)
+    function schedIsDirty(t) {
+      if (!t || !t.editable) return false;
+      const d = SCH.drafts[t.task_id];
+      if (!d || !t.config) return false;
+      const norm = c => JSON.stringify({
+        enabled: !!c.enabled,
+        times_kst: (c.times_kst || []).slice().sort(),
+        days_mode: c.days_mode || '',
+        weekdays: (c.weekdays || []).slice().sort((a, b) => a - b),
+      });
+      return norm(d) !== norm(t.config);
+    }
+
+    // Status chips per task: global crontab state + per-task source/save result + dirty draft
+    function schedTaskStates(t) {
+      const d = SCH.data || {};
+      const out = [];
+      if (!t.editable) out.push(['READ_ONLY', '']);
+      if (d.crontab_status && d.crontab_status !== 'OK') out.push(['CRONTAB_UNAVAILABLE', 'err']);
+      if (d.migration_state === 'MIGRATION_CONFLICT') out.push(['MIGRATION_CONFLICT', 'err']);
+      else if (d.migration_state === 'MIGRATION_REQUIRED' && (t.source === 'CRONTAB_UNMANAGED' || !t.editable)) out.push(['MIGRATION_REQUIRED', 'warn']);
+      if (d.sync_state === 'DRIFT') out.push(['DRIFT', 'warn']);
+      if (d.diverged || SCH.lastStatus[t.task_id] === 'SYNC_FAILED') out.push(['SYNC_FAILED', 'err']);
+      if (schedIsDirty(t)) out.push(['dirty', 'warn']);
+      if (!out.length) out.push(['OK', 'ok']);
+      return out;
+    }
+
+    function renderScheduleSummary() {
+      const box = document.getElementById('schedSummary');
+      const d = SCH.data;
+      if (!box) return;
+      const tasks = (d && d.tasks) || [];
+      if (!tasks.length) { box.innerHTML = ''; return; }
+      const rows = tasks.map(t => {
+        const cfg = (t.editable && SCH.drafts[t.task_id]) || t.config || {};
+        const enabled = t.editable ? (cfg.enabled ? 'ON' : 'OFF') : '읽기 전용';
+        const next = (t.next_runs_kst && t.next_runs_kst.length) ? t.next_runs_kst[0] : '-';
+        const states = schedTaskStates(t).map(([label, cls]) =>
+          `<span class="sched-badge ${esc(cls)}">${label === 'dirty' ? '✏️ 미저장(dirty)' : esc(label)}</span>`).join(' ');
+        const focusId = t.editable ? t.task_id : 'ReadOnlyDualPath';
+        return { t, enabled, next, states, focusId };
+      });
+      box.innerHTML = `
+        <table class="sched-summary-table" aria-label="자동 실행 주기 요약">
+          <thead><tr><th>작업명</th><th>봇</th><th>활성</th><th>다음 실행</th><th>상태</th></tr></thead>
+          <tbody>${rows.map(r => `
+            <tr class="sched-summary-row" data-sched-focus="${esc(r.focusId)}" tabindex="0">
+              <td>${esc(r.t.label)}</td><td>${esc(r.t.bot_id || '-')}</td><td>${esc(r.enabled)}</td>
+              <td>${esc(r.next)}</td><td>${r.states}</td>
+            </tr>`).join('')}</tbody>
+        </table>
+        <div class="sched-summary-cards">${rows.map(r => `
+          <button type="button" class="sched-summary-card" data-sched-focus="${esc(r.focusId)}">
+            <span><b>${esc(r.t.label)}</b><br><span class="hist-meta">${esc(r.t.bot_id || '-')} · ${esc(r.enabled)} · 다음 ${esc(r.next)}</span></span>
+            <span>${r.states}</span>
+          </button>`).join('')}</div>`;
+    }
+
+    function focusScheduleTask(id) {
+      const card = document.getElementById(id === 'ReadOnlyDualPath' ? 'schedReadOnlyDualPath' : 'schedTask-' + id);
+      if (!card) return;
+      document.querySelectorAll('#schedTaskList .sched-task.sched-focus').forEach(el => el.classList.remove('sched-focus'));
+      card.classList.add('sched-focus');
+      if (card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
     function renderScheduleEditor(t) {
@@ -3995,6 +4282,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const card = document.getElementById('schedTask-' + id);
       const t = (SCH.data.tasks || []).find(x => x.task_id === id);
       if (card && t) card.outerHTML = renderScheduleEditor(t);
+      renderScheduleSummary();
       clearTimeout(SCH.previewTimers[id]);
       SCH.previewTimers[id] = setTimeout(() => schedPreview(id), 300);
     }
@@ -4071,6 +4359,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const st = (r.data && r.data.status) || ('HTTP ' + r.status);
       if (r.status === 200 && st === 'APPLIED') {
         SCH.pendingMigration = null;
+        delete SCH.lastStatus[id];
         toast('✅ 실행 주기 저장 완료 (즉시 실행·발송 없음)');
         await loadSchedules();
         return;
@@ -4081,6 +4370,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         toast('📦 기존 크론 편입 승인이 필요합니다.');
         return;
       }
+      SCH.lastStatus[id] = st;
+      renderScheduleSummary();
       SCH.previews[id] = r.data;
       renderSchedulePreview(id);
       const msg = (r.data && (r.data.errors || []).join(' / ')) || (r.data && typeof r.data.detail === 'string' ? r.data.detail : '');
@@ -4538,7 +4829,78 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     // =========================================================================
     // TAB 3: DASHBOARD
     // =========================================================================
+    // 🚦 Ops action queue: only actionable issues, each with a one-tap jump (data-* + delegated listener)
+    let opsQueueEpoch = 0;
+    async function loadOpsActionQueue() {
+      const box = document.getElementById('opsActionQueue');
+      if (!box) return;
+      const epoch = ++opsQueueEpoch;
+      const quiet = { _retriedAuth: true };  // background panel: never pop the token modal
+      const [dm, ups, sch] = await Promise.allSettled([
+        req('/api/platform/delivery-monitor?hours=24', quiet),
+        req('/api/platform/upgrade-requests?status=PENDING', quiet),
+        req('/api/platform/schedules', quiet),
+      ]);
+      if (epoch !== opsQueueEpoch) return;
+      const cards = [];
+      const errors = [];
+      if (dm.status === 'fulfilled') {
+        const d = dm.value || {};
+        const bad = Number(d.failed_jobs || 0) + Number(d.partial_jobs || 0);
+        const unk = Number((d.error_counts || {}).UNKNOWN_DELIVERY || 0);
+        if (bad > 0 || unk > 0) {
+          const parts = [];
+          if (bad > 0) parts.push(`실패·부분실패 ${bad}건`);
+          if (unk > 0) parts.push(`UNKNOWN ${unk}건`);
+          cards.push({ cls: '', title: '🚨 발송 실패 확인 필요', sub: parts.join(' · '), action: 'failures', btn: '오류 보기' });
+        }
+      } else errors.push('발송 모니터');
+      if (ups.status === 'fulfilled') {
+        const pending = ((ups.value || {}).requests || []).filter(r => !r.status || r.status === 'PENDING').length;
+        updatePendingBadges(pending);
+        if (pending > 0) cards.push({ cls: 'warn', title: '⭐ 등업 승인 대기', sub: `${pending}건`, action: 'upgrades', btn: '심사하기' });
+      } else errors.push('등업 신청');
+      if (sch.status === 'fulfilled') {
+        const s = sch.value || {};
+        const flags = [];
+        if (s.migration_state === 'MIGRATION_REQUIRED') flags.push('MIGRATION_REQUIRED');
+        if (s.migration_state === 'MIGRATION_CONFLICT') flags.push('MIGRATION_CONFLICT');
+        if (s.sync_state === 'DRIFT') flags.push('DRIFT');
+        if (s.diverged) flags.push('SYNC_FAILED');
+        if (flags.length) cards.push({ cls: 'warn', title: '⏰ 실행 주기 이상', sub: flags.join(' · '), action: 'schedules', btn: '점검하기' });
+      } else errors.push('실행 주기');
+      const errNote = errors.length ? `<div class="hist-meta" style="grid-column:1 / -1;">⚠️ 조회 실패: ${esc(errors.join(', '))}</div>` : '';
+      if (!cards.length) {
+        box.innerHTML = `<div class="ops-queue-clear">✅ 처리 필요한 운영 이슈 없음</div>${errNote}`;
+        return;
+      }
+      box.innerHTML = cards.map(c => `
+        <div class="ops-queue-card ${esc(c.cls)}">
+          <div style="min-width:0;"><div class="ops-queue-title">${esc(c.title)}</div><div class="ops-queue-sub">${esc(c.sub)}</div></div>
+          <button type="button" class="btn btn-sm btn-primary" data-ops-action="${esc(c.action)}">${esc(c.btn)}</button>
+        </div>`).join('') + errNote;
+    }
+
+    async function handleOpsAction(btn) {
+      const action = btn.dataset.opsAction;
+      if (action === 'refresh') { loadOpsActionQueue(); return; }
+      if (action === 'failures') { jumpToFailureView(); return; }
+      if (action === 'upgrades') {
+        await switchTab('users');
+        switchUserSubTab('upgrades');
+        return;
+      }
+      if (action === 'schedules') {
+        const loading = switchTab('bots');
+        switchBotSubTab('schedules');
+        await loading;
+        const card = document.getElementById('scheduleManagerCard');
+        if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+
     async function loadDashboard() {
+      loadOpsActionQueue();
       loadDeliveryMonitor('dashboard');
       try {
         const [ov, setRes] = await Promise.all([
@@ -4598,6 +4960,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
 
       } catch (e) {
         toast('대시보드 로드 실패: ' + e.message);
+      } finally {
+        hideSplashLoader();
       }
     }
 
@@ -4698,7 +5062,42 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       document.querySelectorAll('#pane-history .hist-subpane').forEach(p => p.classList.toggle('active', p.id === `subpane-${sp}`));
       if (sp === 'dispatch') loadDispatchHistory();
       if (sp === 'audit') loadAuditLogs();
-      if (sp === 'custom-dispatch') { loadWatchPanel(); loadCustomDispatchHistory(); loadChungyakPanel(); }
+      if (sp === 'custom-dispatch') switchCustomDomain(S.customDomain || 'market');
+    }
+
+    // 🎯 맞춤 발송 도메인 세그먼트: only the active domain's API is fetched; loaded domains are cached
+    // until an explicit refresh (existing 🔃 buttons call the loaders directly).
+    // 📈 시황 / ✈️ 여행 share the watch + custom-delivery DOM (filtered by bot), 🏠 청약 has its own panel.
+    const CD_DOMAINS = {
+      market: { group: 'watch', bot: 'brief_bot' },
+      travel: { group: 'watch', bot: 'travel_bot' },
+      chungyak: { group: 'chungyak' },
+    };
+
+    function switchCustomDomain(domain, force) {
+      if (!CD_DOMAINS[domain]) domain = 'market';
+      const cfg = CD_DOMAINS[domain];
+      S.customDomain = domain;
+      document.querySelectorAll('#customDomainSeg [data-cd-domain]').forEach(b => {
+        const on = b.dataset.cdDomain === domain;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      document.querySelectorAll('#subpane-custom-dispatch [data-cd-group]').forEach(g => {
+        g.style.display = g.dataset.cdGroup === cfg.group ? '' : 'none';
+      });
+      if (!force && S.customLoadedDomains[domain]) return;
+      if (cfg.group === 'watch') {
+        const sel = document.getElementById('customDispatchBotSel');
+        if (sel) sel.value = cfg.bot;
+        // Shared DOM now shows this domain only -> invalidate sibling watch-domain cache
+        Object.keys(CD_DOMAINS).forEach(k => { if (CD_DOMAINS[k].group === 'watch') delete S.customLoadedDomains[k]; });
+        loadWatchPanel();
+        loadCustomDispatchHistory();
+      } else {
+        loadChungyakPanel();
+      }
+      S.customLoadedDomains[domain] = true;
     }
 
     // ---------------------------------------------------------------------
@@ -5539,7 +5938,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const reqId = params.get('req_id');
       const isUpgradeTarget = (tab === 'upgrade' || Boolean(reqId));
       if (isUpgradeTarget) tab = 'users';
-      if (!DEEPLINK_TABS.includes(tab)) tab = 'users';
+      if (!DEEPLINK_TABS.includes(tab)) tab = 'dashboard';
 
       // Strip one-shot deep-link & token params so they don't remain exposed in URL bar
       if (params.has('tab') || params.has('req_id') || params.has('token') || params.has('admin_token')) {
@@ -5601,6 +6000,23 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         const up = b.ids.some(id => active.has(id));
         return `<span class="bot-light-chip${up ? '' : ' down'}" title="${up ? '실시간 폴링 가동 중' : '중단 또는 토큰 없음'}">${up ? '🟢' : '🔴'} ${esc(b.label)}</span>`;
       }).join('');
+      renderHeaderMiniHealth(data);
+    }
+
+    function renderHeaderMiniHealth(data) {
+      const chip = document.getElementById('headerMiniHealth');
+      if (!chip) return;
+      const total = HEALTH_BOTS.length;
+      chip.classList.remove('is-down', 'is-unknown');
+      if (!data) {
+        chip.classList.add('is-unknown');
+        chip.textContent = '⚪ 상태 확인 불가';
+        return;
+      }
+      const active = new Set(data.active_workers || []);
+      const up = HEALTH_BOTS.filter(b => b.ids.some(id => active.has(id))).length;
+      if (up < total) chip.classList.add('is-down');
+      chip.textContent = `${up < total ? '🔴 이상' : '🟢 정상'} ${up}/${total}`;
     }
 
     function tickSchedulerTimer() {
@@ -5650,16 +6066,23 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       }
     }
 
+    // Poll only while the console is visible AND focused (saves server load from idle background tabs)
+    function healthPollAllowed() {
+      return !document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus());
+    }
+
     function initBotHealthStrip() {
       refreshBotHealth();
-      setInterval(() => { if (!document.hidden) refreshBotHealth(); }, HEALTH_POLL_MS);
+      setInterval(() => { if (healthPollAllowed()) refreshBotHealth(); }, HEALTH_POLL_MS);
       setInterval(tickSchedulerTimer, 1000);
-      document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshBotHealth(); });
+      document.addEventListener('visibilitychange', () => { if (healthPollAllowed()) refreshBotHealth(); });
+      window.addEventListener('focus', () => { if (healthPollAllowed() && Date.now() - H.lastFetchMs > 5000) refreshBotHealth(); });
     }
 
     // Initial load
     initSplashLoader();
     initUserBotContextDelegation();
+    initNavDelegation();
     initBotHealthStrip();
     applyDeepLink();
   </script>

@@ -507,11 +507,52 @@ class SubscriptionEngine:
     # User & Tier Management (Admin Requirement #5)
     # =========================================================================
 
+    @staticmethod
+    def _build_user_filter_where(
+        q: str = "",
+        tier_filter: str = "",
+        status_filter: str = "",
+    ) -> tuple[str, list[Any]]:
+        """Shared WHERE-clause builder for user listing/counting (same semantics in both)."""
+        where = " WHERE 1=1"
+        params: list[Any] = []
+        if q and q.strip():
+            kw = f"%{q.strip()}%"
+            where += " AND (telegram_user_id LIKE ? OR full_name LIKE ? OR username LIKE ? OR memo LIKE ?)"
+            params.extend([kw, kw, kw, kw])
+        if tier_filter and tier_filter.strip():
+            where += " AND tier = ?"
+            params.append(tier_filter.strip().upper())
+        if status_filter and status_filter.strip():
+            where += " AND status = ?"
+            params.append(status_filter.strip().upper())
+        return where, params
+
+    @staticmethod
+    def _clamp_page(limit: Any, offset: Any) -> tuple[int, int]:
+        try:
+            limit_val = int(limit)
+        except (TypeError, ValueError):
+            limit_val = 30
+        try:
+            offset_val = int(offset or 0)
+        except (TypeError, ValueError):
+            offset_val = 0
+        return max(1, min(limit_val, 200)), max(0, offset_val)
+
+    def count_users(self, q: str = "", tier_filter: str = "", status_filter: str = "") -> int:
+        where, params = self._build_user_filter_where(q, tier_filter, status_filter)
+        with self._read_conn() as conn:
+            row = conn.execute("SELECT COUNT(*) AS c FROM users" + where, tuple(params)).fetchone()
+        return int(row["c"] if row is not None else 0)
+
     def list_users_with_subscriptions(
         self,
         q: str = "",
         tier_filter: str = "",
         status_filter: str = "",
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         self.run_expiry_sweep()
         with self._read_conn() as conn:
@@ -527,30 +568,38 @@ class SubscriptionEngine:
                 for r in conn.execute("SELECT * FROM tier_policies").fetchall()
             }
 
-            sql = "SELECT * FROM users WHERE 1=1"
-            params: list[Any] = []
-            if q and q.strip():
-                kw = f"%{q.strip()}%"
-                sql += " AND (telegram_user_id LIKE ? OR full_name LIKE ? OR username LIKE ? OR memo LIKE ?)"
-                params.extend([kw, kw, kw, kw])
-            if tier_filter and tier_filter.strip():
-                sql += " AND tier = ?"
-                params.append(tier_filter.strip().upper())
-            if status_filter and status_filter.strip():
-                sql += " AND status = ?"
-                params.append(status_filter.strip().upper())
-            sql += " ORDER BY created_at DESC, telegram_user_id ASC"
+            where, params = self._build_user_filter_where(q, tier_filter, status_filter)
+            sql = "SELECT * FROM users" + where + " ORDER BY created_at DESC, telegram_user_id ASC"
+            if limit is not None:
+                limit_val, offset_val = self._clamp_page(limit, offset)
+                sql += " LIMIT ? OFFSET ?"
+                params = [*params, limit_val, offset_val]
 
             user_rows = conn.execute(sql, tuple(params)).fetchall()
 
-            # Load all INFO bot subscriptions in one query (avoid N+1)
-            sub_rows = conn.execute(
-                """SELECT s.*, b.name AS bot_name, b.icon_emoji, b.category, b.bot_type, b.sort_order
-                   FROM subscriptions s
-                   JOIN bots b ON s.bot_id = b.bot_id
-                   WHERE b.bot_type = 'INFO'
-                   ORDER BY b.sort_order ASC, s.subscribed_at ASC"""
-            ).fetchall()
+            if limit is None:
+                # Load all INFO bot subscriptions in one query (avoid N+1)
+                sub_rows = conn.execute(
+                    """SELECT s.*, b.name AS bot_name, b.icon_emoji, b.category, b.bot_type, b.sort_order
+                       FROM subscriptions s
+                       JOIN bots b ON s.bot_id = b.bot_id
+                       WHERE b.bot_type = 'INFO'
+                       ORDER BY b.sort_order ASC, s.subscribed_at ASC"""
+                ).fetchall()
+            else:
+                # Paginated: load subscriptions only for users in the current page
+                page_uids = [u["telegram_user_id"] for u in user_rows]
+                sub_rows = []
+                if page_uids:
+                    placeholders = ",".join("?" for _ in page_uids)
+                    sub_rows = conn.execute(
+                        f"""SELECT s.*, b.name AS bot_name, b.icon_emoji, b.category, b.bot_type, b.sort_order
+                           FROM subscriptions s
+                           JOIN bots b ON s.bot_id = b.bot_id
+                           WHERE b.bot_type = 'INFO' AND s.telegram_user_id IN ({placeholders})
+                           ORDER BY b.sort_order ASC, s.subscribed_at ASC""",
+                        tuple(page_uids),
+                    ).fetchall()
 
             subs_by_user: dict[str, list[dict[str, Any]]] = {}
             for s in sub_rows:
