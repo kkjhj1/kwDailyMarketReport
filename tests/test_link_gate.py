@@ -152,6 +152,23 @@ class TestLinkGateSystem(unittest.TestCase):
             )
             self.assertEqual(out_cancel["result_code"], "GATE_CANCEL")
 
+    def test_bf_rep_never_points_to_admin_root_or_missing_daily_latest(self):
+        from market_brief.web_report import resolve_latest_brief_report_url
+
+        target = self.registry.get_target("bf_rep")
+        self.assertIsNotNone(target)
+        self.assertEqual(target.dest_url, "http://161.33.196.211:8002/reports/latest.html")
+        for raw in (
+            "http://161.33.196.211:8002",
+            "http://161.33.196.211:8002/",
+            "http://161.33.196.211:8002/reports",
+            "http://161.33.196.211:8002/reports/latest.html",
+        ):
+            self.assertEqual(
+                resolve_latest_brief_report_url(raw),
+                "http://161.33.196.211:8002/reports/latest.html",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

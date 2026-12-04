@@ -1244,7 +1244,9 @@ class MultiBotInteractionRouter:
 
         # Case 1: Common Broadcast Bot (brief_bot / 시황 브리핑)
         if bot.bot_id == "brief_bot":
-            report_url = os.environ.get("REPORT_BASE_URL", "http://161.33.196.211:8002/")
+            from market_brief.web_report import resolve_latest_brief_report_url
+
+            report_url = resolve_latest_brief_report_url(os.environ.get("REPORT_BASE_URL", "http://161.33.196.211:8002"))
             try:
                 from pathlib import Path
                 from zoneinfo import ZoneInfo

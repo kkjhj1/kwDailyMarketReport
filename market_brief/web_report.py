@@ -3,6 +3,7 @@ from datetime import datetime
 import hashlib
 import hmac
 import html
+import os
 from pathlib import Path
 from market_brief.core import Briefing, format_briefing
 from market_brief.market_data.models import Quote
@@ -13,6 +14,20 @@ from market_brief.report_engine import ASSET_LABELS, DISPLAY_NAMES, format_movem
 def generate_signed_report_url(base_url: str, report_id: str, secret_key: str) -> str:
     sig = hmac.new(secret_key.encode("utf-8"), report_id.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
     return f"{base_url.rstrip('/')}/reports/{report_id}.html?sig={sig}"
+
+
+def resolve_latest_brief_report_url(
+    base_url: str | None = None,
+    default_base: str = "http://161.33.196.211:8002",
+) -> str:
+    """Normalizes REPORT_BASE_URL (origin or /reports) to the latest brief HTML report URL (never admin root `/`)."""
+    raw = (os.environ.get("REPORT_BASE_URL", "") if base_url is None else base_url).strip() or default_base
+    if raw.lower().endswith(".html"):
+        return raw
+    trimmed = raw.rstrip("/")
+    if trimmed.endswith("/reports"):
+        return f"{trimmed}/latest.html"
+    return f"{trimmed}/reports/latest.html"
 
 
 def verify_signed_report_token(report_id: str, sig: str, secret_key: str) -> bool:

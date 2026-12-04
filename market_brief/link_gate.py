@@ -43,7 +43,7 @@ class LinkGateRegistry:
             LinkTarget(
                 token="bf_rep",
                 target_name="일일 시황 브리핑 상세페이지",
-                dest_url="http://161.33.196.211:8002/reports/daily_latest.html",
+                dest_url="http://161.33.196.211:8002/reports/latest.html",
                 description="실시간 차트와 거시 지표, 종목별 상승/하락률 상세 분석 웹 리포트로 이동합니다.",
                 restore_route="brief:latest",
             ),

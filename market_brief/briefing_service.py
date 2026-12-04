@@ -236,7 +236,9 @@ def _generate_bot_briefing_uncached(bot_id: str, preset: Optional[str] = None, d
     # 1. BRIEF BOT (금융 / 시장 시황) -> NaverFinanceProvider / BriefingBuilder
     # =========================================================================
     if bot_id == "brief_bot":
-        report_url = _get_env_val("REPORT_BASE_URL", "http://161.33.196.211:8002/")
+        from market_brief.web_report import resolve_latest_brief_report_url
+
+        report_url = resolve_latest_brief_report_url(_get_env_val("REPORT_BASE_URL", "http://161.33.196.211:8002"))
         try:
             from market_brief.market_data import CompositeMarketDataProvider, FixtureProvider, NaverFinanceProvider
             from market_brief.market_data.naver_provider import NewsItem, fetch_naver_market_news
