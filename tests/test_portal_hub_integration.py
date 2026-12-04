@@ -73,7 +73,7 @@ class PortalHubUnitTests(unittest.TestCase):
         self.assertEqual(build_slot_gauge(3, UserTier.BLACK), "[ ⬛ ⬛ ⬛ ★ ] 3개 활성화 (무제한)")
 
     def test_hidden_bots_keep_enum_but_are_not_public(self):
-        """All 7 enum members stay for DB/backend compat; BRIEF/TRAVEL/KIDS/ADMISSION/CHUNGYAK are public."""
+        """All 7 enum members stay for DB/backend compat; BRIEF/TRAVEL/KIDS/ADMISSION/CHUNGYAK/SILVER are public."""
         self.assertEqual(
             {b.value for b in BotServiceType},
             {"brief_bot", "admission_bot", "travel_bot", "silver_bot", "kids_bot", "yolo_bot", "chungyak_bot"},
@@ -82,9 +82,9 @@ class PortalHubUnitTests(unittest.TestCase):
         self.assertEqual(
             public,
             {BotServiceType.BRIEF, BotServiceType.TRAVEL, BotServiceType.KIDS,
-             BotServiceType.ADMISSION, BotServiceType.CHUNGYAK},
+             BotServiceType.ADMISSION, BotServiceType.CHUNGYAK, BotServiceType.SILVER},
         )
-        self.assertFalse(BotServiceType.SILVER.is_public)
+        self.assertTrue(BotServiceType.SILVER.is_public)
         self.assertFalse(BotServiceType.YOLO.is_public)
         mock_db = PortalDatabase(":memory:")
         self.assertEqual(mock_db.get_bots_by_category(BotCategory.EDU), [BotServiceType.ADMISSION])
@@ -92,7 +92,8 @@ class PortalHubUnitTests(unittest.TestCase):
             mock_db.get_bots_by_category(BotCategory.FINANCE), [BotServiceType.BRIEF, BotServiceType.CHUNGYAK]
         )
         self.assertEqual(
-            mock_db.get_bots_by_category(BotCategory.LIFE), [BotServiceType.TRAVEL, BotServiceType.KIDS]
+            mock_db.get_bots_by_category(BotCategory.LIFE),
+            [BotServiceType.TRAVEL, BotServiceType.SILVER, BotServiceType.KIDS],
         )
         # chungyak_bot is seeded active with its public handle (no BOT_NOT_FOUND / BOT_INACTIVE)
         with mock_db._get_conn() as conn:
@@ -104,7 +105,7 @@ class PortalHubUnitTests(unittest.TestCase):
     def test_public_views_omit_hidden_bot_names(self):
         user = UserProfile(user_id=1, chat_id=1, first_name="t", tier=UserTier.BLACK)
         subs = {b: b.is_public for b in BotServiceType}
-        hidden_names = ("실버", "욜로", "부모님 복지", "욜로 라이프")
+        hidden_names = ("욜로", "욜로 라이프")  # silver_bot (부모님 복지) is PUBLIC since 실버케어 3.1
         views = {
             "main": render_main_menu(user, subs)[0],
             "cat_home": render_category_home_view()[0],
@@ -117,17 +118,18 @@ class PortalHubUnitTests(unittest.TestCase):
                 self.assertNotIn(name, text, f"{key} leaks {name}")
             self.assertNotIn("6대", text, key)
         self.assertIn("준비중", views["cat_home"])  # BIZ is still a placeholder category
-        self.assertIn("(여행 특가, 키즈 나침반)", views["cat_home"])
+        self.assertIn("(여행 특가, 부모님 복지, 키즈 나침반)", views["cat_home"])
         self.assertIn("(입시 정보)", views["cat_home"])
         self.assertIn("(시황 브리핑, 청약 알림)", views["cat_home"])
         self.assertIn("전체 봇 한눈에 보기", views["catalog"])
-        for name in ("입시 정보", "청약 알림"):
+        for name in ("입시 정보", "청약 알림", "부모님 복지"):
             self.assertIn(name, views["catalog"])
 
         # Even when hidden bots are actively subscribed, main-menu chips and subscription rows omit them
         all_subs = {b: True for b in BotServiceType}
         main_text, _ = render_main_menu(user, all_subs)
-        self.assertIn("내 활성 구독 (5개)", main_text)
+        self.assertIn("내 활성 구독 (6개)", main_text)
+        self.assertIn("부모님 복지", main_text)
         self.assertIn(
             "📊 <b>구독 슬롯</b>: <b>[ ⬛ ⬛ ⬛ ★ ] 7개 활성화 (무제한)</b>",
             main_text,
@@ -136,8 +138,7 @@ class PortalHubUnitTests(unittest.TestCase):
             self.assertNotIn(name, main_text)
         _, sub_markup = render_subscription_view(user, all_subs)
         cbs = [b.get("callback_data", "") for row in sub_markup["inline_keyboard"] for b in row]
-        for hidden in ("silver_bot", "yolo_bot"):
-            self.assertFalse(any(hidden in cb for cb in cbs), hidden)
+        self.assertFalse(any("yolo_bot" in cb for cb in cbs), "yolo_bot")
 
         edu_text, edu_markup = render_category_view(BotCategory.EDU, user, subs)
         self.assertNotIn("현재 준비 중인 카테고리입니다", edu_text)
@@ -147,9 +148,8 @@ class PortalHubUnitTests(unittest.TestCase):
 
         _, search_markup = render_search_results_view("x", list(BotServiceType), user, subs)
         cbs = [b.get("callback_data", "") for row in search_markup["inline_keyboard"] for b in row]
-        for hidden in ("silver_bot", "yolo_bot"):
-            self.assertFalse(any(hidden in cb for cb in cbs), hidden)
-        for public in ("admission_bot", "chungyak_bot"):
+        self.assertFalse(any("yolo_bot" in cb for cb in cbs), "yolo_bot")
+        for public in ("admission_bot", "chungyak_bot", "silver_bot"):
             self.assertTrue(any(public in cb for cb in cbs), public)
 
     def test_html_safety_and_xss_escaping(self):
@@ -188,8 +188,8 @@ class PortalHubUnitTests(unittest.TestCase):
         self.assertEqual(mock_db.search_bots("수시"), [BotServiceType.ADMISSION])
         self.assertEqual(mock_db.search_bots("입시"), [BotServiceType.ADMISSION])
         self.assertEqual(mock_db.search_bots("청약"), [BotServiceType.CHUNGYAK])
-        for hidden_q in ("실버", "욜로"):
-            self.assertEqual(mock_db.search_bots(hidden_q), [], hidden_q)
+        self.assertEqual(mock_db.search_bots("실버"), [BotServiceType.SILVER])
+        self.assertEqual(mock_db.search_bots("욜로"), [])
         self.assertEqual(mock_db.search_bots("없는키워드123"), [])
 
         user = UserProfile(user_id=1001, chat_id=1001, first_name="테스터", tier=UserTier.WHITE)
@@ -640,22 +640,31 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
     def test_new_subscription_to_hidden_bots_is_blocked_with_single_alert(self):
         for data in (
             "menu:sub:yolo_bot",
-            "info:sub:silver_bot",
+            "info:sub:yolo_bot",
             "sub:ask_sub:yolo_bot:subs",
-            "sub:ask_sub:silver_bot:all",
+            "sub:ask_sub:yolo_bot:all",
             "sub:do_sub:yolo_bot:subs",
-            "sub:do_sub:silver_bot:cat:LIFE",
-            "sub:toggle:silver_bot",
+            "sub:do_sub:yolo_bot:cat:LIFE",
+            "sub:toggle:yolo_bot",
         ):
             self._assert_hidden_blocked(data)
         self.assertFalse(any(self.portal_db.get_user_subscriptions(self.uid).values()))
 
+    def test_silver_bot_is_public_and_self_subscribable(self):
+        """실버케어 3.1: silver_bot left WIP -> Menu Bot self-service subscribe is allowed."""
+        self._click("sub:do_sub:silver_bot:cat:LIFE")
+        self.assertNotEqual(
+            self.mock_client.answer_callback_query.call_args.args[1:2],
+            ("🚧 현재 서비스 준비 중인 봇입니다.",),
+        )
+        self.assertTrue(self.portal_db.get_user_subscriptions(self.uid)[BotServiceType.SILVER])
+
     def test_swap_into_hidden_bot_is_blocked_without_db_mutation(self):
         self.portal_db.subscribe(self.uid, BotServiceType.BRIEF)
         for data in (
-            "sub:swap:brief_bot:silver_bot:subs",
+            "sub:swap:brief_bot:yolo_bot:subs",
             "menu:swap:brief_bot:yolo_bot",
-            "info:swap:brief_bot:silver_bot",
+            "info:swap:brief_bot:yolo_bot",
         ):
             self._assert_hidden_blocked(data)
         subs = self.portal_db.get_user_subscriptions(self.uid)
@@ -690,7 +699,7 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
             self.assertLessEqual(len(cb.encode("utf-8")), 64, cb)
 
     def test_quota_swap_view_hides_hidden_bot_swap_buttons(self):
-        self.portal_db.subscribe(self.uid, BotServiceType.SILVER)
+        self.portal_db.subscribe(self.uid, BotServiceType.YOLO)
         self._click("sub:do_sub:brief_bot:subs")
         markup = self.mock_client.send_message.call_args.kwargs["reply_markup"]
         cbs = [b["callback_data"] for b in _all_buttons(markup)]
@@ -802,15 +811,15 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         text, markup = render_catalog_all_view(user, subs)
         order = [text.index(b.short_name) for b in (
             BotServiceType.BRIEF, BotServiceType.TRAVEL, BotServiceType.KIDS,
-            BotServiceType.ADMISSION, BotServiceType.CHUNGYAK,
+            BotServiceType.SILVER, BotServiceType.ADMISSION, BotServiceType.CHUNGYAK,
         )]
         self.assertEqual(order, sorted(order))
-        for hidden in (BotServiceType.SILVER, BotServiceType.YOLO):
+        for hidden in (BotServiceType.YOLO,):
             self.assertNotIn(hidden.short_name, text)
         self.assertIn("전체 봇 한눈에 보기", text)
         self.assertNotIn("6개", text)
         self.assertEqual(text.count("[🟢 구독중]"), 1)
-        self.assertEqual(text.count("[⚪ 미구독]"), 4)
+        self.assertEqual(text.count("[⚪ 미구독]"), 5)
         cbs = [b.get("callback_data") for b in _all_buttons(markup) if "callback_data" in b]
         self.assertIn("sub:ask_unsub:travel_bot:all", cbs)
         self.assertIn("sub:ask_sub:brief_bot:all", cbs)
@@ -818,10 +827,10 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
             self.assertIn(nav, cbs)
         self.assertIn("sub:ask_sub:admission_bot:all", cbs)
         self.assertIn("sub:ask_sub:chungyak_bot:all", cbs)
-        # Only the subscribed bot (TRAVEL) exposes its chat-room URL; the other 4 get a single subscribe CTA
+        # Only the subscribed bot (TRAVEL) exposes its chat-room URL; the other 5 get a single subscribe CTA
         self.assertEqual(sum(1 for b in _all_buttons(markup) if "url" in b), 1)
         self.assertFalse(any(cb.startswith("sub:locked:") for cb in cbs))
-        self.assertEqual(sum(1 for cb in cbs if cb.startswith("sub:ask_sub:")), 4)
+        self.assertEqual(sum(1 for cb in cbs if cb.startswith("sub:ask_sub:")), 5)
         for cb in cbs:
             self.assertLessEqual(len(cb.encode("utf-8")), 64)
         self.assertLessEqual(len(text), 3500)
@@ -885,26 +894,26 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         self.assertIn("전체 봇 한눈에 보기", self.mock_client.edit_message_text.call_args.args[2])
 
     def test_stale_hidden_bot_unsubscribe_still_works(self):
-        """Stale silver_bot buttons: ask_unsub renders a standalone confirm card; do_unsub cleanly unsubscribes."""
-        self.portal_db.subscribe(self.uid, BotServiceType.SILVER)
-        self._click("sub:ask_unsub:silver_bot:subs")
+        """Stale yolo_bot (WIP) buttons: ask_unsub renders a standalone confirm card; do_unsub cleanly unsubscribes."""
+        self.portal_db.subscribe(self.uid, BotServiceType.YOLO)
+        self._click("sub:ask_unsub:yolo_bot:subs")
         text = self.mock_client.edit_message_text.call_args.args[2]
         markup = self.mock_client.edit_message_text.call_args.kwargs["reply_markup"]
-        self.assertIn("[부모님 복지] 구독을 정말 해지하시겠습니까", text)
+        self.assertIn("[욜로 라이프] 구독을 정말 해지하시겠습니까", text)
         self.assertEqual(
             [b.get("callback_data") for b in _all_buttons(markup)],
-            ["sub:do_unsub:silver_bot:subs", "sub:cancel_unsub:subs"],
+            ["sub:do_unsub:yolo_bot:subs", "sub:cancel_unsub:subs"],
         )
-        self.assertTrue(self.portal_db.get_user_subscriptions(self.uid)[BotServiceType.SILVER])
+        self.assertTrue(self.portal_db.get_user_subscriptions(self.uid)[BotServiceType.YOLO])
 
         self.mock_client.reset_mock()
-        self._click("sub:do_unsub:silver_bot:all")
+        self._click("sub:do_unsub:yolo_bot:all")
         self.mock_client.answer_callback_query.assert_called_once_with(
-            "cq_sub:do_unsub:silver_bot:all",
-            "⚪ [부모님 복지] 구독이 정상적으로 해지되었습니다.",
+            "cq_sub:do_unsub:yolo_bot:all",
+            "⚪ [욜로 라이프] 구독이 정상적으로 해지되었습니다.",
             show_alert=True,
         )
-        self.assertFalse(self.portal_db.get_user_subscriptions(self.uid)[BotServiceType.SILVER])
+        self.assertFalse(self.portal_db.get_user_subscriptions(self.uid)[BotServiceType.YOLO])
         self.assertIn("전체 봇 한눈에 보기", self.mock_client.edit_message_text.call_args.args[2])
 
     def test_2step_subscribe_confirmation_across_all_contexts(self):
@@ -1199,13 +1208,13 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
     def test_subscription_view_empty_state(self):
         user = UserProfile(user_id=1, chat_id=1, first_name="t")
         subs = {b: False for b in BotServiceType}
-        subs[BotServiceType.SILVER] = True  # hidden subscription never surfaces
+        subs[BotServiceType.YOLO] = True  # hidden (WIP) subscription never surfaces
         text, markup = render_subscription_view(user, subs)
         self.assertIn(
             "<i>아직 구독 중인 봇이 없습니다.\n아래 [📂 봇 찾기]에서 관심 분야를 탐색해 보세요!</i>", text
         )
         self.assertNotIn("[🟢 구독중]", text)
-        self.assertNotIn(BotServiceType.SILVER.short_name, text)
+        self.assertNotIn(BotServiceType.YOLO.short_name, text)
         self.assertEqual(markup["inline_keyboard"], [
             [{"text": "📂 봇 찾기", "callback_data": "cat:home"},
              {"text": "📋 전체 봇", "callback_data": "cat:all"}],
@@ -1242,7 +1251,7 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
         ])
 
         # Hidden, unknown, or already-subscribed targets get no confirm row
-        for target in ("silver_bot", "nope_bot", "brief_bot"):
+        for target in ("yolo_bot", "nope_bot", "brief_bot"):
             _, m = render_subscription_view(user, subs, confirming_sub_bot_id=target)
             cbs = [b.get("callback_data") or "" for b in _all_buttons(m)]
             self.assertFalse(any(cb.startswith("sub:do_sub:") for cb in cbs), target)
@@ -1262,7 +1271,7 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
             {"text": "🎓 교육 (1)", "callback_data": "cat:view:EDU"},
         ])
         self.assertEqual(rows[1], [
-            {"text": "✈️ 여가 (2)", "callback_data": "cat:view:LIFE"},
+            {"text": "✈️ 여가 (3)", "callback_data": "cat:view:LIFE"},
             {"text": "💼 업무 (준비)", "callback_data": "cat:view:BIZ"},
         ])
         cbs = [b.get("callback_data") for b in _all_buttons(markup)]
@@ -1282,7 +1291,7 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
         from portal_hub.interactive import CATALOG_ALL_ORDER
         self.assertEqual(CATALOG_ALL_ORDER, (
             BotServiceType.BRIEF, BotServiceType.TRAVEL, BotServiceType.KIDS,
-            BotServiceType.ADMISSION, BotServiceType.CHUNGYAK,
+            BotServiceType.SILVER, BotServiceType.ADMISSION, BotServiceType.CHUNGYAK,
         ))
         self.assertTrue(all(b.is_public for b in CATALOG_ALL_ORDER))
 

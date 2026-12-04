@@ -305,12 +305,12 @@ class OnboardingBriefingDeliveryTests(unittest.TestCase):
     def test_silver_kids_yolo_target_selection_and_preview_flow(self):
         """Verifies silver_bot, kids_bot, and yolo_bot follow the 3-step target selection -> [정보보기] -> briefing flow."""
         cases = [
-            ("silver_bot", "ALONE", "직전 발송 실버케어 브리핑"),
+            ("silver_bot", "AGE_65", "직전 발송 실버케어 브리핑"),
             ("kids_bot", "PRESCHOOL", "직전 발송 키즈 나침반 브리핑"),
             ("yolo_bot", "URBAN_HIPSTER", "직전 발송 욜로봇 큐레이션"),
         ]
         for bot_id, target_code, expected_banner in cases:
-            # WIP bots (silver_bot, yolo_bot) block direct /start subscription (BOT_WIP);
+            # WIP bots (yolo_bot) block direct /start subscription (BOT_WIP); silver_bot is PUBLIC.
             # pre-subscribe as an admin-assigned subscriber so the flow can be verified.
             wip = is_wip_bot_id(bot_id)
             if wip:
@@ -341,6 +341,45 @@ class OnboardingBriefingDeliveryTests(unittest.TestCase):
             self.assertIn(expected_banner, r3["reply_html"])
             self.assertLessEqual(len(r3["reply_html"]), 3500)
             self.assertLessEqual(_visible_len(r3["reply_html"]), 1800)
+
+    def test_silver_bot_public_age_band_single_mission_preview(self):
+        """실버케어 3.1: silver_bot is PUBLIC; preview renders the age-band 1순위 single mission card + SC:age CTA."""
+        self.assertFalse(is_wip_bot_id("silver_bot"))
+        r1 = self.router.handle_interaction("silver_bot", "u_test_1", full_name="통합테스터", text="/start")
+        self.assertEqual(r1["result_code"], "SUBSCRIBED")
+        cbs1 = [btn["callback_data"] for row in r1["inline_keyboard"] for btn in row if "callback_data" in btn]
+        self.assertIn("info:target:silver_bot:AGE_65", cbs1)
+        self.assertIn("info:target:silver_bot:AGE_60_64", cbs1)
+        for legacy in ("ALONE", "COUPLE", "FAM"):
+            self.assertNotIn(f"info:target:silver_bot:{legacy}", cbs1)
+
+        cases = [
+            # (target, expected 1순위 benefit, expected CTA, expected short label)
+            ("AGE_65", "기초연금", "SC:age:65", "만 65세 이상"),
+            ("AGE_60_64", "무릎 인공관절 수술비", "SC:age:60", "만 60~64세"),
+            ("ALONE", "기초연금", "SC:age:65", "만 65세 이상"),  # legacy alias -> 65+
+            ("ALL", "기초연금", "SC:age:65", "만 65세 이상"),  # legacy alias -> 65+
+        ]
+        for target, benefit, age_cb, short_lbl in cases:
+            with self.subTest(target=target):
+                r3 = self.router.handle_interaction(
+                    "silver_bot", "u_test_1", callback_data=f"info:preview:silver_bot:{target}"
+                )
+                self.assertEqual(r3["result_code"], "BRIEFING_PREVIEW")
+                html_text = r3["reply_html"]
+                self.assertIn("직전 발송 실버케어 브리핑", html_text)
+                self.assertIn(short_lbl, html_text)
+                self.assertIn("1순위", html_text)
+                self.assertIn(benefit, html_text)
+                self.assertNotIn("부모님 세대 유형", html_text)
+                self.assertLessEqual(len(html_text), 3500)
+                self.assertLessEqual(_visible_len(html_text), 1800)
+                cbs = [btn["callback_data"] for row in r3["inline_keyboard"] for btn in row if "callback_data" in btn]
+                self.assertEqual(cbs[0], age_cb)
+                self.assertIn("info:retarget:silver_bot", cbs)
+                self.assertNotIn("SC:m", cbs)
+                for cb in cbs:
+                    self.assertLessEqual(len(cb.encode("utf-8")), 64)
 
 
 if __name__ == "__main__":

@@ -245,8 +245,8 @@ class AdminOverhaulApiTests(unittest.TestCase):
         response = self.client.get("/api/platform/bots")
         self.assertEqual(response.status_code, 200)
         by_id = {bot["bot_id"]: bot for bot in response.json()["bots"]}
-        public_ids = {"brief_bot", "travel_bot", "kids_bot", "admission_bot", "chungyak_bot"}
-        wip_ids = {"silver_bot", "yolo_bot"}
+        public_ids = {"brief_bot", "travel_bot", "kids_bot", "admission_bot", "chungyak_bot", "silver_bot"}
+        wip_ids = {"yolo_bot"}
         for bot_id in public_ids:
             self.assertIn(bot_id, by_id)
             self.assertEqual(by_id[bot_id]["visibility"], "PUBLIC")

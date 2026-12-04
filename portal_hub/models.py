@@ -211,7 +211,7 @@ class BotServiceType(str, Enum):
         return self in PUBLIC_BOT_SERVICES
 
 
-# Bots visible in Menu Bot. SILVER / YOLO are WIP and hidden (enum members kept for DB compat).
+# Bots visible in Menu Bot. YOLO is WIP and hidden (enum member kept for DB compat).
 # Derived from the SSOT `market_brief.bot_visibility.PUBLIC_BOT_IDS`.
 PUBLIC_BOT_SERVICES: frozenset[BotServiceType] = frozenset(
     member for member in BotServiceType if member.value in PUBLIC_BOT_IDS

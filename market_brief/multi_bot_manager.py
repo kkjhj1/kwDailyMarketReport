@@ -476,8 +476,8 @@ OFFICIAL_BOT_COMMANDS: dict[str, list[dict[str, str]]] = {
     # SSOT: admission_brief.channels.telegram.ADMISSION_BOT_COMMANDS
     "admission_bot": _admission_bot_commands(),
     "silver_bot": [
-        {"command": "start", "description": "🏠 실버케어 홈"},
-        {"command": "parents", "description": "📋 부모님 등록/관리"},
+        {"command": "start", "description": "🏠 실버케어 홈 (연령대 1-클릭 미션)"},
+        {"command": "parents", "description": "📋 부모님 등록·혜택 찾기"},
         {"command": "bookmarks", "description": "⭐️ 찜한 혜택 모아보기"},
         {"command": "help", "description": "❓ 이용 가이드"},
     ],
@@ -589,15 +589,15 @@ TARGET_SELECTION_CONFIG: dict[str, dict[str, Any]] = {
         ],
     },
     "silver_bot": {
-        "prompt": "🎯 <b>[부모님 세대 유형 선택]</b> 아래에서 대상을 먼저 선택하시면 <b>[📋 직전 발송 정보 보기]</b> 버튼이 활성화됩니다.",
+        "prompt": "🎯 <b>[부모님 연령대 선택]</b> 아래에서 연령대를 먼저 선택하시면 <b>[📋 직전 발송 정보 보기]</b> 버튼이 활성화됩니다.",
+        # 실버케어 3.1: 1-클릭 연령대 단일 미션. Legacy ALONE/COUPLE/FAM/ALL codes are aliased in Case 4.
+        # One option per row: "✅ 🟢 만 65세 이상" (18u) overflows the 2-col 16u budget at 360px.
         "options": [
             [
-                {"code": "ALONE", "label": "👵 독거 부모님 맞춤 복지", "button_label": "👵 독거 세대", "short": "독거 부모님"},
-                {"code": "COUPLE", "label": "👴👵 노부부 세대 복지", "button_label": "👴👵 노부부", "short": "노부부 세대"},
+                {"code": "AGE_65", "label": "🟢 만 65세 이상 (1961년 이전 출생) · 핵심 85%", "button_label": "🟢 만 65세 이상", "short": "만 65세 이상"},
             ],
             [
-                {"code": "FAM", "label": "🏠 자녀 동거 부모님 복지", "button_label": "🏠 자녀 동거", "short": "자녀 동거"},
-                {"code": "ALL", "label": "💌 주간 효도 브리핑 전체", "button_label": "💌 효도 전체", "short": "주간 효도 브리핑"},
+                {"code": "AGE_60_64", "label": "🟡 만 60~64세 (1962~1966년생)", "button_label": "🟡 만 60~64세", "short": "만 60~64세"},
             ],
         ],
     },
@@ -1399,65 +1399,56 @@ class MultiBotInteractionRouter:
                 )
                 kb = [[{"text": "🔄 관심 여행지 다시 선택하기", "callback_data": "info:retarget:travel_bot"}]]
 
-        # Case 4: Target-Selection Bot — SilverCare Bot (실버케어)
+        # Case 4: Target-Selection Bot — SilverCare Bot (실버케어 3.1 · 1-클릭 연령대 단일 미션)
         elif bot.bot_id == "silver_bot":
+            # Legacy target aliases: ALONE/COUPLE/FAM/ALL/AGE_65 -> 65세 이상, AGE_60_64 -> 60~64세.
+            age_band = 60 if norm_target == "AGE_60_64" else 65
+            age_cb = "SC:age:60" if age_band == 60 else "SC:age:65"
+            short_lbl = "만 60~64세" if age_band == 60 else "만 65세 이상"
+            kb = [
+                [{"text": "👵 실버케어 복지 미션 시작하기", "callback_data": age_cb}],
+                [{"text": "🔄 부모님 연령대 다시 선택하기", "callback_data": "info:retarget:silver_bot"}],
+            ]
             try:
                 from silver_care.storage.db import SilverCareDatabase
                 from silver_care.fixtures.seed_benefits import SEED_BENEFITS
-                from silver_care.models import ParentProfile, LivingType
-                from silver_care.channels.telegram_card import format_weekly_briefing, format_candidate_list
+                from silver_care.models import ParentProfile, age_band_birth_year
+                from silver_care.matching import MAX_MISSIONS, rank_missions
+                from silver_care.channels.telegram_card import format_single_mission_card
 
-                mem_db = SilverCareDatabase(":memory:")
-                mem_db.upsert_benefits(SEED_BENEFITS)
-                living_val = (
-                    norm_target
-                    if norm_target in {LivingType.ALONE.value, LivingType.COUPLE.value, LivingType.FAM.value}
-                    else LivingType.ALONE.value
-                )
-                sample_parent = ParentProfile(
-                    id=1,
-                    chat_id=1,
-                    alias="부모님",
-                    birth_year=1952,
-                    sido_code="11",
-                    sigungu_name="송파구",
-                    living_type=living_val,
-                    is_pension_receiver=1,
-                    is_low_income=-1,
-                )
                 ref_year = datetime.now().year
-                matches = mem_db.match_for_parent(sample_parent, ref_year)
-                short_lbl = self._resolve_target_short_label(bot, norm_target)
-                if norm_target == "ALL":
-                    body_html = format_weekly_briefing(
-                        [(sample_parent, matches[:3])],
-                        bookmarked_titles=[],
-                        week_label="이번 주",
-                        ref_year=ref_year,
+                mem_db = SilverCareDatabase(":memory:")
+                try:
+                    mem_db.upsert_benefits(SEED_BENEFITS)
+                    # Age-only virtual profile (호칭 없음 · 전국 공통) — same shape as the SC:age 1-click flow.
+                    sample_parent = ParentProfile(
+                        id=0,
+                        chat_id=0,
+                        alias="",
+                        birth_year=age_band_birth_year(age_band, ref_year),
+                        sido_code="ALL",
                     )
-                else:
-                    body_html = format_candidate_list(sample_parent, matches, page=0, ref_year=ref_year)
-                mem_db.close()
+                    matches = mem_db.match_for_parent(sample_parent, ref_year)
+                finally:
+                    mem_db.close()
+                missions = rank_missions(matches, sample_parent, MAX_MISSIONS)
+                if not missions:
+                    raise LookupError(f"no silver missions for age band {age_band}")
+                body_html = format_single_mission_card(
+                    sample_parent, missions[0], None, 1, len(missions), len(matches), ref_year
+                )
                 header_banner = (
                     f"👵 <b>[직전 발송 실버케어 브리핑 — {html.escape(short_lbl)}]</b>\n"
                     f"{TG_DIVIDER}\n"
                 )
                 content_html = self._enforce_tg01_limits(header_banner + body_html)
-                kb = [
-                    [{"text": "👵 실버케어 복지 상세 메뉴 열기", "callback_data": "SC:m"}],
-                    [{"text": "🔄 부모님 세대 유형 다시 선택하기", "callback_data": "info:retarget:silver_bot"}],
-                ]
             except Exception as exc:
                 logger.warning("silver_bot onboarding preview fallback: %s", exc)
                 content_html = (
-                    f"👵 <b>[직전 발송 실버케어 브리핑 ({html.escape(norm_target)})]</b>\n"
+                    f"👵 <b>[직전 발송 실버케어 브리핑 — {html.escape(short_lbl)}]</b>\n"
                     f"{TG_DIVIDER}\n"
-                    "선택하신 부모님 세대 유형에 맞춘 동사무소·보건소 복지 혜택 및 효도 안부 가이드입니다."
+                    "선택하신 부모님 연령대에 맞춰 자녀가 대신 신청할 1순위 복지 미션을 안내합니다."
                 )
-                kb = [
-                    [{"text": "👵 실버케어 복지 상세 메뉴 열기", "callback_data": "SC:m"}],
-                    [{"text": "🔄 부모님 세대 유형 다시 선택하기", "callback_data": "info:retarget:silver_bot"}],
-                ]
 
         # Case 5: Target-Selection Bot — Kids Compass Bot (자녀·키즈 나침반)
         elif bot.bot_id == "kids_bot":

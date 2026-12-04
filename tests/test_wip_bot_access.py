@@ -137,19 +137,20 @@ class WipBotAccessTests(unittest.TestCase):
     def test_ssot_public_and_wip_sets(self):
         self.assertEqual(
             PUBLIC_BOT_IDS,
-            frozenset({"brief_bot", "travel_bot", "kids_bot", "admission_bot", "chungyak_bot"}),
+            frozenset({"brief_bot", "travel_bot", "kids_bot", "admission_bot", "chungyak_bot", "silver_bot"}),
         )
-        self.assertEqual(WIP_BOT_IDS, frozenset({"silver_bot", "yolo_bot"}))
+        self.assertEqual(WIP_BOT_IDS, frozenset({"yolo_bot"}))
         self.assertEqual({m.value for m in PUBLIC_BOT_SERVICES}, set(PUBLIC_BOT_IDS))
         self.assertTrue(BotServiceType.ADMISSION.is_public)
         self.assertTrue(BotServiceType.CHUNGYAK.is_public)
-        for bid in ("silver_bot", "yolo_bot"):
-            self.assertTrue(is_wip_bot_id(bid), bid)
-            self.assertFalse(is_public_bot_id(bid), bid)
-        for bid in ("admission_bot", "edu_bot", "chungyak_bot"):
+        self.assertTrue(BotServiceType.SILVER.is_public)
+        self.assertFalse(BotServiceType.YOLO.is_public)
+        self.assertTrue(is_wip_bot_id("yolo_bot"))
+        self.assertFalse(is_public_bot_id("yolo_bot"))
+        for bid in ("admission_bot", "edu_bot", "chungyak_bot", "silver_bot"):
             self.assertTrue(is_public_bot_id(bid), bid)
         for bid in ("brief_bot", "travel_bot", "kids_bot", "admission_bot", "edu_bot", "chungyak_bot",
-                    "custom_bot", "", None):
+                    "silver_bot", "custom_bot", "", None):
             self.assertFalse(is_wip_bot_id(bid), bid)
         self.assertFalse(PUBLIC_BOT_IDS & WIP_BOT_IDS)
 
@@ -175,22 +176,21 @@ class WipBotAccessTests(unittest.TestCase):
     def test_02_wip_callback_answers_first_with_alert(self):
         uid = "81002"
         mgr = self._manager_with_tripwires()
-        for i, data in enumerate(("info:sub:silver_bot", "SC:home", "info:swap:brief_bot:silver_bot")):
-            self._run(mgr, "silver_bot", self._cb(uid, data, 100 + i))
+        for i, data in enumerate(("info:sub:yolo_bot", "yolo:plan", "info:swap:brief_bot:yolo_bot")):
+            self._run(mgr, "yolo_bot", self._cb(uid, data, 100 + i))
             self.assertEqual(self.calls[0][0], "answerCallbackQuery", "[TG-04] ack must be first")
             self.assertEqual(self.calls[0][1].get("text"), BOT_WIP_MESSAGE)
             self.assertTrue(self.calls[0][1].get("show_alert"))
             self.assertEqual(sum(1 for m, _ in self.calls if m == "answerCallbackQuery"), 1)
             self._assert_wip_card()
-        self.assertFalse(self.engine.is_user_subscribed(uid, "silver_bot"))
+        self.assertFalse(self.engine.is_user_subscribed(uid, "yolo_bot"))
 
     # ---- 3) WIP general command -> domain dispatcher never reached ------------
     def test_03_wip_general_commands_never_reach_domain_dispatcher(self):
         uid = "81003"
         mgr = self._manager_with_tripwires()  # any dispatcher call raises AssertionError
         cases = {
-            "yolo_bot": ["/weekend", "/curation", "/start", "안녕", "/구독"],
-            "silver_bot": ["/parents", "/briefing", "안녕"],
+            "yolo_bot": ["/weekend", "/curation", "/start", "안녕", "/구독", "/plan"],
         }
         n = 300
         for bot_id, texts in cases.items():
@@ -227,17 +227,17 @@ class WipBotAccessTests(unittest.TestCase):
         self.assertNotIn("info:sub:", json.dumps(sends[0].get("reply_markup", {})))
 
         # router-level /stop & info:unsub on a subscribed WIP bot -> UNSUBSCRIBED, no re-subscribe button
-        self.engine.attempt_subscribe(uid, "silver_bot", actor="ADMIN")
-        out = self.router.handle_interaction("silver_bot", uid, callback_data="info:unsub:silver_bot")
+        self.engine.attempt_subscribe(uid, "yolo_bot", actor="ADMIN")
+        out = self.router.handle_interaction("yolo_bot", uid, callback_data="info:unsub:yolo_bot")
         self.assertEqual(out["result_code"], "UNSUBSCRIBED")
         self.assertNotIn("info:sub:", json.dumps(out["inline_keyboard"]))
 
     # ---- 5) bypass_quota=True with actor=USER -> still blocked ----------------
     def test_05_bypass_quota_alone_does_not_bypass_wip(self):
         uid = "81005"
-        res = self.engine.attempt_subscribe(uid, "silver_bot", actor="USER", bypass_quota=True)
+        res = self.engine.attempt_subscribe(uid, "yolo_bot", actor="USER", bypass_quota=True)
         self.assertEqual(res["code"], BOT_WIP_CODE)
-        res = self.engine.attempt_subscribe(uid, "silver_bot", actor="", bypass_quota=True)
+        res = self.engine.attempt_subscribe(uid, "yolo_bot", actor="", bypass_quota=True)
         self.assertEqual(res["code"], BOT_WIP_CODE)
         self.assertEqual(self._rows("SELECT 1 FROM users WHERE telegram_user_id = ?", (uid,)), [])
 
@@ -245,16 +245,16 @@ class WipBotAccessTests(unittest.TestCase):
     def test_06_admin_actor_allowed(self):
         uid = "81006"
         for actor in ("ADMIN", "admin", " Admin "):
-            self.engine.unsubscribe_bot(uid, "silver_bot")
-            res = self.engine.attempt_subscribe(uid, "silver_bot", actor=actor)
+            self.engine.unsubscribe_bot(uid, "yolo_bot")
+            res = self.engine.attempt_subscribe(uid, "yolo_bot", actor=actor)
             self.assertTrue(res["success"], actor)
             self.assertEqual(res["code"], "SUBSCRIBED")
-        self.assertTrue(self.engine.is_user_subscribed(uid, "silver_bot"))
+        self.assertTrue(self.engine.is_user_subscribed(uid, "yolo_bot"))
 
         # Grandfathered subscriber passes the Telegram gate (reaches the domain dispatcher)
         mgr = DynamicBotManager(self.engine, self.router)
-        with patch.object(mgr, "_dispatch_silver_bot_update", return_value=(True, "sc_handled")) as disp:
-            self._run(mgr, "silver_bot", self._cb(uid, "SC:home", 600))
+        with patch.object(mgr, "_dispatch_yolo_bot_update", return_value=(True, "yolo_handled")) as disp:
+            self._run(mgr, "yolo_bot", self._cb(uid, "yolo:plan", 600))
         disp.assert_called_once()
 
     # ---- 7) public -> WIP swap fails; old subscription kept --------------------
@@ -283,11 +283,11 @@ class WipBotAccessTests(unittest.TestCase):
     # ---- 8) WIP -> public swap succeeds ---------------------------------------
     def test_08_wip_to_public_swap_allowed(self):
         uid = "81008"
-        self.engine.attempt_subscribe(uid, "silver_bot", actor="ADMIN")
-        res = self.engine.atomic_swap_subscription(uid, "silver_bot", "kids_bot", actor="USER")
+        self.engine.attempt_subscribe(uid, "yolo_bot", actor="ADMIN")
+        res = self.engine.atomic_swap_subscription(uid, "yolo_bot", "kids_bot", actor="USER")
         self.assertTrue(res["success"])
         self.assertEqual(res["code"], "SWAPPED")
-        self.assertFalse(self.engine.is_user_subscribed(uid, "silver_bot"))
+        self.assertFalse(self.engine.is_user_subscribed(uid, "yolo_bot"))
         self.assertTrue(self.engine.is_user_subscribed(uid, "kids_bot"))
 
     # ---- 9) edu_bot alias -> canonical admission_bot (now PUBLIC, not blocked) ---
@@ -331,6 +331,28 @@ class WipBotAccessTests(unittest.TestCase):
                 "SELECT is_active, telegram_username FROM bots WHERE bot_id = 'chungyak_bot'"
             ).fetchone()
         self.assertEqual(tuple(row), (1, "KwAptApply_bot"))
+
+    # ---- 9c) silver_bot is PUBLIC -> USER subscribe/swap + Telegram gate pass-through --
+    def test_09c_silver_bot_public_user_subscribe_and_dispatch(self):
+        uid = "81013"
+        res = self.engine.attempt_subscribe(uid, "silver_bot", actor="USER")
+        self.assertTrue(res["success"], res)
+        self.assertEqual(res["code"], "SUBSCRIBED")
+        self.assertTrue(self.engine.is_user_subscribed(uid, "silver_bot"))
+
+        # A subscribed user's SC:* callback reaches the silver domain dispatcher (no BOT_WIP card).
+        mgr = DynamicBotManager(self.engine, self.router)
+        with patch.object(mgr, "_dispatch_silver_bot_update", return_value=(True, "sc_handled")) as disp:
+            res = self._run(mgr, "silver_bot", self._cb(uid, "SC:age:65", 800))
+        disp.assert_called_once()
+        self.assertNotIn(BOT_WIP_CODE, json.dumps(res, ensure_ascii=False, default=str))
+
+        # USER swap silver -> kids and back is allowed.
+        res = self.engine.atomic_swap_subscription(uid, "silver_bot", "kids_bot", actor="USER")
+        self.assertEqual(res["code"], "SWAPPED", res)
+        res = self.engine.atomic_swap_subscription(uid, "kids_bot", "silver_bot", actor="USER")
+        self.assertEqual(res["code"], "SWAPPED", res)
+        self.assertTrue(self.engine.is_user_subscribed(uid, "silver_bot"))
 
     # ---- 10) HTML 3,500 chars & callback_data 64 bytes -------------------------
     def test_10_wip_response_respects_telegram_limits(self):

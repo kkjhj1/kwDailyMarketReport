@@ -445,6 +445,7 @@ CATALOG_ALL_ORDER = tuple(
         BotServiceType.BRIEF,
         BotServiceType.TRAVEL,
         BotServiceType.KIDS,
+        BotServiceType.SILVER,
         BotServiceType.ADMISSION,
         BotServiceType.CHUNGYAK,
     )
