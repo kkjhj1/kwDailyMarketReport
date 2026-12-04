@@ -130,15 +130,50 @@ class AdminStoreAndLimiterTests(unittest.TestCase):
         self.assertFalse(rec_in_db.is_active)
         self.assertEqual(rec_in_db.inactivation_reason, "USER_BLOCKED_BOT")
 
-        # 2. Network Timeout -> marks UNKNOWN instead of FAILED
+        # 2. Network Timeout -> marks UNKNOWN instead of FAILED (never retries)
+        timeout_calls = 0
         def timeout_opener(req, timeout=10):
+            nonlocal timeout_calls
+            timeout_calls += 1
             raise socket.timeout("timed out waiting for response")
 
+        sleeps: list[float] = []
+        fast_disp = SafeTelegramDispatcher(
+            rate_limiter=TelegramRateLimiter(max_global_rate=1000.0, min_chat_interval=0.0),
+            sleep=sleeps.append,
+        )
         tg_timeout = TelegramChannel("123:TOKEN", opener=timeout_opener)
         rec_normal = Recipient(chat_id="888", name="일반유저")
-        status_to, _, err_to = dispatcher.send_to_recipient(tg_timeout, rec_normal, briefing, db=self.db)
+        status_to, _, err_to = fast_disp.send_to_recipient(tg_timeout, rec_normal, briefing, db=self.db)
         self.assertEqual(status_to, "UNKNOWN")
         self.assertIn("Network Timeout", err_to)
+        self.assertEqual(timeout_calls, 1)
+
+        # 3. Transient Errno 101 Network unreachable -> retries and succeeds
+        attempts = 0
+        def flaky_opener(req, timeout=10):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise urllib.error.URLError(OSError(101, "Network is unreachable"))
+            return io.BytesIO(json.dumps({"ok": True, "result": {"message_id": 777}}).encode("utf-8"))
+
+        tg_flaky = TelegramChannel("123:TOKEN", opener=flaky_opener)
+        status_ok, msg_id_ok, err_ok = fast_disp.send_to_recipient(tg_flaky, rec_normal, briefing, db=self.db)
+        self.assertEqual(status_ok, "SENT")
+        self.assertEqual(msg_id_ok, "777")
+        self.assertIsNone(err_ok)
+        self.assertEqual(attempts, 2)
+        self.assertEqual(sleeps, [1.5])
+
+        # 4. Persistent Errno 101 -> exhausts retries and returns FAILED
+        def always_unreachable(req, timeout=10):
+            raise urllib.error.URLError(OSError(101, "Network is unreachable"))
+
+        tg_down = TelegramChannel("123:TOKEN", opener=always_unreachable)
+        status_fail, _, err_fail = fast_disp.send_to_recipient(tg_down, rec_normal, briefing, db=self.db)
+        self.assertEqual(status_fail, "FAILED")
+        self.assertIn("Network is unreachable", err_fail)
 
 
 if __name__ == "__main__":

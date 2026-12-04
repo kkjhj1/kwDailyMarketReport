@@ -8,8 +8,9 @@ import socket
 import time
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
+from market_brief.channels.http_keepalive import open_request
 from market_brief.channels.telegram import TelegramChannel
 from market_brief.core import Briefing
 from market_brief.storage.db import MarketBriefDatabase
@@ -51,14 +52,35 @@ class TelegramRateLimiter:
         self._last_chat_send[chat_id] = final_now
 
 
+_TRANSIENT_CONNECT_MARKERS = (
+    "network is unreachable",
+    "errno 101",
+    "temporary failure in name resolution",
+    "name resolution",
+    "502 bad gateway",
+    "http 502",
+    "503 service unavailable",
+    "http 503",
+    "504 gateway timeout",
+    "http 504",
+    "remotedisconnected",
+)
+
+
 class SafeTelegramDispatcher:
     """Dispatches messages to Telegram recipients with rate limiting, 429 retry-after handling,
-    selective 403 deactivation, and network timeout UNKNOWN isolation.
+    transient pre-connect/gateway retry, selective 403 deactivation, and network timeout UNKNOWN isolation.
     """
 
-    def __init__(self, rate_limiter: TelegramRateLimiter | None = None, max_429_retries: int = 3):
+    def __init__(
+        self,
+        rate_limiter: TelegramRateLimiter | None = None,
+        max_429_retries: int = 3,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
         self.limiter = rate_limiter or TelegramRateLimiter()
         self.max_429_retries = max_429_retries
+        self._sleep = sleep
 
     def send_to_recipient(
         self,
@@ -90,7 +112,7 @@ class SafeTelegramDispatcher:
                     sleep_sec = retry_after + 0.5
                     logger.warning(f"Telegram 429 Rate Limited. Sleeping {sleep_sec}s for attempt {attempt}...")
                     if attempt < self.max_429_retries:
-                        time.sleep(sleep_sec)
+                        self._sleep(sleep_sec)
                         continue
                     return "FAILED", None, f"429 Too Many Requests: {err_str}"
 
@@ -106,9 +128,20 @@ class SafeTelegramDispatcher:
                         db.deactivate_recipient(chat_id, reason="INVALID_CHAT_OR_USER_DEACTIVATED")
                     return "FAILED", None, f"400 Invalid: {err_str}"
 
-                # Case 4: Ambiguous network connection timeout
+                # Case 4: Ambiguous network connection timeout (never auto-retry)
                 if "timed out" in lower_err or "connection reset" in lower_err:
                     return "UNKNOWN", None, f"Network Timeout / Ambiguous Delivery: {err_str}"
+
+                # Case 5: Transient pre-connect / gateway error (e.g., Errno 101 Network unreachable, 502)
+                if any(marker in lower_err for marker in _TRANSIENT_CONNECT_MARKERS):
+                    if attempt < self.max_429_retries:
+                        backoff = 1.5 * attempt
+                        logger.warning(
+                            f"Transient Telegram connect/gateway error (attempt {attempt}): {err_str}; retrying in {backoff:.1f}s"
+                        )
+                        self._sleep(backoff)
+                        continue
+                    return "FAILED", None, err_str
 
                 return "FAILED", None, err_str
 
@@ -131,7 +164,7 @@ def sync_telegram_updates(bot_token: str, db: MarketBriefDatabase) -> dict[str, 
         url = f"https://api.telegram.org/bot{bot_token}/getUpdates?offset={last_offset + 1}&timeout=5"
         req = urllib.request.Request(url, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with open_request(req, timeout=10) as resp:
                 data = json.load(resp)
         except Exception as exc:
             logger.warning(f"Failed to fetch Telegram updates: {exc}")

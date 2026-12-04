@@ -8,6 +8,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
+from market_brief.channels.http_keepalive import open_request
 from market_brief.core import Briefing, format_briefing, AssetSummary
 
 
@@ -242,7 +243,7 @@ class TelegramChannel:
         self.bot_token = bot_token.strip()
         self.include_inline_button = include_inline_button
         self.use_html = use_html
-        self._opener = opener or urllib.request.urlopen
+        self._opener = opener
 
     def _api_call(self, method: str, payload: dict | None = None, timeout: int = 10) -> dict:
         url = f"https://api.telegram.org/bot{self.bot_token}/{method}"
@@ -254,7 +255,7 @@ class TelegramChannel:
                 url, data=data, headers={"Content-Type": "application/json"}, method="POST"
             )
         try:
-            with self._opener(req, timeout=timeout) as response:
+            with open_request(req, timeout=timeout, opener=self._opener) as response:
                 res = json.load(response)
         except urllib.error.HTTPError as exc:
             err_body = ""
@@ -362,7 +363,7 @@ class TelegramChannel:
             method="POST",
         )
         try:
-            with self._opener(req, timeout=15) as response:
+            with open_request(req, timeout=15, opener=self._opener) as response:
                 res = json.load(response)
         except urllib.error.HTTPError as exc:
             err_body = ""
