@@ -6785,6 +6785,12 @@ class TestFriendlyStatus:
         for i in range(40):  # [TG-01] budget pressure
             t = submit(db, request=f"긴 요청 {i} " + "가" * 80, start=False)
             _blocked(db, t, "L3 fail-closed")
+        # Deterministic ordering: list_tasks() sorts by `created_at, id`, and all 42 tasks share the
+        # same second, so the random task id decided whether `tid` landed in the first 8 buttons /
+        # inside the text budget. Pin `tid` clearly first (60s older) to remove that flakiness.
+        with db._tx() as con:
+            oldest = con.execute("SELECT MIN(created_at) FROM tasks").fetchone()[0]
+            con.execute("UPDATE tasks SET created_at=? WHERE id=?", (oldest - 60, tid))
         assert bot.handle_update(upd_raw("af3|nav|tasks", message_id=9)) == "callback:af3:tasks:edited"
         view = tr.edits[-1]
         text = view["text"]
