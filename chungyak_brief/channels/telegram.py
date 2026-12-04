@@ -99,6 +99,31 @@ def _safe_link(url: str) -> Optional[str]:
     return u
 
 
+DEADLINE_SOON_DAYS = 3
+
+
+def deadline_tag(notice: ChungyakNotice, today: Optional[date]) -> str:
+    """접수 마감 임박 배지: 당일 `🔥 오늘마감`, 1~3일 전 `⏰ D-n`. today/마감일 미상·지난 마감 -> ''."""
+    if today is None or notice.receipt_end is None:
+        return ""
+    days = (notice.receipt_end - today).days
+    if days == 0:
+        return "🔥 오늘마감"
+    if 0 < days <= DEADLINE_SOON_DAYS:
+        return f"⏰ D-{days}"
+    return ""
+
+
+def feature_badges(notice: ChungyakNotice) -> list[str]:
+    """`🔒 규제` (is_regulated is True only; None=unknown 은 표시 안 함) / `🏗 YYYY.MM 입주` (escaped)."""
+    badges: list[str] = []
+    if notice.is_regulated is True:
+        badges.append("🔒 규제")
+    if notice.move_in_ym:
+        badges.append(f"🏗 {esc(_clip(notice.move_in_ym, 10))} 입주")
+    return badges
+
+
 def _compose_notice_block(
     notice: ChungyakNotice,
     result: Optional[EligibilityResult],
@@ -107,15 +132,24 @@ def _compose_notice_block(
     with_cmpet: bool = True,
     with_money: bool = True,
     with_link: bool = True,
+    with_badges: bool = True,
     reason_clip: int = 28,
     unknown_clip: int = 16,
+    today: Optional[date] = None,
 ) -> str:
     tag = " · ✏️ 정정" if (amended or notice.revision > 1) else ""
     lines = [f"🏢 <b>{esc(_clip(notice.house_name, 40))}</b> <i>{esc(notice.notice_type.label)}</i>{tag}"]
     loc = " ".join(x for x in (notice.region_sido, notice.region_sigungu) if x) or "지역 미상"
     hh = f" · <b>{esc(notice.supply_households)}</b>세대" if notice.supply_households else ""
     lines.append(f"📍 {esc(_clip(loc, 24))}{hh}")
-    lines.append(f"🗓 접수 <b>{_md(notice.receipt_start)}~{_md(notice.receipt_end)}</b> · 발표 {_md(notice.winner_date)}")
+    urgency = deadline_tag(notice, today)
+    lines.append(
+        f"🗓 접수 <b>{_md(notice.receipt_start)}~{_md(notice.receipt_end)}</b> · 발표 {_md(notice.winner_date)}"
+        + (f" · <b>{urgency}</b>" if urgency else "")
+    )
+    badges = feature_badges(notice) if with_badges else []
+    if badges:
+        lines.append(" · ".join(badges))
     if with_money:
         price = decimal_text(notice.min_price_eok)
         area = decimal_text(notice.min_area_m2)
@@ -157,9 +191,14 @@ def _compose_compact_block(
     with_money: bool = True,
     with_cmpet: bool = True,
     with_link: bool = True,
+    with_badges: bool = True,
+    today: Optional[date] = None,
 ) -> str:
-    """3-line slim card: 1) 단지명·유형 2) 지역·접수기간·가격·경쟁률 3) 배지·추천전략·공고 링크."""
+    """3-line slim card: 1) 단지명·유형·마감임박 2) 지역·접수기간·가격·경쟁률 3) 배지·규제·입주·추천전략·공고 링크."""
     tag = " · ✏️ 정정" if (amended or notice.revision > 1) else ""
+    urgency = deadline_tag(notice, today)
+    if urgency:
+        tag += f" · <b>{urgency}</b>"
     line1 = f"🏢 <b>{esc(_clip(notice.house_name, 30))}</b> <i>{esc(notice.notice_type.label)}</i>{tag}"
     loc = " ".join(x for x in (notice.region_sido, notice.region_sigungu) if x) or "지역 미상"
     line2 = f"📍 {esc(_clip(loc, 14))} · 🗓 {_md(notice.receipt_start)}~{_md(notice.receipt_end)}"
@@ -174,6 +213,8 @@ def _compose_compact_block(
         strategy = result.strategy
         if strategy is not None and strategy.state != StrategyState.NOT_APPLICABLE:
             parts.append(f"🎯 <b>{esc(_clip(strategy.label, 16))}</b>")
+    if with_badges:
+        parts.extend(feature_badges(notice))
     link = _safe_link(notice.homepage_url) if with_link else None
     if link:
         parts.append(f'<a href="{esc(link)}">공고</a>')
@@ -189,35 +230,40 @@ def render_notice_block(
     *,
     amended: bool = False,
     compact: bool = False,
+    today: Optional[date] = None,
 ) -> str:
     """Fixed per-notice block. [TG-01] single-block guarantee: the result ALWAYS satisfies `within_limits()`;
-    optional parts are dropped in order (경쟁률 -> 가격/면적 -> 링크 -> 사유 축약).
+    optional parts are dropped in order (경쟁률 -> 규제/입주 배지 -> 가격/면적 -> 링크 -> 사유 축약).
 
-    `compact=True`  -> 3-line slim card (목록 페이지).
-    `compact=False` -> full detail (1건씩 크게 보기 `cy:card:<i>` / 단건 알림)."""
+    `compact=True`  -> 3-line slim card (목록 페이지 / 2건 이상 묶음 알림).
+    `compact=False` -> full detail (1건씩 크게 보기 `cy:card:<i>` / 단건 알림).
+    `today` (KST date) enables the 마감 임박 배지 (`🔥 오늘마감` / `⏰ D-n`); None keeps the legacy output."""
     if compact:
         compact_steps: tuple[dict[str, Any], ...] = (
             {},
             {"with_cmpet": False},
-            {"with_cmpet": False, "with_money": False},
-            {"with_cmpet": False, "with_money": False, "with_link": False},
+            {"with_cmpet": False, "with_badges": False},
+            {"with_cmpet": False, "with_badges": False, "with_money": False},
+            {"with_cmpet": False, "with_badges": False, "with_money": False, "with_link": False},
         )
         slim = ""
         for opts in compact_steps:
-            slim = _compose_compact_block(notice, result, amended, **opts)
+            slim = _compose_compact_block(notice, result, amended, today=today, **opts)
             if within_limits(slim):
                 return slim
         return _plain_compact(slim)
+    off = {"with_cmpet": False, "with_badges": False}
     steps: tuple[dict[str, Any], ...] = (
         {},
         {"with_cmpet": False},
-        {"with_cmpet": False, "with_money": False},
-        {"with_cmpet": False, "with_money": False, "with_link": False},
-        {"with_cmpet": False, "with_money": False, "with_link": False, "reason_clip": 12, "unknown_clip": 8},
+        dict(off),
+        {**off, "with_money": False},
+        {**off, "with_money": False, "with_link": False},
+        {**off, "with_money": False, "with_link": False, "reason_clip": 12, "unknown_clip": 8},
     )
     block = ""
     for opts in steps:
-        block = _compose_notice_block(notice, result, amended, **opts)
+        block = _compose_notice_block(notice, result, amended, today=today, **opts)
         if within_limits(block):
             return block
     return _plain_compact(block)

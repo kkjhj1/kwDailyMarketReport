@@ -2156,6 +2156,8 @@ class MarketBriefDatabase:
                 # 경쟁률: absent on pre-migration sidecars -> None (admin never migrates); Decimal text, no float().
                 "max_cmpet_rate": self._fmt_decimal_text(r.get("max_cmpet_rate")),
                 "cmpet_summary": (str(r.get("cmpet_summary")) if r.get("cmpet_summary") else None),
+                # 입주예정월 "YYYY.MM": absent on pre-migration sidecars -> None (admin never migrates).
+                "move_in_ym": (str(r.get("move_in_ym")).strip()[:10] or None) if r.get("move_in_ym") else None,
                 "is_regulated": self._tri_bool(r.get("is_regulated")),
                 "special_supply_types": self._json_list(r.get("special_supply_types")) or [],
                 "is_sample": bool(r.get("is_sample")),
@@ -2348,11 +2350,63 @@ class MarketBriefDatabase:
     _CHUNGYAK_LISTING_COLS = (
         "notice_key", "notice_type", "house_type", "house_name", "region_sido", "region_sigungu",
         "supply_households", "receipt_start", "receipt_end", "winner_date", "homepage_url", "min_price_eok",
-        "min_area_m2", "max_area_m2", "max_cmpet_rate", "cmpet_summary",
+        "min_area_m2", "max_area_m2", "max_cmpet_rate", "cmpet_summary", "move_in_ym", "is_regulated",
     )
     CHUNGYAK_LISTING_STATUSES = ("open", "all")
     _CHUNGYAK_LISTING_LOOKBACK_DAYS = 45
     _CHUNGYAK_LISTING_SCAN = 1000
+    _CHUNGYAK_LISTING_MAX_REGIONS = 17
+    _CHUNGYAK_LISTING_MAX_PRICE_CHARS = 12
+
+    @classmethod
+    def normalize_listing_regions(cls, regions: str | None = "") -> list[str]:
+        """Comma-separated `region_sido` allowlist for `/api/chungyak/listings?regions=`. Each entry follows the
+        `region` rule (<= 20 chars, no markup/SQL meta chars); de-duplicated, <= 17 entries. ValueError when bad."""
+        raw = (regions or "").strip()
+        if not raw:
+            return []
+        if len(raw) > 400:
+            raise ValueError("regions is invalid")
+        out: list[str] = []
+        for part in raw.split(","):
+            name, _, _ = cls.normalize_calendar_filters(part, "", "")
+            if name and name not in out:
+                out.append(name)
+        if len(out) > cls._CHUNGYAK_LISTING_MAX_REGIONS:
+            raise ValueError("regions is invalid")
+        return out
+
+    @classmethod
+    def normalize_listing_max_price(cls, max_price: str | None = "") -> Decimal | None:
+        """`max_price` (억, Decimal text). Empty -> None; must be a finite positive Decimal (never binary float)."""
+        raw = (max_price or "").strip()
+        if not raw:
+            return None
+        if len(raw) > cls._CHUNGYAK_LISTING_MAX_PRICE_CHARS:
+            raise ValueError("max_price is invalid")
+        try:
+            dec = Decimal(raw)
+        except (InvalidOperation, ValueError):
+            raise ValueError("max_price is invalid") from None
+        if not dec.is_finite() or dec <= 0:
+            raise ValueError("max_price is invalid")
+        return dec
+
+    @staticmethod
+    def _price_within(value: Any, cap: Decimal | None) -> bool:
+        """Keeps 분양가 미공개 (None/invalid -> unknown != over budget); otherwise exact Decimal compare."""
+        if cap is None or value is None:
+            return True
+        raw = str(value).strip()
+        if not raw:
+            return True
+        try:
+            dec = Decimal(raw)
+        except (InvalidOperation, ValueError):
+            return True
+        if not dec.is_finite():
+            return True
+        return dec <= cap
 
     @classmethod
     def normalize_listing_filters(
@@ -2394,15 +2448,24 @@ class MarketBriefDatabase:
         limit: int = 120,
         *,
         today: date | None = None,
+        regions: str = "",
+        max_price: str = "",
     ) -> dict[str, Any]:
         """Read-only chungyak sidecar card list for the mobile portal (never instantiates the chungyak DB class).
 
         status "open" -> 접수중 + 접수예정; "all" -> also notices closed within the last 45 days.
         D-day / badge are computed server-side (KST today). Sample notices are excluded, `homepage_url` is
-        https-only, Decimal TEXT stays exact strings, and competition columns absent on pre-migration sidecars
-        fall back to None. Missing file/table -> {"today", "items": [], "regions": [], "truncated": False}.
+        https-only, Decimal TEXT stays exact strings, and competition / move_in_ym / is_regulated columns absent
+        on pre-migration sidecars fall back to None. Missing file/table -> {"today", "items": [], "regions": [],
+        "truncated": False}.
+        `regions` (comma-separated region_sido, merged with `region`) is a bound `IN (...)` filter; `max_price`
+        (억) keeps `min_price_eok IS NULL` and compares in Python with exact Decimal (no binary float, no TEXT compare).
         """
         region_f, type_f, status_f = self.normalize_listing_filters(region, notice_type, status)
+        region_set = self.normalize_listing_regions(regions)
+        if region_f and region_f not in region_set:
+            region_set.insert(0, region_f)
+        price_cap = self.normalize_listing_max_price(max_price)
         limit = max(1, min(int(limit or 120), 300))
         today_d = today or datetime.now(timezone(timedelta(hours=9))).date()
         today_s = today_d.isoformat()
@@ -2434,11 +2497,14 @@ class MarketBriefDatabase:
                 )
                 regions = [str(r[0]) for r in conn.execute(region_sql, tuple(params)).fetchall()]
             extra = ""
-            if region_f:
+            if region_set:
                 if "region_sido" not in present:
                     return {**empty, "regions": regions}
-                extra += " AND region_sido = ?"
-                params.append(region_f)
+                if len(region_set) == 1:
+                    extra += " AND region_sido = ?"
+                else:
+                    extra += f" AND region_sido IN ({', '.join('?' for _ in region_set)})"
+                params.extend(region_set)
             if type_f:
                 extra += " AND notice_type = ?"
                 params.append(type_f)
@@ -2456,6 +2522,8 @@ class MarketBriefDatabase:
         rank = {"open": 0, "upcoming": 1, "closed": 2}
         items: list[dict[str, Any]] = []
         for r in rows:
+            if not self._price_within(r.get("min_price_eok"), price_cap):
+                continue
             rs, re_ = self._iso_date(r.get("receipt_start")), self._iso_date(r.get("receipt_end"))
             st, d_day, badge = self._listing_badge(rs, re_, today_d)
             if status_f == "open" and st == "closed":
@@ -2463,6 +2531,7 @@ class MarketBriefDatabase:
             url = str(r.get("homepage_url") or "").strip()
             ntype = str(r.get("notice_type") or "")
             summary = r.get("cmpet_summary")
+            move_in = str(r.get("move_in_ym") or "").strip()
             items.append({
                 "notice_key": r.get("notice_key"),
                 "notice_type": ntype,
@@ -2480,6 +2549,8 @@ class MarketBriefDatabase:
                 "max_area_m2": self._fmt_decimal_text(r.get("max_area_m2")),
                 "max_cmpet_rate": self._fmt_decimal_text(r.get("max_cmpet_rate")),
                 "cmpet_summary": str(summary) if summary else None,
+                "move_in_ym": move_in[:10] if move_in else None,
+                "is_regulated": self._tri_bool(r.get("is_regulated")),
                 "homepage_url": url if url.lower().startswith("https://") and len(url) <= 500 else None,
                 "status": st,
                 "d_day": d_day,

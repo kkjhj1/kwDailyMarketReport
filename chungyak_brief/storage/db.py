@@ -36,6 +36,7 @@ from chungyak_brief.models import (
     SIDO_CODES,
     UserProfile,
     decimal_text,
+    normalize_move_in_ym,
     normalize_sido,
     parse_date,
     to_decimal,
@@ -156,8 +157,11 @@ PROFILE_MIGRATIONS: tuple[tuple[str, str], ...] = (
 NOTICE_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("max_cmpet_rate", "ALTER TABLE chungyak_notices ADD COLUMN max_cmpet_rate TEXT DEFAULT NULL"),
     ("cmpet_summary", "ALTER TABLE chungyak_notices ADD COLUMN cmpet_summary TEXT DEFAULT NULL"),
+    # 입주예정월 "YYYY.MM" (additive sidecar, excluded from content_hash).
+    ("move_in_ym", "ALTER TABLE chungyak_notices ADD COLUMN move_in_ym TEXT DEFAULT NULL"),
 )
-CMPET_COLUMNS: tuple[str, ...] = tuple(c for c, _ in NOTICE_MIGRATIONS)
+CMPET_COLUMNS: tuple[str, ...] = ("max_cmpet_rate", "cmpet_summary")
+SIDECAR_COLUMNS: tuple[str, ...] = ("move_in_ym",)
 
 PROFILE_COLUMNS: tuple[str, ...] = (
     "residence_sido", "residence_sigungu", "residence_years", "is_homeless", "is_household_head",
@@ -321,6 +325,7 @@ class ChungyakDatabase:
             "content_hash": notice.content_hash or notice.compute_content_hash(),
             "max_cmpet_rate": decimal_text(notice.max_cmpet_rate),
             "cmpet_summary": (notice.cmpet_summary or "").strip() or None,
+            "move_in_ym": normalize_move_in_ym(notice.move_in_ym),
         }
 
     @staticmethod
@@ -357,6 +362,7 @@ class ChungyakDatabase:
             revision=int(d.get("revision") or 1),
             max_cmpet_rate=to_decimal(d.get("max_cmpet_rate")),
             cmpet_summary=str(d.get("cmpet_summary") or ""),
+            move_in_ym=normalize_move_in_ym(d.get("move_in_ym")),
         )
 
     def upsert_notice(self, notice: ChungyakNotice, now: Optional[datetime] = None) -> str:
@@ -366,14 +372,19 @@ class ChungyakDatabase:
         - UNCHANGED + incoming 경쟁률 present -> only those columns (+ updated_at) change; revision/hash kept.
         - incoming 경쟁률 absent (API failed / key missing) -> existing DB values are preserved (never NULLed),
           and are copied back onto `notice` so downstream rendering still shows them.
+
+        입주예정월 (`move_in_ym`) is an additive sidecar, also outside content_hash:
+        - UNCHANGED + incoming value present and different -> only `move_in_ym` (+ updated_at) changes.
+        - incoming value absent -> existing DB value is preserved (never NULLed) and copied back onto `notice`.
         """
         notice.ensure_hash()
         row = self._notice_row(notice)
         incoming_cmpet = row["max_cmpet_rate"] is not None or row["cmpet_summary"] is not None
+        incoming_move_in = row["move_in_ym"] is not None
         ts = _utc_text(now)
         with self._tx() as conn:
             existing = conn.execute(
-                "SELECT content_hash, revision, max_cmpet_rate, cmpet_summary FROM chungyak_notices "
+                "SELECT content_hash, revision, max_cmpet_rate, cmpet_summary, move_in_ym FROM chungyak_notices "
                 "WHERE notice_key = ?",
                 (notice.notice_key,),
             ).fetchone()
@@ -388,6 +399,8 @@ class ChungyakDatabase:
             if not incoming_cmpet:
                 notice.max_cmpet_rate = to_decimal(existing["max_cmpet_rate"])
                 notice.cmpet_summary = str(existing["cmpet_summary"] or "")
+            if not incoming_move_in:
+                notice.move_in_ym = normalize_move_in_ym(existing["move_in_ym"])
             if existing["content_hash"] == row["content_hash"]:
                 notice.revision = int(existing["revision"])
                 changed = (row["max_cmpet_rate"], row["cmpet_summary"]) != (
@@ -399,9 +412,20 @@ class ChungyakDatabase:
                         "WHERE notice_key = ?",
                         (row["max_cmpet_rate"], row["cmpet_summary"], ts, notice.notice_key),
                     )
+                if incoming_move_in and row["move_in_ym"] != existing["move_in_ym"]:
+                    # Additive backfill only: revision / content_hash untouched (no AMENDED alert).
+                    conn.execute(
+                        "UPDATE chungyak_notices SET move_in_ym = ?, updated_at = ? WHERE notice_key = ?",
+                        (row["move_in_ym"], ts, notice.notice_key),
+                    )
                 return "UNCHANGED"
             revision = int(existing["revision"]) + 1
-            sets = [c for c in row if c != "notice_key" and (incoming_cmpet or c not in CMPET_COLUMNS)]
+            sets = [
+                c for c in row
+                if c != "notice_key"
+                and (incoming_cmpet or c not in CMPET_COLUMNS)
+                and (incoming_move_in or c not in SIDECAR_COLUMNS)
+            ]
             conn.execute(
                 f"UPDATE chungyak_notices SET {', '.join(f'{c} = ?' for c in sets)}, revision = ?, updated_at = ? "
                 "WHERE notice_key = ?",

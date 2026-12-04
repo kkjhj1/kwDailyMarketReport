@@ -2951,8 +2951,8 @@ class SlimListPaginationTests(unittest.TestCase):
         self.assertEqual(urls, ["https://reports.example.com/chungyak"])
         self.assertIn("🌐 웹에서 크게 보기", self.texts(markup))
         self.assert_markup_ok(markup)
-        self.assertEqual(ib.portal_web_url({"REPORT_BASE_URL": "http://127.0.0.1:8002"}), None)
-        self.assertEqual(ib.portal_web_url({}), None)
+        self.assertEqual(ib.portal_web_url(environ={"REPORT_BASE_URL": "http://127.0.0.1:8002"}), None)
+        self.assertEqual(ib.portal_web_url(environ={}), None)
         os.environ.pop("REPORT_BASE_URL", None)
         markup = self.bot.render_list(profile)[1]
         self.assertFalse(any("url" in b for row in markup["inline_keyboard"] for b in row))
@@ -3111,6 +3111,355 @@ class ChungyakListingsPortalTests(unittest.TestCase):
         cal = self.client.get("/chungyak/calendar")
         self.assertEqual(cal.status_code, 200)
         self.assertIn("text/html", cal.headers["content-type"])
+
+
+# =========================================================================================================
+# Top 3 UX: 입주예정월(move_in_ym) sidecar, D-day·규제·입주 배지, 묶음 슬림 발송 + 개인화 웹 URL, 리스팅 필터
+# =========================================================================================================
+from urllib.parse import parse_qs, urlparse  # noqa: E402
+
+from chungyak_brief.channels.telegram import deadline_tag  # noqa: E402
+from chungyak_brief.models import normalize_move_in_ym  # noqa: E402
+
+WEB_ENV = {"REPORT_BASE_URL": "https://reports.example.com/reports/"}
+
+
+class MoveInYmTests(unittest.TestCase):
+    def test_normalize_move_in_ym_formats(self):
+        for raw in ("202805", "2028.05", "2028-05", " 2028/05 ", 202805):
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_move_in_ym(raw), "2028.05")
+        for bad in (None, "", "  ", "2028-13", "2028-00", "20285", "abcdef", "2028.5", "1800.01", True):
+            with self.subTest(bad=bad):
+                self.assertIsNone(normalize_move_in_ym(bad))
+
+    def test_collector_extracts_mvn_prearnge_ym_outside_hash(self):
+        base = dict(APT_DETAIL_REC)
+        with_ym = dict(APT_DETAIL_REC, MVN_PREARNGE_YM="2028-05")
+        bad_ym = dict(APT_DETAIL_REC, MVN_PREARNGE_YM="미정")
+        a = cy_collector.parse_record("APT", base)
+        b = cy_collector.parse_record("APT", with_ym)
+        c = cy_collector.parse_record("APT", bad_ym)
+        self.assertIsNone(a.move_in_ym)
+        self.assertEqual(b.move_in_ym, "2028.05")
+        self.assertIsNone(c.move_in_ym)
+        self.assertNotIn("move_in_ym", b.hash_payload())
+        self.assertEqual(a.content_hash, b.content_hash)  # backfill never mass-produces AMENDED
+        self.assertEqual(a.content_hash, c.content_hash)
+        samples = {n.house_manage_no: n for n in sample_notices()}
+        self.assertEqual(samples["2026910001"].move_in_ym, "2029.05")
+        self.assertEqual(samples["2026910002"].move_in_ym, "2028.11")
+
+    def test_unchanged_additive_update_keeps_revision_and_hash(self):
+        db = ChungyakDatabase(":memory:")
+        try:
+            self.assertEqual(db.upsert_notice(make_notice("M1")), "NEW")
+            before = db.get_notice("APT_GENERAL:M1:M1")
+            self.assertIsNone(before.move_in_ym)
+            incoming = make_notice("M1", move_in_ym="2028.05")
+            self.assertEqual(db.upsert_notice(incoming), "UNCHANGED")
+            after = db.get_notice("APT_GENERAL:M1:M1")
+            self.assertEqual(after.move_in_ym, "2028.05")
+            self.assertEqual((after.revision, after.content_hash), (before.revision, before.content_hash))
+            # incoming None/empty -> existing value preserved (never NULLed) and copied back for rendering
+            again = make_notice("M1")
+            self.assertEqual(db.upsert_notice(again), "UNCHANGED")
+            self.assertEqual(again.move_in_ym, "2028.05")
+            self.assertEqual(db.get_notice("APT_GENERAL:M1:M1").move_in_ym, "2028.05")
+            # a changed value is updated in place, still no revision bump
+            self.assertEqual(db.upsert_notice(make_notice("M1", move_in_ym="2028.07")), "UNCHANGED")
+            self.assertEqual(db.get_notice("APT_GENERAL:M1:M1").move_in_ym, "2028.07")
+            self.assertEqual(db.get_notice("APT_GENERAL:M1:M1").revision, 1)
+            # a real 정정 (content change) without move_in keeps the stored month
+            amended = make_notice("M1", supply_households=999)
+            self.assertEqual(db.upsert_notice(amended), "AMENDED")
+            row = db.get_notice("APT_GENERAL:M1:M1")
+            self.assertEqual((row.revision, row.move_in_ym), (2, "2028.07"))
+        finally:
+            db.close()
+
+    def test_legacy_notices_table_gains_move_in_column(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "chungyak_brief.sqlite3"
+            _make_legacy_notices(path)
+            for _ in range(2):
+                ChungyakDatabase(path).close()  # idempotent migration
+            conn = sqlite3.connect(path)
+            try:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(chungyak_notices)").fetchall()}
+            finally:
+                conn.close()
+            self.assertIn("move_in_ym", cols)
+            db = ChungyakDatabase(path)
+            try:
+                self.assertIsNone(db.get_notice("APT_GENERAL:OLD:OLD").move_in_ym)
+            finally:
+                db.close()
+
+
+class DeadlineAndFeatureBadgeTests(unittest.TestCase):
+    TODAY = date(2026, 12, 10)
+
+    def test_deadline_tag_boundaries(self):
+        cases = {0: "🔥 오늘마감", 1: "⏰ D-1", 2: "⏰ D-2", 3: "⏰ D-3", 4: "", -1: ""}
+        for days, expected in cases.items():
+            with self.subTest(days=days):
+                n = make_notice("D", receipt_start=self.TODAY - timedelta(days=5),
+                                receipt_end=self.TODAY + timedelta(days=days))
+                self.assertEqual(deadline_tag(n, self.TODAY), expected)
+        self.assertEqual(deadline_tag(make_notice("D"), None), "")
+        self.assertEqual(deadline_tag(make_notice("D", receipt_end=None), self.TODAY), "")
+
+    def test_badges_in_full_and_compact_blocks(self):
+        n = make_notice("B1", receipt_end=self.TODAY, is_regulated=True, move_in_ym="2028.05")
+        res = EligibilityEngine().evaluate(n, eligible_profile())
+        full = render_notice_block(n, res, today=self.TODAY)
+        self.assertIn("🔥 오늘마감", full)
+        self.assertIn("🔒 규제", full)
+        self.assertIn("🏗 2028.05 입주", full)
+        self.assertTrue(within_limits(full))
+        slim = render_notice_block(n, res, compact=True, today=self.TODAY)
+        lines = slim.split("\n")
+        self.assertEqual(len(lines), 3, slim)
+        self.assertIn("🔥 오늘마감", lines[0])
+        self.assertIn("🔒 규제", lines[2])
+        self.assertIn("🏗 2028.05 입주", lines[2])
+        self.assertTrue(within_limits(slim))
+        d2 = make_notice("B2", receipt_end=self.TODAY + timedelta(days=2))
+        self.assertIn("⏰ D-2", render_notice_block(d2, compact=True, today=self.TODAY).split("\n")[0])
+        self.assertIn("⏰ D-2", render_notice_block(d2, today=self.TODAY))
+
+    def test_no_badges_when_unknown_or_without_today(self):
+        n = make_notice("B3", receipt_end=self.TODAY)
+        for reg in (None, False):
+            with self.subTest(reg=reg):
+                block = render_notice_block(replace(n, is_regulated=reg), today=self.TODAY)
+                self.assertNotIn("🔒", block)
+                self.assertNotIn("🏗", block)
+        # today omitted -> legacy output (backward compatible)
+        self.assertEqual(render_notice_block(n), render_notice_block(n, today=None))
+        self.assertNotIn("오늘마감", render_notice_block(n))
+        self.assertEqual(render_notice_block(n, compact=True), render_notice_block(n, compact=True, today=None))
+
+    def test_hostile_values_escaped_and_tg01_limits(self):
+        n = make_notice("X", house_name=XSS * 60, region_sigungu=XSS * 10, cmpet_summary=XSS * 40,
+                        move_in_ym=XSS * 5, is_regulated=True, receipt_end=self.TODAY)
+        res = EligibilityEngine().evaluate(n, eligible_profile())
+        for compact in (False, True):
+            with self.subTest(compact=compact):
+                block = render_notice_block(n, res, compact=compact, today=self.TODAY)
+                self.assertNotIn("<script>", block)
+                self.assertTrue(within_limits(block))
+                v, h = measure_message(block)
+                self.assertLessEqual(v, MAX_VISIBLE_CHARS)
+                self.assertLessEqual(h, MAX_HTML_CHARS)
+        blocks = [render_notice_block(make_notice(f"Y{i}", house_name=XSS * 20, move_in_ym="2028.05",
+                                                  is_regulated=True), compact=True, today=self.TODAY)
+                  for i in range(30)]
+        for text, _ in split_blocks("🔔 <b>맞춤 청약 알림</b>", blocks, ib.DISCLAIMER):
+            self.assertTrue(within_limits(text))
+
+
+class PortalWebUrlTests(unittest.TestCase):
+    def test_requires_explicit_report_base_url(self):
+        profile = UserProfile(chat_id="u1", preferred_regions=["서울"])
+        self.assertIsNone(ib.portal_web_url(profile, environ={}))
+        self.assertIsNone(ib.portal_web_url(profile, environ={"REPORT_BASE_URL": "http://127.0.0.1:8002"}))
+        self.assertEqual(ib.portal_web_url(None, environ=WEB_ENV), "https://reports.example.com/chungyak")
+        self.assertEqual(ib.portal_web_url(environ=WEB_ENV), "https://reports.example.com/chungyak")
+
+    def test_allowlist_only_never_pii(self):
+        profile = UserProfile(
+            chat_id="987654321", birth_year=1990, chungyak_score=65, deposit_manwon=600, account_months=24,
+            residence_sido="부산", preferred_regions=["서울", "경기"], max_price_eok=Decimal("7.50"),
+        )
+        url = ib.portal_web_url(profile, environ=WEB_ENV)
+        parsed = urlparse(url)
+        self.assertEqual(f"{parsed.scheme}://{parsed.netloc}{parsed.path}", "https://reports.example.com/chungyak")
+        qs = parse_qs(parsed.query)
+        self.assertEqual(set(qs), {"regions", "max_price"})
+        self.assertEqual(qs["regions"], ["서울,경기"])
+        self.assertEqual(qs["max_price"], ["7.5"])
+        self.assertNotIn("987654321", url)
+        for banned in ("chat_id", "birth", "score", "deposit", "account", "residence"):
+            self.assertNotIn(banned, url)
+        single = parse_qs(urlparse(ib.portal_web_url(
+            UserProfile(chat_id="u1", preferred_regions=["서울", "XX"]), environ=WEB_ENV)).query)
+        self.assertEqual(single, {"region": ["서울"]})  # unknown region dropped
+        self.assertEqual(ib.portal_web_url(UserProfile(chat_id="u1"), environ=WEB_ENV),
+                         "https://reports.example.com/chungyak")
+
+    def test_url_length_cap_drops_regions_first(self):
+        profile = UserProfile(chat_id="u1", preferred_regions=list(ib.SIDO_CODES.values()),
+                              max_price_eok=Decimal("10"))
+        url = ib.portal_web_url(profile, environ=WEB_ENV)
+        self.assertLessEqual(len(url), ib.PORTAL_URL_MAX_CHARS)
+        qs = parse_qs(urlparse(url).query)
+        self.assertNotIn("regions", qs)
+        self.assertEqual(qs["max_price"], ["10"])
+
+
+class BundleSlimPushTests(_ServiceBase):
+    def setUp(self):
+        super().setUp()
+        self._env = patch.dict(os.environ, WEB_ENV, clear=False)
+        self._env.start()
+        self.db.update_profile("c1", preferred_regions=["경기"])
+
+    def tearDown(self):
+        self._env.stop()
+        super().tearDown()
+
+    def _run(self):
+        svc = self.service()
+        with patch.object(ib, "render_notice_block", wraps=ib.render_notice_block) as spy:
+            st = svc.run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 24, 21, 59))
+        return st, spy
+
+    @staticmethod
+    def _urls(markup: dict) -> list[str]:
+        return [b["url"] for row in markup["inline_keyboard"] for b in row if "url" in b]
+
+    def test_two_or_more_items_use_slim_cards_and_personal_web_button(self):
+        self.db.upsert_notice(make_notice("P2", receipt_start=date(2026, 11, 20), receipt_end=date(2026, 11, 26)))
+        st, spy = self._run()
+        self.assertEqual(st["custom"]["sent"], 1)
+        self.assertEqual([c.kwargs.get("compact") for c in spy.call_args_list], [True, True])
+        self.assertTrue(all(c.kwargs.get("today") == date(2026, 11, 24) for c in spy.call_args_list))
+        msg = sends(self.channel)[0]
+        self.assertEqual(msg["text"].count(TG_DIVIDER_TEXT), 1)
+        self.assertNotIn("청약홈 공고 보기", msg["text"])  # slim cards, not full detail
+        self.assertIn("⏰ D-2", msg["text"])
+        self.assertTrue(within_limits(msg["text"]))
+        urls = self._urls(msg["reply_markup"])
+        self.assertEqual(len(urls), 1)
+        qs = parse_qs(urlparse(urls[0]).query)
+        self.assertEqual(qs, {"region": ["경기"], "max_price": ["6"]})
+        self.assertNotIn("c1", urlparse(urls[0]).query)
+        self.assertIn("🌐 웹에서 크게 보기",
+                      [b["text"] for row in msg["reply_markup"]["inline_keyboard"] for b in row])
+
+    def test_single_item_uses_full_detail(self):
+        st, spy = self._run()
+        self.assertEqual(st["custom"]["sent"], 1)
+        self.assertEqual([c.kwargs.get("compact") for c in spy.call_args_list], [False])
+        msg = sends(self.channel)[0]
+        self.assertIn("청약홈 공고 보기", msg["text"])
+        self.assertEqual(len(self._urls(msg["reply_markup"])), 1)
+
+    def test_no_web_button_without_report_base_url(self):
+        os.environ.pop("REPORT_BASE_URL", None)
+        self._run()
+        msg = sends(self.channel)[0]
+        self.assertEqual(self._urls(msg["reply_markup"]), [])
+
+    def test_regular_keyboard_uses_base_url(self):
+        svc = self.service()
+        self.assertEqual(self._urls(svc._keyboard(None)), ["https://reports.example.com/chungyak"])
+        self.assertEqual(self._urls(svc._keyboard()), ["https://reports.example.com/chungyak"])
+
+
+class ListingsRegionsPriceTests(unittest.TestCase):
+    TODAY = date(2026, 12, 10)
+
+    def setUp(self):
+        from fastapi.testclient import TestClient
+
+        from admin_server import create_admin_app
+        from market_brief.storage.db import MarketBriefDatabase
+
+        os.environ.pop("ADMIN_API_TOKEN", None)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.alerts = str(self.dir / "alerts.sqlite3")
+        self.client = TestClient(create_admin_app(db_path=self.alerts, env_path=self.dir / "empty.env"))
+        self.mdb = MarketBriefDatabase(self.alerts)
+        self.sidecar = self.dir / "chungyak_brief.sqlite3"
+
+    def tearDown(self):
+        try:
+            self.tmp.cleanup()
+        except Exception:
+            pass
+
+    def _seed(self, base: date):
+        rs, re_ = base - timedelta(days=2), base + timedelta(days=5)
+        cdb = ChungyakDatabase(self.sidecar)
+        cdb.upsert_notice(make_notice("A", receipt_start=rs, receipt_end=re_, is_regulated=True,
+                                      move_in_ym="2028.05"))  # 경기 5.2
+        cdb.upsert_notice(make_notice("B", region_sido="서울", receipt_start=rs, receipt_end=re_,
+                                      min_price_eok=Decimal("7.0000000000000001")))
+        cdb.upsert_notice(make_notice("C", region_sido="부산", receipt_start=rs, receipt_end=re_,
+                                      min_price_eok=None))
+        cdb.upsert_notice(make_notice("D", receipt_start=rs, receipt_end=re_, min_price_eok=Decimal("12")))
+        cdb.close()
+
+    @staticmethod
+    def keys(res: dict) -> set[str]:
+        return {i["notice_key"].split(":")[1] for i in res["items"]}
+
+    def test_regions_and_decimal_max_price(self):
+        self._seed(self.TODAY)
+        res = self.mdb.list_chungyak_listings(today=self.TODAY)
+        by = {i["notice_key"].split(":")[1]: i for i in res["items"]}
+        self.assertEqual((by["A"]["move_in_ym"], by["A"]["is_regulated"]), ("2028.05", True))
+        self.assertEqual((by["B"]["move_in_ym"], by["B"]["is_regulated"]), (None, False))
+        self.assertEqual(self.keys(self.mdb.list_chungyak_listings(regions="서울,부산", today=self.TODAY)), {"B", "C"})
+        self.assertEqual(self.keys(self.mdb.list_chungyak_listings(region="경기", regions="서울", today=self.TODAY)),
+                         {"A", "B", "D"})
+        # Decimal compare: 7.0000000000000001 > 7 (a float() compare would wrongly keep B); None price is kept
+        self.assertEqual(self.keys(self.mdb.list_chungyak_listings(max_price="7", today=self.TODAY)), {"A", "C"})
+        self.assertEqual(self.keys(self.mdb.list_chungyak_listings(region="경기", max_price="10", today=self.TODAY)),
+                         {"A"})
+        self.assertEqual(self.keys(self.mdb.list_chungyak_listings(max_price="12", today=self.TODAY)),
+                         {"A", "B", "C", "D"})
+
+    def test_api_validates_regions_and_max_price(self):
+        self._seed(datetime.now(KST).date())
+        ok = self.client.get("/api/chungyak/listings", params={"regions": "서울,부산", "max_price": "7.5"})
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(self.keys(ok.json()), {"B", "C"})
+        for params in ({"max_price": "abc"}, {"max_price": "-1"}, {"max_price": "0"}, {"max_price": "NaN"},
+                       {"max_price": "Infinity"}, {"max_price": "1" * 20}, {"regions": "서울,<script>"},
+                       {"regions": "a;b"}):
+            with self.subTest(params=params):
+                self.assertEqual(self.client.get("/api/chungyak/listings", params=params).status_code, 400)
+
+    def test_old_db_fallback_move_in_and_regulated_none(self):
+        _make_legacy_notices(self.sidecar)
+        conn = sqlite3.connect(self.sidecar)
+        conn.execute("UPDATE chungyak_notices SET receipt_start = '2026-12-05', receipt_end = '2026-12-12'")
+        conn.commit()
+        conn.close()
+        item = self.mdb.list_chungyak_listings(today=self.TODAY, max_price="5")["items"][0]
+        self.assertIsNone(item["move_in_ym"])
+        self.assertIsNone(item["is_regulated"])
+        self.assertIsNone(self.mdb.list_chungyak_notices()[0]["move_in_ym"])
+        conn = sqlite3.connect(self.sidecar)
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(chungyak_notices)").fetchall()}
+        finally:
+            conn.close()
+        self.assertNotIn("move_in_ym", cols)  # admin reader never migrates
+
+    def test_reader_body_float_free(self):
+        reader = (ROOT / "market_brief/storage/db.py").read_text(encoding="utf-8")
+        for name in ("def list_chungyak_listings", "def _price_within", "def normalize_listing_max_price"):
+            start = reader.index(name)
+            body = reader[start:reader.index("\n    def ", start + 10)]
+            self.assertNotIn("float(", body, name)
+
+    def test_portal_page_has_budget_filter_and_query_preset(self):
+        html_text = self.client.get("/chungyak").text
+        for needle in ('id="ls-price"', "예산", "5억 이하", "15억 이하", "URLSearchParams", "max_price",
+                       "regions", "🔒 규제", "입주", "applyQueryPreset"):
+            self.assertIn(needle, html_text)
+        for banned in ("onclick=", "onchange=", "Number(", "parseFloat("):
+            self.assertNotIn(banned, html_text)
+
+    def test_admin_ui_shows_move_in_escaped(self):
+        src = (ROOT / "market_brief/admin_ui.py").read_text(encoding="utf-8")
+        self.assertIn("esc(n.move_in_ym)", src)
 
 
 if __name__ == "__main__":

@@ -1751,13 +1751,27 @@ def create_admin_app(
     # Public mobile card-view portal (linked from the chungyak bot's /today): public notice fields only,
     # zero PII, read-only sidecar. Missing DB / table -> 200 + {"items": []}.
     @app.get("/api/chungyak/listings")
-    def get_chungyak_listings_api(region: str = "", notice_type: str = "", status: str = "open", limit: int = 120):
+    def get_chungyak_listings_api(
+        region: str = "",
+        notice_type: str = "",
+        status: str = "open",
+        limit: int = 120,
+        regions: str = "",
+        max_price: str = "",
+    ):
         try:
             region_f, type_f, status_f = MarketBriefDatabase.normalize_listing_filters(region, notice_type, status)
+            regions_f = MarketBriefDatabase.normalize_listing_regions(regions)
+            MarketBriefDatabase.normalize_listing_max_price(max_price)  # positive Decimal or 400 (no binary float)
         except ValueError:
-            raise HTTPException(status_code=400, detail="region/notice_type/status 필터 값이 올바르지 않습니다.")
+            raise HTTPException(
+                status_code=400, detail="region/regions/notice_type/status/max_price 필터 값이 올바르지 않습니다."
+            )
         limit = max(1, min(int(limit), 300))
-        return db.list_chungyak_listings(region=region_f, notice_type=type_f, status=status_f, limit=limit)
+        return db.list_chungyak_listings(
+            region=region_f, notice_type=type_f, status=status_f, limit=limit,
+            regions=",".join(regions_f), max_price=(max_price or "").strip(),
+        )
 
     @app.get("/chungyak", response_class=HTMLResponse)
     def get_chungyak_portal_page(month: str = "", tab: str = "listings"):
