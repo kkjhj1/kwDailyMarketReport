@@ -3203,3 +3203,156 @@ def test_drop_and_daily_cards_carry_capture_timestamp(mem_db):
     res = WatchCheckEngine(mem_db, fetcher_from(drop), sender=sender, now_fn=kst_clock(2026, 12, 3, 18, 30)).run_once()
     assert res.sent_count == 1 and "[특가 포착]" in sender.calls[-1][1]
     assert "🕒 포착 시각: 12/03 18:30 KST" in sender.calls[-1][1]
+
+
+# ----------------------------------------------------------------------
+# Pattern / filter-bucket-aware SSE allocation (FRI_MON starvation fix)
+# ----------------------------------------------------------------------
+from travel_brief.watch_engine import (  # noqa: E402
+    WatchBucket,
+    bucket_ceiling,
+    deal_matches_bucket,
+    select_bucket_slots,
+)
+
+_REF = date(2026, 12, 10)
+
+
+def _pgd(dep, ret, price, **kw):
+    return mk_live(dep=dep, ret=ret, price=price, source="LIVE_PG", **kw)
+
+
+def _bk(day_pattern="ANY", horizon=6, include_peak=True, option="ANY", target=200_000, notify="DROP"):
+    return WatchBucket(day_pattern, horizon, include_peak, option, target, notify)
+
+
+# Jan 2027: Thu 7/14/21/28, Fri 8/15/22/29, Mon->Thu 11->14, Wed->Sat 6->9 / 13->16
+_CHEAP_NON_FRI_MON = [
+    _pgd("2027-01-07", "2027-01-10", 100_000), _pgd("2027-01-14", "2027-01-17", 110_000),
+    _pgd("2027-01-21", "2027-01-24", 120_000), _pgd("2027-01-06", "2027-01-09", 130_000),
+    _pgd("2027-01-13", "2027-01-16", 135_000), _pgd("2027-01-28", "2027-01-31", 140_000),
+]
+_FRI_MON_300 = _pgd("2027-01-15", "2027-01-18", 300_000)
+
+
+def test_bucket_fri_mon_starvation_regression_delivers_daily(mem_db):
+    seed_recipient(mem_db, "fm")
+    mem_db.upsert_travel_watch("fm", "FUK", 250_000, day_pattern="FRI_MON", watch_mode="FLEX",
+                               weekday_option="WEEKEND", notify_mode="DAILY")
+    eng, seen = _fallback_engine(_CHEAP_NON_FRI_MON + [_FRI_MON_300])
+    # legacy price-only selection (no buckets) starves the FRI_MON slot
+    make_live_quote_fetcher(eng)("FUK", None, DAILY_PRICE_CEILING_KRW, WatchFetchSpec(6, "ANY", 5))
+    assert len(seen[0]) == 5 and 300_000 not in seen[0]
+    seen.clear()
+    sender = Recorder()
+    res = WatchCheckEngine(mem_db, make_live_quote_fetcher(eng), sender=sender,
+                           now_fn=kst_clock(2026, 12, 10, 7, 30)).run_once()
+    assert len(seen) == 1 and len(seen[0]) == 5 and seen[0][0] == 300_000  # bucket slot first, cap kept
+    assert res.daily_count == 1 and len(sender.calls) == 1
+    assert "[일일 브리핑]" in sender.calls[0][1] and "300,000원" in sender.calls[0][1]
+    assert mem_db.get_travel_watch("fm", "FUK")["last_seen_price_krw"] == 300_000
+
+
+def test_bucket_full_filters_horizon_weekday_and_peak():
+    # horizon: 1 month from 2026-12-10 ends 2027-01-10 -> the cheaper 01-15 FRI_MON is out of scope
+    near, far = _pgd("2027-01-08", "2027-01-11", 200_000), _pgd("2027-01-15", "2027-01-18", 100_000)
+    b = _bk("FRI_MON", horizon=1, target=500_000)
+    assert deal_matches_bucket(near, b, _REF) and not deal_matches_bucket(far, b, _REF)
+    assert select_bucket_slots([far, near], (b,), _REF, 0, 1) == [near]
+    # weekday option: WEEKDAY bucket ignores the cheaper Thu->Sun slot
+    thu, mon = _pgd("2027-01-07", "2027-01-10", 100_000), _pgd("2027-01-11", "2027-01-14", 200_000)
+    assert select_bucket_slots([thu, mon], (_bk(option="WEEKDAY", target=500_000),), _REF, 0, 1) == [mon]
+    # peak: include_peak=False skips the cheaper peak slot
+    peak = _dc_replace(_pgd("2027-01-08", "2027-01-11", 100_000), is_peak_holiday=True)
+    calm = _pgd("2027-01-22", "2027-01-25", 200_000)
+    nb = _bk("FRI_MON", include_peak=False, target=500_000)
+    assert not deal_matches_bucket(peak, nb, _REF)
+    assert select_bucket_slots([peak, calm], (nb,), _REF, 0, 1) == [calm]
+    assert select_bucket_slots([peak, calm], (_bk("FRI_MON", target=500_000),), _REF, 0, 1) == [peak]
+
+
+def test_bucket_mixed_daily_and_drop_ceilings():
+    daily, drop = _bk("FRI_MON", target=100_000, notify="DAILY"), _bk("THU_SUN", target=200_000)
+    assert bucket_ceiling(daily) == DAILY_PRICE_CEILING_KRW and bucket_ceiling(drop) == 200_000
+    fm = _pgd("2027-01-15", "2027-01-18", 300_000)
+    ts_cheap, ts_dear = _pgd("2027-01-14", "2027-01-17", 150_000), _pgd("2027-01-07", "2027-01-10", 250_000)
+    # DAILY first (300k is in-ceiling for DAILY even though > its 100k target), DROP gets its <= 200k slot
+    got = select_bucket_slots([ts_dear, fm, ts_cheap], (drop, daily), _REF, DAILY_PRICE_CEILING_KRW, 2)
+    assert [d.price_krw for d in got] == [300_000, 150_000]
+    # DROP ceiling is the watch target: with only a 250k THU_SUN slot it is an above-target fallback (stage 2)
+    got = select_bucket_slots([ts_dear, fm], (daily, drop), _REF, 0, 2)
+    assert [d.price_krw for d in got] == [300_000, 250_000]
+
+
+def test_bucket_above_target_fallback_observes_and_nudges_never_drops(mem_db):
+    wid = _nudge_watch(mem_db, chat="fbk", target=150_000, day_pattern="FRI_MON", weekday_option="WEEKEND")
+    fm = _pgd("2027-01-15", "2027-01-18", 250_000)
+    eng, seen = _fallback_engine(_CHEAP_NON_FRI_MON[:5] + [fm])  # 5 cheaper <= target slots fill a legacy cap
+    sender = Recorder()
+    res = WatchCheckEngine(mem_db, make_live_quote_fetcher(eng), sender=sender,
+                           now_fn=kst_clock(2026, 12, 10, 12, 30)).run_once()
+    assert len(seen) == 1 and len(seen[0]) == 5 and seen[0][0] == 250_000
+    w = mem_db.get_travel_watch("fbk", "FUK")
+    assert w["last_seen_price_krw"] == 250_000
+    assert (res.nudge_count, res.triggered_count) == (1, 0)
+    assert all(e.get("kind") != "DROP" for e in res.events)
+    assert _kinds(mem_db, wid) == [("NUDGE", "SENT")]
+
+
+def test_bucket_overflow_never_expands_cap():
+    fridays = ["2027-01-08", "2027-02-05", "2027-03-05", "2027-04-09", "2027-05-07", "2027-06-04", "2027-07-09"]
+    pg = [_pgd(f, (date.fromisoformat(f) + timedelta(days=3)).isoformat(), 700_000 - i * 100_000)
+          for i, f in enumerate(fridays)]
+    buckets = tuple(_bk("FRI_MON", horizon=k, target=1_000_000) for k in range(1, 8))  # 7 distinct slots needed
+    got = select_bucket_slots(pg, buckets, _REF, 1_000_000, 5)
+    assert [d.price_krw for d in got] == [100_000, 200_000, 300_000, 400_000, 500_000]
+    eng, seen = _fallback_engine(pg)
+    make_live_quote_fetcher(eng)("FUK", None, 1_000_000,
+                                 WatchFetchSpec(12, "ANY", 9, required_buckets=buckets, reference_date=_REF))
+    assert len(seen) == 1 and len(seen[0]) == 5  # min(SSE_VERIFY_PER_CITY=5, sse_cap=9)
+
+
+def test_bucket_country_scope_sse_cap_one_preserved(mem_db):
+    seed_recipient(mem_db, "jp")
+    mem_db.upsert_travel_watch("jp", "@JP", 200_000, day_pattern="FRI_MON", watch_mode="FLEX", horizon_months=6,
+                               weekday_option="WEEKEND")
+    fetch = spec_fetcher_from({})
+    WatchCheckEngine(mem_db, fetch, sender=Recorder(), now_fn=kst_clock(2026, 12, 10, 12, 30)).run_once()
+    nrt = {c: s for c, s in fetch.calls}["NRT"]
+    assert nrt.sse_cap == 1 and nrt.reference_date == _REF
+    assert nrt.required_buckets == (_bk("FRI_MON", horizon=6, option="WEEKEND", target=200_000),)
+    eng, seen = _fallback_engine(_CHEAP_NON_FRI_MON + [_FRI_MON_300])
+    make_live_quote_fetcher(eng)("NRT", None, 200_000, _dc_replace(nrt, required_buckets=(
+        _bk("FRI_MON", target=200_000), _bk("THU_SUN", target=200_000, notify="DAILY"))))
+    assert seen == [[100_000]]  # DAILY THU_SUN bucket wins the single slot; FRI_MON cannot widen the cap
+
+
+def test_bucket_expired_deadline_makes_zero_sse_calls():
+    eng, seen = _fallback_engine(_CHEAP_NON_FRI_MON + [_FRI_MON_300])
+    spec = WatchFetchSpec(6, "ANY", 5, required_buckets=(_bk("FRI_MON"),), reference_date=_REF)
+    with patch("travel_brief.watch_engine.time.monotonic", _mono_seq(1000.0, 1000.0, 1e9)):
+        out = make_live_quote_fetcher(eng)("FUK", None, 200_000, spec)
+    assert seen == [] and eng.ensure_deals_sse_verified.call_count == 0
+    assert len(out) == 7 and all(d.data_source == "LIVE_PG" for d in out)
+
+
+def test_bucket_time_coverage_verify_all_still_sees_every_pg_slot():
+    pg = _CHEAP_NON_FRI_MON + [_FRI_MON_300, _pgd("2027-01-22", "2027-01-25", 900_000)]
+    eng, seen = _fallback_engine(pg)
+    spec = WatchFetchSpec(6, "ANY", 2, needs_time_coverage=True, price_ceiling_krw=400_000,
+                          required_buckets=(_bk("FRI_MON", target=400_000),), reference_date=_REF)
+    out = make_live_quote_fetcher(eng)("FUK", None, 400_000, spec)
+    assert seen[0] == [300_000, 100_000]  # capped bucket round: FRI_MON slot first, then cheapest filler
+    assert sorted(seen[1]) == [110_000, 120_000, 130_000, 135_000, 140_000]  # coverage round: rest <= ceiling
+    assert out.partial_coverage is False and len(out) == len(pg)  # full list returned, nothing truncated
+    assert {d.price_krw for d in out if d.data_source == "LIVE_PG"} == {900_000}
+
+
+def test_watch_fetch_spec_positional_compat_and_legacy_selection():
+    spec = WatchFetchSpec(12, "WEEKDAY", 1)
+    assert (spec.horizon_months, spec.weekday_option, spec.sse_cap) == (12, "WEEKDAY", 1)
+    assert (spec.needs_time_coverage, spec.price_ceiling_krw, spec.required_buckets, spec.reference_date) == (
+        False, None, (), None)
+    eng, seen = _fallback_engine(_CHEAP_NON_FRI_MON + [_FRI_MON_300])
+    make_live_quote_fetcher(eng)("FUK", None, 500_000, WatchFetchSpec(6, "ANY", 3))
+    assert seen == [[100_000, 110_000, 120_000]]  # no buckets -> unchanged price-only legacy selection

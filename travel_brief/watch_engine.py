@@ -92,6 +92,18 @@ WatchSender = Callable[[str, str, dict], tuple[str, Any, Optional[str]]]
 
 
 @dataclass(frozen=True)
+class WatchBucket:
+    """Full date-scope + ceiling filter of one FLEX watch, used to stratify the capped SSE slot selection so a
+    narrow pattern (e.g. FRI_MON) is never starved by cheaper slots that only other watches can use."""
+    day_pattern: str
+    horizon_months: int
+    include_peak: bool
+    weekday_option: str
+    target_price_krw: int
+    notify_mode: str
+
+
+@dataclass(frozen=True)
 class WatchFetchSpec:
     """Union search spec for every FLEX watch sharing one airport in a tick."""
     horizon_months: int = 6
@@ -100,6 +112,9 @@ class WatchFetchSpec:
     # Time-window watches: SSE-verify EVERY fresh price-graph slot under the ceiling (no `sse_cap` truncation).
     needs_time_coverage: bool = False
     price_ceiling_krw: Optional[int] = None
+    # Appended last so positional calls stay compatible. Empty -> legacy price-only slot selection.
+    required_buckets: tuple[WatchBucket, ...] = ()
+    reference_date: Optional[date] = None
 
 
 class WatchDeals(list):
@@ -404,6 +419,104 @@ def is_peak_deal(deal: FlightDeal) -> bool:
     return bool(FlightEngine.get_peak_holiday_info(dep, ret)[0])
 
 
+def watch_bucket(watch: dict[str, Any]) -> WatchBucket:
+    """Normalized bucket key of one FLEX watch (same filters `_filter_flex_dates` applies after the fetch)."""
+    raw_peak = watch.get("include_peak")
+    return WatchBucket(
+        day_pattern=str(watch.get("day_pattern") or "ANY").upper(),
+        horizon_months=int(watch.get("horizon_months") or 6),
+        include_peak=True if raw_peak is None else bool(int(raw_peak)),
+        weekday_option=normalize_weekday_option(watch.get("weekday_option") or "ANY"),
+        target_price_krw=int(watch["target_price_krw"]),
+        notify_mode=_notify_mode(watch),
+    )
+
+
+def bucket_ceiling(bucket: WatchBucket) -> int:
+    """DAILY briefs need the verified best fare even above target; DROP only cares about <= target."""
+    return DAILY_PRICE_CEILING_KRW if bucket.notify_mode == "DAILY" else int(bucket.target_price_krw)
+
+
+def deal_matches_bucket(deal: FlightDeal, bucket: WatchBucket, ref_date: date) -> bool:
+    return (
+        matches_day_pattern(deal, bucket.day_pattern)
+        and matches_weekday_option(deal, bucket.weekday_option)
+        and within_horizon(deal, ref_date, bucket.horizon_months)
+        and (bucket.include_peak or not is_peak_deal(deal))
+    )
+
+
+def _bucket_sort_fields(bucket: WatchBucket) -> tuple:
+    return (bucket.notify_mode, bucket.day_pattern, bucket.weekday_option, bucket.horizon_months,
+            bucket.include_peak, bucket.target_price_krw)
+
+
+def select_bucket_slots(
+    fresh_pg: list[FlightDeal], buckets: tuple[WatchBucket, ...], ref_date: date, max_target: int, cap: int,
+) -> list[FlightDeal]:
+    """Stratified (bucket-aware) SSE slot choice, never more than `cap` unique slots.
+    Stage 1: per bucket (priority order) the cheapest matching slot <= its ceiling (shared slots reused).
+    Stage 2: buckets with no in-ceiling slot get their cheapest above-ceiling slot (observation / NUDGE only;
+             the downstream DROP gate still blocks > target alerts).
+    Stage 3: remaining capacity -> cheapest unselected slots <= max_target (or the single cheapest overall when
+             nothing was selected at all)."""
+    if cap <= 0 or not fresh_pg:
+        return []
+    ordered = sorted(fresh_pg, key=lambda d: (d.price_krw, d.departure_date, d.return_date))
+    plans = []
+    for b in buckets:
+        ceil = bucket_ceiling(b)
+        matching = [d for d in ordered if deal_matches_bucket(d, b, ref_date)]
+        inside = [d for d in matching if d.price_krw <= ceil]
+        above = [d for d in matching if d.price_krw > ceil]
+        tier = 0 if inside else (1 if above else 2)
+        cheapest = (inside or above or [None])[0]
+        prio = (0 if b.notify_mode == "DAILY" else 1, tier,
+                cheapest.price_krw if cheapest is not None else 0, _bucket_sort_fields(b))
+        plans.append((prio, b, inside, above))
+    plans.sort(key=lambda p: p[0])
+
+    selected: list[FlightDeal] = []
+    keys: set[tuple[str, str]] = set()
+
+    def _key(d: FlightDeal) -> tuple[str, str]:
+        return (d.departure_date, d.return_date)
+
+    def _cover(cands: list[FlightDeal]) -> bool:
+        if not cands:
+            return False
+        if _key(cands[0]) in keys:
+            return True
+        if len(selected) < cap:
+            selected.append(cands[0])
+            keys.add(_key(cands[0]))
+            return True
+        return any(_key(d) in keys for d in cands)
+
+    uncovered = []
+    for _prio, b, inside, above in plans:  # Stage 1
+        if not _cover(inside):
+            uncovered.append((b, inside, above))
+    starved = 0
+    for b, inside, above in uncovered:  # Stage 2
+        if inside:
+            starved += 1  # had an in-ceiling slot but the cap was exhausted
+            continue
+        if above and not _cover(above):
+            starved += 1
+    if starved:
+        logger.info("[WATCH] %d bucket(s) of %d left without an SSE slot (cap=%d).", starved, len(buckets), cap)
+    for d in ordered:  # Stage 3
+        if len(selected) >= cap:
+            break
+        if d.price_krw <= max_target and _key(d) not in keys:
+            selected.append(d)
+            keys.add(_key(d))
+    if not selected:
+        selected = ordered[:1]
+    return selected
+
+
 def is_daily_window(kst_now: datetime) -> bool:
     return DAILY_WINDOW_START_HOUR <= kst_now.hour <= DAILY_WINDOW_END_HOUR
 
@@ -488,7 +601,9 @@ def make_live_quote_fetcher(engine: FlightEngine, sse_verify_top: int = SSE_VERI
     from travel_brief.naver_live import WATCH_COLLECTION_DEADLINE_SECONDS
 
     def _verify(code: str, custom: Optional[dict], deals: list[FlightDeal], max_target: int, cap: int,
-                deadline: Optional[float] = None) -> list[FlightDeal]:
+                deadline: Optional[float] = None, spec: Optional[WatchFetchSpec] = None) -> list[FlightDeal]:
+        """SSE-upgrades at most `cap` slots and always returns the FULL `deals` list (unselected slots untouched,
+        so the time-coverage `_verify_all()` pass still sees every LIVE_PG slot)."""
         if not getattr(engine, "live_naver", False) or cap <= 0:
             return deals
         if deadline is not None and time.monotonic() >= deadline:
@@ -497,11 +612,16 @@ def make_live_quote_fetcher(engine: FlightEngine, sse_verify_top: int = SSE_VERI
             (d for d in deals if d.data_source == "LIVE_PG" and d.freshness == "FRESH"),
             key=lambda d: d.price_krw,
         )
-        pg = [d for d in fresh_pg if d.price_krw <= max_target][:cap]
-        if not pg:
-            # Above-target observation fallback: SSE-verify only the single cheapest fresh PG slot so the
-            # watch's last_seen price still updates and NUDGE can fire. DROP stays gated by target downstream.
-            pg = fresh_pg[:1]
+        buckets = tuple(getattr(spec, "required_buckets", ()) or ()) if spec is not None else ()
+        if buckets:
+            ref_date = spec.reference_date or datetime.now(KST).date()
+            pg = select_bucket_slots(fresh_pg, buckets, ref_date, max_target, cap)
+        else:
+            pg = [d for d in fresh_pg if d.price_krw <= max_target][:cap]
+            if not pg:
+                # Above-target observation fallback: SSE-verify only the single cheapest fresh PG slot so the
+                # watch's last_seen price still updates and NUDGE can fire. DROP stays gated by target downstream.
+                pg = fresh_pg[:1]
         if not pg:
             return deals
         kwargs: dict[str, Any] = {}
@@ -590,7 +710,8 @@ def make_live_quote_fetcher(engine: FlightEngine, sse_verify_top: int = SSE_VERI
                 out.partial_coverage = True
                 return out
             return deals
-        verified = _verify(code, custom, deals, max_target, min(sse_verify_top, spec.sse_cap), deadline=deadline)
+        verified = _verify(code, custom, deals, max_target, min(sse_verify_top, spec.sse_cap), deadline=deadline,
+                           spec=spec)
         if not coverage:
             return verified
         ceiling = int(spec.price_ceiling_krw or max_target)
@@ -747,12 +868,18 @@ class WatchCheckEngine:
                     ceiling = DAILY_PRICE_CEILING_KRW
                 else:
                     ceiling = max(int(w["target_price_krw"]) for w in timed)
+            # Time-filtered watches are covered by the uncapped `_verify_all()` sweep; only the others need a
+            # dedicated bucket in the capped selection.
+            buckets = tuple(sorted({watch_bucket(w) for w in city_watches if not has_time_filter(w)},
+                                   key=_bucket_sort_fields))
             spec = WatchFetchSpec(
                 horizon_months=max(int(w.get("horizon_months") or 6) for w in city_watches),
                 weekday_option=union_weekday_option([w.get("weekday_option") or "ANY" for w in city_watches]),
                 sse_cap=SSE_VERIFY_PER_CITY if city_scoped else COUNTRY_SSE_VERIFY_PER_AIRPORT,
                 needs_time_coverage=bool(timed),
                 price_ceiling_krw=ceiling,
+                required_buckets=buckets,
+                reference_date=today,
             )
             try:
                 raw = self._call_quote_fetcher(code, custom, max_target, spec)
