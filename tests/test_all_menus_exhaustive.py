@@ -131,11 +131,33 @@ class ExhaustivePortalBotMenuTests(unittest.TestCase):
         buttons = [b for row in markup["inline_keyboard"] for b in row]
         self.assertTrue(any("url" in b for b in buttons), "active subscriber must get a direct entry button")
         cbs = [b["callback_data"] for b in buttons if "callback_data" in b]
-        self.assertEqual(cbs, ["nav:subs", "nav:tiers", "support:home", "nav:help"])
+        self.assertEqual(cbs, ["nav:subs", "cat:home", "nav:tiers", "support:home", "nav:help"])
+        self.assertTrue(any(b.get("text") == "📋 내 구독 (1)" for b in buttons))
         for cb_data in cbs:
             self.client.reset_mock()
             self._cq(cb_data)
             self.client.edit_message_text.assert_called_once()
+
+    def test_subscription_center_and_category_home_buttons_are_routable(self):
+        """Every callback on the role-split subscription center / dynamic category home renders a screen."""
+        self.db.subscribe(self.user_id, BotServiceType.BRIEF)
+        subs = self.db.get_user_subscriptions(self.user_id)
+        for _, markup in (render_subscription_view(self.user, subs), render_category_home_view()):
+            cbs = [b["callback_data"] for row in markup["inline_keyboard"] for b in row if "callback_data" in b]
+            for cb_data in cbs:
+                if cb_data.startswith("sub:"):
+                    continue  # subscription mutations are covered by lifecycle tests
+                self.client.reset_mock()
+                self._cq(cb_data)
+                self.client.edit_message_text.assert_called_once()
+
+        # Stale `sub:ask_sub:<bot>:subs` from an old message renders the exceptional confirm row
+        self.client.reset_mock()
+        self._cq("sub:ask_sub:travel_bot:subs")
+        markup = self.client.edit_message_text.call_args[1]["reply_markup"]
+        cbs = [b.get("callback_data") for row in markup["inline_keyboard"] for b in row]
+        self.assertIn("sub:do_sub:travel_bot:subs", cbs)
+        self.assertIn("sub:cancel_sub:subs", cbs)
 
     def test_stale_sub_locked_and_gate_callbacks_still_handled(self):
         """Old chat messages may still carry `sub:locked:` / `gate:` buttons: handlers must stay intact."""

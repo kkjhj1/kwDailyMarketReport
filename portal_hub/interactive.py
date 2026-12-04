@@ -183,6 +183,17 @@ def _safe_edit_or_send(
 # Screen Renderers
 # ============================================================
 
+# Max direct-entry URL buttons on the main hub (2 rows x 2 columns).
+MAIN_MENU_ENTRY_MAX = 4
+
+# Short 360px-safe 2-column labels for the category home keyboard (core text <= 7 chars).
+_CATEGORY_BUTTON_PREFIX: dict[BotCategory, str] = {
+    BotCategory.FINANCE: "💰 금융",
+    BotCategory.EDU: "🎓 교육",
+    BotCategory.LIFE: "✈️ 여가",
+    BotCategory.BIZ: "💼 업무",
+}
+
 def render_main_menu(
     user: UserProfile, subs: Optional[dict[BotServiceType, bool]] = None
 ) -> tuple[str, dict[str, Any]]:
@@ -217,11 +228,19 @@ def render_main_menu(
         b = active_public[0]
         keyboard.append([{"text": f"🚀 {b.short_name} 바로가기", "url": _bot_deep_link(b)}])
     elif active_public:
-        entry_btns = [{"text": f"🚀 {_short_chip(b)} 입장", "url": _bot_deep_link(b)} for b in active_public]
+        # Direct-entry URL buttons are capped so the hub stays compact as the bot lineup grows.
+        entry_btns = [
+            {"text": f"🚀 {_short_chip(b)} 입장", "url": _bot_deep_link(b)}
+            for b in active_public[:MAIN_MENU_ENTRY_MAX]
+        ]
         keyboard.extend(entry_btns[i:i + 2] for i in range(0, len(entry_btns), 2))
 
+    subs_btn_text = f"📋 내 구독 ({len(active_public)})" if subs is not None else "📋 내 구독"
     keyboard.extend([
-        [{"text": "📋 봇 둘러보기 · 구독", "callback_data": "nav:subs"}],
+        [
+            {"text": subs_btn_text, "callback_data": "nav:subs"},
+            {"text": "📂 봇 찾기", "callback_data": "cat:home"},
+        ],
         [{"text": "💎 등급 혜택", "callback_data": "nav:tiers"}],
         [
             {"text": "💬 고객센터", "callback_data": "support:home"},
@@ -258,12 +277,23 @@ def render_subscription_view(
             f"<i>아래 [✅ 구독 확정] 또는 [↩️ 취소]를 선택해 주세요.</i>\n"
         )
 
-    public_bots = [b for b in BotServiceType if b.is_public]
+    # Role split: this screen manages ONLY current subscriptions; discovery lives in `cat:home` / `cat:all`.
+    subscribed_public = [b for b in BotServiceType if b.is_public and subs.get(b, False)]
+    # Stale `sub:ask_sub:<bot>:subs` buttons from old messages still get a working confirm row.
+    pending_sub_bot = next(
+        (b for b in BotServiceType if b.value == confirming_sub_bot_id and b.is_public), None
+    )
+    if pending_sub_bot in subscribed_public:
+        pending_sub_bot = None
+
     bot_lines = []
-    for i, b in enumerate(public_bots, 1):
-        status_chip = "[🟢 구독중]" if subs.get(b, False) else "[⚪ 미구독]"
-        bot_lines.append(f"<b>{i}. {b.icon} {html.escape(b.short_name)}</b> {status_chip}")
+    for i, b in enumerate(subscribed_public, 1):
+        bot_lines.append(f"<b>{i}. {b.icon} {html.escape(b.short_name)}</b> [🟢 구독중]")
         bot_lines.append(f"   • {html.escape(b.one_line_desc)}")
+    if not subscribed_public and not (confirming_bot_id or confirming_sub_bot_id):
+        bot_lines.append(
+            "<i>아직 구독 중인 봇이 없습니다.\n아래 [📂 봇 찾기]에서 관심 분야를 탐색해 보세요!</i>"
+        )
     bot_block = "\n".join(bot_lines)
 
     text = (
@@ -279,23 +309,25 @@ def render_subscription_view(
     )
 
     keyboard = []
-    for bot in public_bots:
-        is_subbed = subs.get(bot, False)
-
+    for bot in subscribed_public:
         if confirming_bot_id == bot.value:
             keyboard.append([
                 {"text": "🔴 해지 확정", "callback_data": f"sub:do_unsub:{bot.value}:subs"},
                 {"text": "↩️ 취소", "callback_data": "sub:cancel_unsub:subs"},
             ])
-        elif confirming_sub_bot_id == bot.value:
-            keyboard.append([
-                {"text": "✅ 구독 확정", "callback_data": f"sub:do_sub:{bot.value}:subs"},
-                {"text": "↩️ 취소", "callback_data": "sub:cancel_sub:subs"},
-            ])
         else:
-            keyboard.append(_bot_action_row(bot, is_subbed, "subs"))
+            keyboard.append(_bot_action_row(bot, True, "subs"))
+    if pending_sub_bot is not None:
+        keyboard.append([
+            {"text": "✅ 구독 확정", "callback_data": f"sub:do_sub:{pending_sub_bot.value}:subs"},
+            {"text": "↩️ 취소", "callback_data": "sub:cancel_sub:subs"},
+        ])
 
     keyboard.extend([
+        [
+            {"text": "📂 봇 찾기", "callback_data": "cat:home"},
+            {"text": "📋 전체 봇", "callback_data": "cat:all"},
+        ],
         [
             {"text": "💎 등급 혜택", "callback_data": "nav:tiers"},
             {"text": "💬 고객센터", "callback_data": "support:home"},
@@ -377,42 +409,46 @@ def render_category_view(
 
 
 def render_category_home_view() -> tuple[str, dict[str, Any]]:
-    """Renders all categories overview."""
+    """Renders all categories overview with public-bot counts computed from the live bot registry."""
+    lines = []
+    cat_buttons = []
+    for cat in BotCategory:
+        cat_bots = [b for b in BotServiceType if b.is_public and b.category == cat]
+        names = ", ".join(html.escape(b.short_name) for b in cat_bots) if cat_bots else "준비중"
+        lines.append(f"• <b>{html.escape(cat.title)}</b> ({names})")
+        prefix = _CATEGORY_BUTTON_PREFIX.get(cat, cat.title)
+        label = f"{prefix} ({len(cat_bots)})" if cat_bots else f"{prefix} (준비)"
+        cat_buttons.append({"text": label, "callback_data": f"cat:view:{cat.value}"})
+
     text = (
         f"📂 <b>전체 카테고리 탐색</b>\n"
         f"{TG_DIVIDER}\n"
         f"원하시는 분야를 선택하시면 세부 봇 목록을 확인하실 수 있습니다.\n\n"
-        f"• 💰 <b>금융 / 재테크</b>: 글로벌 시황, 증시, 환율, 아파트 청약 등 (시황, 청약)\n"
-        f"• 🎓 <b>교육 / 입시</b>: 대입 To-Do, 입시 설명회 요약 등 (입시)\n"
-        f"• ✈️ <b>라이프 / 여가</b>: 특가 항공권, 주말 나들이·육아 등 (여행, 키즈)\n"
-        f"• 💼 <b>업무 / 생산성</b>: 뉴스 클리핑, 생산성 도구 등 (준비중)\n"
-        f"{TG_DIVIDER}"
+        + "\n".join(lines)
+        + f"\n{TG_DIVIDER}"
     )
-    keyboard = [
-        [
-            {"text": "💰 금융/재테크", "callback_data": "cat:view:FINANCE"},
-            {"text": "🎓 교육/입시", "callback_data": "cat:view:EDU"},
-        ],
-        [
-            {"text": "✈️ 라이프/여가", "callback_data": "cat:view:LIFE"},
-            {"text": "💼 업무/생산성", "callback_data": "cat:view:BIZ"},
-        ],
+    keyboard = [cat_buttons[i:i + 2] for i in range(0, len(cat_buttons), 2)]
+    keyboard.extend([
         [
             {"text": "📋 전체 봇 둘러보기", "callback_data": "cat:all"},
         ],
         [
             {"text": NAV_HOME, "callback_data": "nav:main"},
         ],
-    ]
+    ])
     return text, {"inline_keyboard": keyboard}
 
 
-CATALOG_ALL_ORDER = (
-    BotServiceType.BRIEF,
-    BotServiceType.TRAVEL,
-    BotServiceType.KIDS,
-    BotServiceType.ADMISSION,
-    BotServiceType.CHUNGYAK,
+# Canonical catalog order (NOT enum order), filtered so hidden bots never surface.
+CATALOG_ALL_ORDER = tuple(
+    b for b in (
+        BotServiceType.BRIEF,
+        BotServiceType.TRAVEL,
+        BotServiceType.KIDS,
+        BotServiceType.ADMISSION,
+        BotServiceType.CHUNGYAK,
+    )
+    if b.is_public
 )
 
 CALLBACK_DATA_MAX_BYTES = 64

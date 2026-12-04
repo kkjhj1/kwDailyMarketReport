@@ -117,9 +117,9 @@ class PortalHubUnitTests(unittest.TestCase):
                 self.assertNotIn(name, text, f"{key} leaks {name}")
             self.assertNotIn("6대", text, key)
         self.assertIn("준비중", views["cat_home"])  # BIZ is still a placeholder category
-        self.assertIn("(여행, 키즈)", views["cat_home"])
-        self.assertIn("(입시)", views["cat_home"])
-        self.assertIn("(시황, 청약)", views["cat_home"])
+        self.assertIn("(여행 특가, 키즈 나침반)", views["cat_home"])
+        self.assertIn("(입시 정보)", views["cat_home"])
+        self.assertIn("(시황 브리핑, 청약 알림)", views["cat_home"])
         self.assertIn("전체 봇 한눈에 보기", views["catalog"])
         for name in ("입시 정보", "청약 알림"):
             self.assertIn(name, views["catalog"])
@@ -837,9 +837,14 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         user = UserProfile(user_id=1, chat_id=1, first_name="t")
         subs = {b: False for b in BotServiceType}
         self.assertIn("cat:all", [b.get("callback_data") for b in _all_buttons(render_category_home_view()[1])])
-        self.assertNotIn("cat:all", [b.get("callback_data") for b in _all_buttons(render_subscription_view(user, subs)[1])])
-        # Main menu consolidates catalog + subs into a single `nav:subs` entry
-        self.assertIn("nav:subs", [b.get("callback_data") for b in _all_buttons(render_main_menu(user)[1])])
+        # Subscription center links out to discovery (category home + full catalog)
+        sub_cbs = [b.get("callback_data") for b in _all_buttons(render_subscription_view(user, subs)[1])]
+        self.assertIn("cat:all", sub_cbs)
+        self.assertIn("cat:home", sub_cbs)
+        # Main menu splits roles: `nav:subs` (my subscriptions) + `cat:home` (discovery)
+        main_cbs = [b.get("callback_data") for b in _all_buttons(render_main_menu(user)[1])]
+        self.assertIn("nav:subs", main_cbs)
+        self.assertIn("cat:home", main_cbs)
 
     def test_legacy_catalog_and_category_routes_still_work(self):
         for data, marker in (
@@ -988,44 +993,73 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         self.assertEqual([b["text"] for b in rows[0]], ["🚀 시황 입장", "🚀 여행 입장"])
         self.assertTrue(all(b["url"].startswith("https://t.me/") for b in rows[0]))
         self.assertTrue(all("callback_data" not in b for b in rows[0]))
-        self.assertEqual(rows[1], [{"text": "📋 봇 둘러보기 · 구독", "callback_data": "nav:subs"}])
-        self.assertEqual(rows[2][0]["callback_data"], "nav:tiers")
+        self.assertEqual(rows[1], [
+            {"text": "📋 내 구독 (2)", "callback_data": "nav:subs"},
+            {"text": "📂 봇 찾기", "callback_data": "cat:home"},
+        ])
+        self.assertEqual(rows[2], [{"text": "💎 등급 혜택", "callback_data": "nav:tiers"}])
         self.assertEqual(rows[3][0]["callback_data"], "support:home")
         self.assertEqual(rows[3][1]["callback_data"], "nav:help")
         self.assertEqual(len(rows), 4)
         cbs = [b.get("callback_data") for b in _all_buttons(markup)]
-        self.assertNotIn("cat:all", cbs, "catalog/subs duplicates must be consolidated into nav:subs")
+        self.assertNotIn("cat:all", cbs, "full catalog is reached via 봇 찾기 / 내 구독, not the hub")
 
     def test_main_menu_entry_buttons_by_active_count(self):
         user = UserProfile(user_id=1, chat_id=1, first_name="테스터", tier=UserTier.BLACK)
-        # 0 active -> no URL entry buttons, first row is the consolidated nav:subs
-        none_subs = {b: False for b in BotServiceType}
-        _, m0 = render_main_menu(user, none_subs)
-        self.assertFalse(any("url" in b for b in _all_buttons(m0)))
-        self.assertEqual(m0["inline_keyboard"][0][0]["callback_data"], "nav:subs")
-        # 1 active -> single full-width `바로가기`
-        one = dict(none_subs, **{BotServiceType.KIDS: True})
-        _, m1 = render_main_menu(user, one)
-        self.assertEqual(len(m1["inline_keyboard"][0]), 1)
-        self.assertEqual(m1["inline_keyboard"][0][0]["text"], "🚀 키즈 나침반 바로가기")
-        self.assertIn("url", m1["inline_keyboard"][0][0])
-        # 3 active -> 2 + 1 compact entry rows
+        public_enum_order = [b for b in BotServiceType if b.is_public]
+        hidden = [b for b in BotServiceType if not b.is_public]
+        self.assertTrue(hidden)
+        role_rows = lambda n: [  # noqa: E731
+            [{"text": f"📋 내 구독 ({n})", "callback_data": "nav:subs"},
+             {"text": "📂 봇 찾기", "callback_data": "cat:home"}],
+            [{"text": "💎 등급 혜택", "callback_data": "nav:tiers"}],
+            [{"text": "💬 고객센터", "callback_data": "support:home"},
+             {"text": "❓ 이용안내", "callback_data": "nav:help"}],
+        ]
+        expected_entry_shape = {0: [], 1: [1], 2: [2], 3: [2, 1], 4: [2, 2], 5: [2, 2]}
+        for n in range(0, 6):
+            active = public_enum_order[:n]
+            # Hidden bots are always mixed in as "subscribed" and must never count or surface
+            subs = {b: (b in active or b in hidden) for b in BotServiceType}
+            text, markup = render_main_menu(user, subs)
+            rows = markup["inline_keyboard"]
+            url_btns = [b for b in _all_buttons(markup) if "url" in b]
+            with self.subTest(active=n):
+                self.assertLessEqual(len(url_btns), 4)
+                self.assertEqual(len(url_btns), min(n, 4))
+                n_entry_rows = len(expected_entry_shape[n])
+                self.assertEqual([len(r) for r in rows[:n_entry_rows]], expected_entry_shape[n])
+                self.assertEqual(rows[n_entry_rows:], role_rows(n))
+                cbs = [b.get("callback_data") for b in _all_buttons(markup)]
+                self.assertIn("nav:subs", cbs)
+                self.assertIn("cat:home", cbs)
+                for h in hidden:
+                    self.assertNotIn(h.short_name, text)
+                    self.assertFalse(any(h.short_name.split()[0] in b["text"] for b in url_btns))
+                if n == 1:
+                    self.assertEqual(rows[0][0]["text"], f"🚀 {active[0].short_name} 바로가기")
+                elif n >= 2:
+                    self.assertEqual(
+                        [b["text"] for b in url_btns],
+                        [f"🚀 {b.short_name.split()[0]} 입장" for b in active[:4]],
+                    )
+                if n == 5:
+                    fifth = active[4]
+                    self.assertFalse(any(b["url"] == fifth.get_start_link() for b in url_btns))
+                    self.assertFalse(any(fifth.short_name.split()[0] in b["text"] for b in url_btns))
+                    self.assertIn("내 활성 구독 (5개)", text)
+
+        # 3 active (explicit) -> 2 + 1 compact entry rows
         three = {b: b in (BotServiceType.BRIEF, BotServiceType.TRAVEL, BotServiceType.KIDS) for b in BotServiceType}
-        _, m3 = render_main_menu(user, three)
-        rows = m3["inline_keyboard"]
-        self.assertEqual([len(rows[0]), len(rows[1])], [2, 1])
+        rows = render_main_menu(user, three)[1]["inline_keyboard"]
         self.assertEqual([b["text"] for b in rows[0] + rows[1]], ["🚀 시황 입장", "🚀 여행 입장", "🚀 키즈 입장"])
-        # all 5 public active -> 2 + 2 + 1 compact entry rows, all URL buttons
-        five = {b: b.is_public for b in BotServiceType}
-        _, m5 = render_main_menu(user, five)
-        rows = m5["inline_keyboard"]
-        self.assertEqual([len(rows[0]), len(rows[1]), len(rows[2])], [2, 2, 1])
-        self.assertTrue(all("url" in b for b in rows[0] + rows[1] + rows[2]))
-        self.assertEqual(rows[3], [{"text": "📋 봇 둘러보기 · 구독", "callback_data": "nav:subs"}])
-        # Hidden (non-public) bots never get an entry button
+        # Hidden-only subscriptions -> no URL entry, count 0
         hidden_only = {b: not b.is_public for b in BotServiceType}
         _, mh = render_main_menu(user, hidden_only)
         self.assertFalse(any("url" in b for b in _all_buttons(mh)))
+        self.assertEqual(mh["inline_keyboard"][0][0]["text"], "📋 내 구독 (0)")
+        # No subs dict -> count-less label
+        self.assertEqual(render_main_menu(user)[1]["inline_keyboard"][0][0]["text"], "📋 내 구독")
 
     def test_subscribe_onboarding_view_schedule_and_cta_notice(self):
         from portal_hub.interactive import render_subscribe_onboarding_view
@@ -1109,8 +1143,11 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
         subs[BotServiceType.BRIEF] = True
         others = [b for b in BotServiceType if b.is_public and b != BotServiceType.BRIEF]
 
+        # Subscription center lists ONLY subscribed bots (no subscribe CTAs for others)
         _, m_subs = render_subscription_view(user, subs)
-        self._assert_locked_and_open(m_subs, BotServiceType.BRIEF, others)
+        self._assert_locked_and_open(m_subs, BotServiceType.BRIEF, [])
+        for b in others:
+            self.assertEqual(self._bot_rows(m_subs, b), [], b.value)
 
         _, m_all = render_catalog_all_view(user, subs)
         self._assert_locked_and_open(m_all, BotServiceType.BRIEF, others)
@@ -1135,11 +1172,21 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
         text, markup = render_subscription_view(user, subs)
         public = [b for b in BotServiceType if b.is_public]
         for b in public:
-            self.assertIn(html.escape(b.one_line_desc), text)
+            if b == BotServiceType.TRAVEL:
+                self.assertIn(html.escape(b.one_line_desc), text)
+            else:
+                self.assertNotIn(html.escape(b.short_name), text)
         self.assertEqual(text.count("[🟢 구독중]"), 1)
-        self.assertEqual(text.count("[⚪ 미구독]"), len(public) - 1)
+        self.assertEqual(text.count("[⚪ 미구독]"), 0)
+        self.assertNotIn("아직 구독 중인 봇이 없습니다", text)
         self.assertNotIn("<b>x</b>", text)
         rows = markup["inline_keyboard"]
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[0][0]["text"], "🚀 여행 입장")
+        self.assertEqual(rows[-3], [
+            {"text": "📂 봇 찾기", "callback_data": "cat:home"},
+            {"text": "📋 전체 봇", "callback_data": "cat:all"},
+        ])
         self.assertEqual(rows[-2], [
             {"text": "💎 등급 혜택", "callback_data": "nav:tiers"},
             {"text": "💬 고객센터", "callback_data": "support:home"},
@@ -1148,6 +1195,131 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
         self.assertNotIn("📂 카테고리", [b["text"] for b in _all_buttons(markup)])
         self.assertLessEqual(len(text), 3500)
         self.assertLessEqual(_visible_len(text), 1800)
+
+    def test_subscription_view_empty_state(self):
+        user = UserProfile(user_id=1, chat_id=1, first_name="t")
+        subs = {b: False for b in BotServiceType}
+        subs[BotServiceType.SILVER] = True  # hidden subscription never surfaces
+        text, markup = render_subscription_view(user, subs)
+        self.assertIn(
+            "<i>아직 구독 중인 봇이 없습니다.\n아래 [📂 봇 찾기]에서 관심 분야를 탐색해 보세요!</i>", text
+        )
+        self.assertNotIn("[🟢 구독중]", text)
+        self.assertNotIn(BotServiceType.SILVER.short_name, text)
+        self.assertEqual(markup["inline_keyboard"], [
+            [{"text": "📂 봇 찾기", "callback_data": "cat:home"},
+             {"text": "📋 전체 봇", "callback_data": "cat:all"}],
+            [{"text": "💎 등급 혜택", "callback_data": "nav:tiers"},
+             {"text": "💬 고객센터", "callback_data": "support:home"}],
+            [{"text": "🏠 홈", "callback_data": "nav:main"}],
+        ])
+        self.assertFalse(any("url" in b for b in _all_buttons(markup)))
+
+    def test_subscription_view_stale_ask_sub_renders_exceptional_confirm_row(self):
+        user = UserProfile(user_id=1, chat_id=1, first_name="t", tier=UserTier.GREEN)
+        subs = {b: False for b in BotServiceType}
+        subs[BotServiceType.BRIEF] = True
+
+        # Un-subscribed public bot -> one confirm row appended after subscribed rows
+        text, markup = render_subscription_view(user, subs, confirming_sub_bot_id="kids_bot")
+        self.assertIn("[키즈 나침반] 알림을 구독하시겠습니까", text)
+        self.assertNotIn("아직 구독 중인 봇이 없습니다", text)
+        rows = markup["inline_keyboard"]
+        self.assertEqual(rows[0][0]["text"], "🚀 시황 입장")
+        self.assertEqual(rows[1], [
+            {"text": "✅ 구독 확정", "callback_data": "sub:do_sub:kids_bot:subs"},
+            {"text": "↩️ 취소", "callback_data": "sub:cancel_sub:subs"},
+        ])
+        cbs = [b.get("callback_data") for b in _all_buttons(markup)]
+        self.assertEqual(sum(1 for cb in cbs if cb and cb.startswith("sub:do_sub:")), 1)
+
+        # Works from the empty state as well
+        none_subs = {b: False for b in BotServiceType}
+        _, m_empty = render_subscription_view(user, none_subs, confirming_sub_bot_id="travel_bot")
+        self.assertEqual(m_empty["inline_keyboard"][0], [
+            {"text": "✅ 구독 확정", "callback_data": "sub:do_sub:travel_bot:subs"},
+            {"text": "↩️ 취소", "callback_data": "sub:cancel_sub:subs"},
+        ])
+
+        # Hidden, unknown, or already-subscribed targets get no confirm row
+        for target in ("silver_bot", "nope_bot", "brief_bot"):
+            _, m = render_subscription_view(user, subs, confirming_sub_bot_id=target)
+            cbs = [b.get("callback_data") or "" for b in _all_buttons(m)]
+            self.assertFalse(any(cb.startswith("sub:do_sub:") for cb in cbs), target)
+
+        # Unsubscribe confirm still replaces the subscribed bot's row in place
+        _, m_unsub = render_subscription_view(user, subs, confirming_bot_id="brief_bot")
+        self.assertEqual(m_unsub["inline_keyboard"][0], [
+            {"text": "🔴 해지 확정", "callback_data": "sub:do_unsub:brief_bot:subs"},
+            {"text": "↩️ 취소", "callback_data": "sub:cancel_unsub:subs"},
+        ])
+
+    def test_category_home_dynamic_counts(self):
+        text, markup = render_category_home_view()
+        rows = markup["inline_keyboard"]
+        self.assertEqual(rows[0], [
+            {"text": "💰 금융 (2)", "callback_data": "cat:view:FINANCE"},
+            {"text": "🎓 교육 (1)", "callback_data": "cat:view:EDU"},
+        ])
+        self.assertEqual(rows[1], [
+            {"text": "✈️ 여가 (2)", "callback_data": "cat:view:LIFE"},
+            {"text": "💼 업무 (준비)", "callback_data": "cat:view:BIZ"},
+        ])
+        cbs = [b.get("callback_data") for b in _all_buttons(markup)]
+        self.assertIn("cat:all", cbs)
+        self.assertEqual(cbs[-1], "nav:main")
+        for cat in BotCategory:
+            self.assertIn(html.escape(cat.title), text)
+            cat_bots = [b for b in BotServiceType if b.is_public and b.category == cat]
+            for b in cat_bots:
+                self.assertIn(html.escape(b.short_name), text)
+        self.assertIn("(준비중)", text)
+        for b in BotServiceType:
+            if not b.is_public:
+                self.assertNotIn(b.short_name, text)
+
+    def test_catalog_all_order_is_canonical_and_public_only(self):
+        from portal_hub.interactive import CATALOG_ALL_ORDER
+        self.assertEqual(CATALOG_ALL_ORDER, (
+            BotServiceType.BRIEF, BotServiceType.TRAVEL, BotServiceType.KIDS,
+            BotServiceType.ADMISSION, BotServiceType.CHUNGYAK,
+        ))
+        self.assertTrue(all(b.is_public for b in CATALOG_ALL_ORDER))
+
+    def test_all_screens_360px_and_64byte_callback_rules(self):
+        from portal_hub.interactive import (
+            render_inquiry_prompt_view,
+            render_support_center_view,
+            render_upgrade_request_view,
+        )
+        user = UserProfile(user_id=1, chat_id=1, first_name="테스터", tier=UserTier.BLACK)
+        public = [b for b in BotServiceType if b.is_public]
+        sub_sets = [
+            {b: False for b in BotServiceType},
+            {b: b == BotServiceType.BRIEF for b in BotServiceType},
+            {b: True for b in BotServiceType},
+        ]
+        views = [render_category_home_view(), render_tier_benefits_view(user), render_help_view(),
+                 render_support_center_view(user), render_upgrade_request_view(user),
+                 render_inquiry_prompt_view(user)]
+        for subs in sub_sets:
+            views.append(render_main_menu(user, subs))
+            views.append(render_subscription_view(user, subs))
+            views.append(render_catalog_all_view(user, subs))
+            for b in public:
+                views.append(render_subscription_view(user, subs, confirming_bot_id=b.value))
+                views.append(render_subscription_view(user, subs, confirming_sub_bot_id=b.value))
+            for cat in BotCategory:
+                views.append(render_category_view(cat, user, subs))
+        for _, markup in views:
+            for row in markup["inline_keyboard"]:
+                for btn in row:
+                    cb = btn.get("callback_data")
+                    if cb is not None:
+                        self.assertLessEqual(len(cb.encode("utf-8")), 64, cb)
+                    if len(row) >= 2:
+                        core = re.findall(r"[가-힣A-Za-z0-9/]", btn["text"])
+                        self.assertLessEqual(len(core), 7, btn["text"])
 
     def test_confirm_banners_escape_unknown_target_name(self):
         user = UserProfile(user_id=1, chat_id=1, first_name="t")
