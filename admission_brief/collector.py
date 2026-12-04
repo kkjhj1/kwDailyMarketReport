@@ -55,6 +55,8 @@ MOE_TITLE_KEYWORDS = (
 OFFICIAL_NEGATIVE_KEYWORDS = (
     "기상", "지진", "부정행위", "임용", "평가위원", "강사 인력풀",
     "수당지급", "입법예고", "합격 취소", "대안교육기관 등록",
+    # Staff/admin-only notices (proctors, teacher training, inspectors, surveys).
+    "감독관", "서한문", "연수", "장학사", "교원", "교직원", "실태조사",
 )
 
 
@@ -70,6 +72,16 @@ def is_excluded_official_title(title: str) -> bool:
     """True when an official post title hits a parent-irrelevant negative keyword."""
     normalized = _normalize_title(title)
     return any(kw in normalized for kw in _NEGATIVE_NORMALIZED)
+
+
+def _infer_event_category(title: str, default: EventCategory) -> EventCategory:
+    """Deterministic title-based category: expo/consulting → EXPO, seminar/lecture → SEMINAR."""
+    normalized = _normalize_title(title)
+    if "박람회" in normalized or "상담" in normalized:
+        return EventCategory.EXPO
+    if "세미나" in normalized or "특강" in normalized:
+        return EventCategory.SEMINAR
+    return default
 
 _ROW_RE = re.compile(r"<tr\b[^>]*>(.*?)</tr\s*>", re.IGNORECASE | re.DOTALL)
 _LI_RE = re.compile(r"<li\b[^>]*>(.*?)</li\s*>", re.IGNORECASE | re.DOTALL)
@@ -321,7 +333,7 @@ class AdmissionCollector:
                     expires_at=expires_at,
                     grade=default_grade,
                     region=TargetRegion.SEOUL,
-                    category=default_category,
+                    category=_infer_event_category(title, default_category),
                     event_type=BriefingType.BRIEFING_RECAP,
                 )
             )
@@ -396,7 +408,7 @@ class AdmissionCollector:
                     expires_at=expires_at,
                     grade=TargetGrade.ALL,
                     region=TargetRegion.ALL,
-                    category=EventCategory.BRIEFING,
+                    category=_infer_event_category(title, EventCategory.BRIEFING),
                     event_type=BriefingType.POLICY_TRANSLATE,
                 )
             )

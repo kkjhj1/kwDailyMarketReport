@@ -13,6 +13,8 @@ from admission_brief.collector import (
     SEN_DETAIL_URL,
     SEN_LIST_URL,
     AdmissionCollector,
+    _infer_event_category,
+    is_excluded_official_title,
     is_official_url,
 )
 from admission_brief.models import (
@@ -393,3 +395,83 @@ def test_collector_credibility_gate_is_70():
     assert collector._process_raw_post(post) is None
     curator.score_credibility.return_value = 70
     assert collector._process_raw_post(post) is not None
+
+
+# ----------------------------------------------------------------------
+# Staff-notice negative filter & title-based category inference
+# ----------------------------------------------------------------------
+_STAFF_TITLE = "2027학년도 수능감독관에게 보내는 국무총리 서한문"
+
+
+def _sen_rows_html(rows):
+    body = "".join(
+        f'<tr><td>{i}</td><td><a href="/user/bbs/BD_selectBbs.do?q_bbsSn=1069&amp;q_bbsDocNo={doc}">{title}</a></td>'
+        f"<td>2026-11-20</td></tr>"
+        for i, (doc, title) in enumerate(rows, 1)
+    )
+    return f"<table><tbody>{body}</tbody></table>".encode("utf-8")
+
+
+def _moe_rows_html(rows):
+    body = "".join(
+        f"<tr><td>{seq}</td><td><a href=\"#\" onclick=\"goView('294','{seq}')\">{title}</a></td>"
+        f"<td>대입정책과</td><td>2026-11-20</td></tr>"
+        for seq, title in rows
+    )
+    return f"<html><body><table><tbody>{body}</tbody></table></body></html>".encode("utf-8")
+
+
+def test_staff_only_notice_is_excluded():
+    assert is_excluded_official_title(_STAFF_TITLE)
+    for title in ("교원 연수 안내", "장학사 선발 공고", "교직원 실태조사 실시"):
+        assert is_excluded_official_title(title), title
+    assert not is_excluded_official_title("2027 정시 대입 설명회 안내")
+
+    sen_rows = [("20261120000000001", _STAFF_TITLE), ("20261120000000002", "2027 대입 설명회 안내")]
+    moe_rows = [("83101", _STAFF_TITLE), ("83102", "2027학년도 수능 성적 통지 안내")]
+    collector, _ = make_collector({
+        SEN_1069_URL: (_sen_rows_html(sen_rows), "utf-8"),
+        MOE_URL: (_moe_rows_html(moe_rows), "utf-8"),
+    })
+    sen = collector.collect_sen_board("1069", TargetGrade.HIGH_3_N, EventCategory.BRIEFING, now_kst=NOW)
+    moe = collector.collect_moe_press("294", now_kst=NOW)
+    assert [e.event_id for e in sen] == ["sen_1069_20261120000000002"]
+    assert [e.event_id for e in moe] == ["moe_294_83102"]
+
+
+def test_infer_event_category_mapping():
+    assert _infer_event_category("2027 대입 박람회 개최", EventCategory.BRIEFING) == EventCategory.EXPO
+    assert _infer_event_category("11월 진학 상담 안내", EventCategory.BRIEFING) == EventCategory.EXPO
+    assert _infer_event_category("학부모 입시 세미나", EventCategory.BRIEFING) == EventCategory.SEMINAR
+    assert _infer_event_category("정시 전략 특강", EventCategory.BRIEFING) == EventCategory.SEMINAR
+    assert _infer_event_category("2027 대입 설명회 안내", EventCategory.BRIEFING) == EventCategory.BRIEFING
+
+
+def test_collectors_apply_inferred_category():
+    sen_rows = [
+        ("20261120000000011", "2027 대입 박람회 안내"),
+        ("20261120000000012", "정시 대비 특강 안내"),
+        ("20261120000000013", "2027 대입 설명회 안내"),
+    ]
+    moe_rows = [
+        ("83201", "수능 이후 진학 상담 운영"),
+        ("83202", "고교학점제 세미나 개최"),
+        ("83203", "2027학년도 수능 성적 통지 안내"),
+    ]
+    collector, _ = make_collector({
+        SEN_1069_URL: (_sen_rows_html(sen_rows), "utf-8"),
+        MOE_URL: (_moe_rows_html(moe_rows), "utf-8"),
+    })
+    sen = {e.event_id: e.category for e in
+           collector.collect_sen_board("1069", TargetGrade.HIGH_3_N, EventCategory.BRIEFING, now_kst=NOW)}
+    moe = {e.event_id: e.category for e in collector.collect_moe_press("294", now_kst=NOW)}
+    assert sen == {
+        "sen_1069_20261120000000011": EventCategory.EXPO,
+        "sen_1069_20261120000000012": EventCategory.SEMINAR,
+        "sen_1069_20261120000000013": EventCategory.BRIEFING,
+    }
+    assert moe == {
+        "moe_294_83201": EventCategory.EXPO,
+        "moe_294_83202": EventCategory.SEMINAR,
+        "moe_294_83203": EventCategory.BRIEFING,
+    }
