@@ -116,6 +116,8 @@ WATCH_NUDGE_MAX_COUNT = 3
 WATCH_NUDGE_MIN_AGE_DAYS = 7
 # Opt-out flag for the nudge only (the DROP watch itself stays active).
 _WATCH_NUDGE_COLUMNS: tuple[tuple[str, str], ...] = (("nudge_muted", "INTEGER NOT NULL DEFAULT 0"),)
+# Per-watch pause: stays `is_active = 1` (visible, counts toward the cap) but is skipped by delivery.
+_WATCH_PAUSE_COLUMNS: tuple[tuple[str, str], ...] = (("is_paused", "INTEGER NOT NULL DEFAULT 0"),)
 # Pre-upgrade rows were 6-month weekend-only watches: backfilled once so they keep that exact scope.
 LEGACY_WATCH_BACKFILL = {"horizon_months": 6, "weekday_option": "WEEKEND"}
 _WATCH_V2_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -638,6 +640,8 @@ class TravelBriefDatabase:
         added_watch += _add_missing_columns(conn, "travel_price_watches", _WATCH_TIME_COLUMNS)
         # Nudge opt-out: default 0 (not muted) for every existing row.
         added_watch += _add_missing_columns(conn, "travel_price_watches", _WATCH_NUDGE_COLUMNS)
+        # Per-watch pause: default 0 (not paused) for every existing row.
+        added_watch += _add_missing_columns(conn, "travel_price_watches", _WATCH_PAUSE_COLUMNS)
         added_delivery = _add_missing_columns(conn, "travel_watch_deliveries", _DELIVERY_V2_COLUMNS)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_travel_watch_deliveries_kind "
@@ -1165,6 +1169,9 @@ class TravelBriefDatabase:
                 v2_sets["initial_price_krw"] = int(initial_price_krw)
             elif row is not None and (reactivating or schedule_changed):
                 v2_sets["initial_price_krw"] = None
+            if row is not None and reactivating and "is_paused" in row.keys():
+                # A re-registered (previously deleted) watch starts un-paused; a live watch keeps its pause.
+                v2_sets["is_paused"] = 0
             if v2_sets:
                 assignments = ", ".join(f"{k} = ?" for k in v2_sets)
                 db.execute(
@@ -1513,6 +1520,7 @@ class TravelBriefDatabase:
                      JOIN recipients r ON r.chat_id = w.chat_id
                      LEFT JOIN travel_user_prefs p ON p.chat_id = w.chat_id
                      WHERE w.is_active = 1 AND r.is_active = 1
+                       AND COALESCE(w.is_paused, 0) = 0
                        AND COALESCE(p.watches_paused, 0) = 0"""
             params: list[Any] = []
             if has_subs:
@@ -1620,6 +1628,13 @@ class TravelBriefDatabase:
             chat_id, dest_code, {"nudge_muted": 1 if muted else 0}, touch_updated_at=False
         )
 
+    def set_watch_paused(self, chat_id: str, dest_code: str, paused: bool) -> Optional[dict[str, Any]]:
+        """Per-watch pause/resume. Active watches only (None otherwise). The watch stays `is_active = 1` (listed,
+        counts toward the per-chat cap); target price, V2 options and `updated_at` are untouched."""
+        return self._set_active_watch_fields(
+            chat_id, dest_code, {"is_paused": 1 if paused else 0}, touch_updated_at=False
+        )
+
     def set_watch_notify_mode(self, chat_id: str, dest_code: str, notify_mode: str) -> Optional[dict[str, Any]]:
         """Atomically switches `notify_mode` (DROP <-> DAILY) of an active watch, preserving every other stored
         option (target, preset, schedule, time windows, anchor). Bumps `updated_at` like any settings change."""
@@ -1664,6 +1679,8 @@ class TravelBriefDatabase:
         if w is None or not w["is_active"]:
             return "inactive"
         keys = w.keys()
+        if "is_paused" in keys and int(w["is_paused"] or 0):
+            return "paused"
         if "nudge_muted" in keys and int(w["nudge_muted"] or 0):
             return "nudge_muted"
         if str(w["notify_mode"] or "DROP").upper() != "DROP":
@@ -1837,6 +1854,16 @@ class TravelBriefDatabase:
             ).fetchone()
             if existing is not None and existing["status"] != "FAILED":
                 return WatchClaim(False, f"duplicate_{existing['status'].lower()}", key)
+
+            # Re-check the watch row inside the claim tx for EVERY kind: closes the race where the user
+            # deactivates / pauses a watch after `list_deliverable_watches()` enumerated it.
+            watch = db.execute(
+                "SELECT * FROM travel_price_watches WHERE watch_id = ?", (int(watch_id),)
+            ).fetchone()
+            if watch is None or not watch["is_active"]:
+                return WatchClaim(False, "inactive", key)
+            if "is_paused" in watch.keys() and int(watch["is_paused"] or 0):
+                return WatchClaim(False, "paused", key)
 
             if kind == "DROP":
                 recent = self._blocking_rows_in_tx(db, watch_id, since_str)

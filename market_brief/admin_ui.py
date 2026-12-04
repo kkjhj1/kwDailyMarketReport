@@ -3190,7 +3190,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const travel = ctx.travel_bot || {};
       const travelRows = (travel.watches || []).map(w => `
         <div style="display:flex; justify-content:space-between; gap:8px; align-items:center; flex-wrap:wrap;">
-          <span><b>${botContextValue(w.destination || w.dest_code)}</b> · 목표 ${botContextValue(w.target_price || w.target_price_krw)}원${w.time_window_text ? ` · ${esc(w.time_window_text)}` : ''}${(w.nudge_muted === 1 || w.nudge_muted === '1' || w.nudge_muted === true) ? ' · 🔕 안내끔(muted)' : ''}</span>
+          <span><b>${botContextValue(w.destination || w.dest_code)}</b> · 목표 ${botContextValue(w.target_price || w.target_price_krw)}원${w.time_window_text ? ` · ${esc(w.time_window_text)}` : ''}${(w.nudge_muted === 1 || w.nudge_muted === '1' || w.nudge_muted === true) ? ' · 🔕 안내끔(muted)' : ''}${(w.is_paused === 1 || w.is_paused === '1' || w.is_paused === true) ? ' · ⏸️ 일시중지(watch)' : ''}</span>
           <span style="display:flex; gap:5px; align-items:center;">
             <span>${w.is_active ? '🟢 활성' : '⚪ 중지'}</span>
             ${w.is_active ? `<button class="btn btn-sm btn-danger" data-ctx-deactivate-bot="travel_bot" data-ctx-deactivate-watch="${esc(w.watch_id ?? w.id)}" data-ctx-uid="${esc(userId)}">비활성화</button>` : ''}
@@ -5170,6 +5170,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         if (w.notify_mode) parts.push(w.notify_mode);
         if (w.time_window_text) parts.push(`⏱ ${w.time_window_text}`);
         if (w.nudge_muted === 1 || w.nudge_muted === '1' || w.nudge_muted === true) parts.push('🔕 안내끔(muted)');
+        if (w.is_paused === 1 || w.is_paused === '1' || w.is_paused === true) parts.push('⏸️ 일시중지(watch)');
         return parts.join(' · ');
       }
       const parts = [`${w.condition_type || '-'} ${w.direction || ''} ${w.threshold_value || '-'} ${w.threshold_unit || ''}`.trim()];

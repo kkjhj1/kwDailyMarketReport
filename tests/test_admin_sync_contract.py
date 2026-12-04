@@ -440,6 +440,45 @@ class AdminSyncContractTests(unittest.TestCase):
                     if x["bot_id"] == "travel_bot"]
             self.assertEqual([r["nudge_muted"] for r in rows], [0])
 
+    def test_admin_surfaces_travel_per_watch_pause_with_legacy_fallback(self):
+        import sqlite3
+        import tempfile
+
+        from market_brief.storage.db import MarketBriefDatabase
+        from travel_brief.storage.db import TravelBriefDatabase
+
+        self.assertIn("is_paused", ADMIN_SYNC_REGISTRY["travel_price_watches"]["description"])
+        ui = (ROOT / "market_brief/admin_ui.py").read_text(encoding="utf-8")
+        self.assertIn("w.is_paused", ui)
+        self.assertIn("일시중지(watch)", ui)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "p.sqlite3")
+            tdb = TravelBriefDatabase(db_path=path)
+            tdb.add_recipient("c1", name="u", topic="TRAVEL")
+            tdb.upsert_travel_watch("c1", "FUK", 150_000)
+            tdb.upsert_travel_watch("c1", "NRT", 300_000)
+            tdb.set_watch_paused("c1", "FUK", True)
+            mdb = MarketBriefDatabase(path)
+            items = {x["target"]: x for x in mdb.list_all_watches("travel_bot")["items"]
+                     if x["bot_id"] == "travel_bot"}
+            self.assertEqual((items["FUK"]["is_paused"], items["NRT"]["is_paused"]), (1, 0))
+            self.assertTrue(items["FUK"]["is_active"])
+
+            # pre-migration schema: no is_paused column -> 0, never an error
+            old = str(Path(tmp) / "old.sqlite3")
+            conn = sqlite3.connect(old)
+            conn.execute("""CREATE TABLE travel_price_watches (
+                watch_id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, dest_code TEXT NOT NULL,
+                target_price_krw INTEGER NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
+                last_seen_price_krw INTEGER, last_seen_at TEXT, created_at TEXT, updated_at TEXT)""")
+            conn.execute("INSERT INTO travel_price_watches (chat_id, dest_code, target_price_krw) VALUES ('c', 'KIX', 1)")
+            conn.commit()
+            conn.close()
+            rows = [x for x in MarketBriefDatabase(old).list_all_watches("travel_bot")["items"]
+                    if x["bot_id"] == "travel_bot"]
+            self.assertEqual([r["is_paused"] for r in rows], [0])
+
 
 if __name__ == "__main__":
     unittest.main()

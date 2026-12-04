@@ -2280,5 +2280,98 @@ def test_mixed_sse_pg_header_does_not_claim_pure_realtime():
     assert "네이버 실시간 관측 최저가" in msg and "최근 가격그래프" in msg  # per-card exact labels
 
 
+# ----------------------------------------------------------------------
+# Per-watch pause/resume: trv:w:pw:<CODE>
+# ----------------------------------------------------------------------
+def test_per_watch_pause_toggle_preserves_options_and_updates_ui(tw_handler):
+    h, db = tw_handler
+    w0 = db.upsert_travel_watch("c1", "FUK", 150_000, preset_kind="CUSTOM", **_V2_STORED)
+    db.upsert_travel_watch("c1", "CTS", 900_000, preset_kind="CUSTOM")
+    w0 = db.get_travel_watch("c1", "FUK")
+    assert w0["is_paused"] == 0
+
+    # list card: per-row [⚙️ label][⏸️][🗑️]
+    _text, markup = h.build_watch_list_card("c1")
+    fuk_row = next(r for r in markup["inline_keyboard"] if r[0]["callback_data"] == "trv:w:m:FUK")
+    assert [b["text"] for b in fuk_row[1:]] == ["⏸️", "🗑️"]
+    assert [b["callback_data"] for b in fuk_row] == ["trv:w:m:FUK", "trv:w:pw:FUK", "trv:w:x:FUK"]
+
+    # ⏸️ pause FUK only: every other stored option (and updated_at) untouched, CTS unaffected
+    _tw_cb(h, "trv:w:pw:FUK")
+    assert h.tg.answer_callback.call_args[1]["text"] == h._WATCH_TOASTS["pw"]
+    w = db.get_travel_watch("c1", "FUK")
+    assert w["is_paused"] == 1 and w["updated_at"] == w0["updated_at"]
+    assert all(w[k] == w0[k] for k in _NUDGE_KEEP)
+    assert db.get_travel_watch("c1", "CTS")["is_paused"] == 0
+    text, markup = _last(h)
+    assert "일시중지했어요" in text
+    lines = text.splitlines()
+    i1 = next(i for i, ln in enumerate(lines) if ln.startswith("1. "))
+    assert lines[i1 + 1].endswith(" · ⏸️ 일시중지")
+    fuk_row = next(r for r in markup["inline_keyboard"] if r[0]["callback_data"] == "trv:w:m:FUK")
+    assert fuk_row[1] == {"text": "▶️", "callback_data": "trv:w:pw:FUK"}
+    cts_row = next(r for r in markup["inline_keyboard"] if r[0]["callback_data"] == "trv:w:m:CTS")
+    assert cts_row[1]["text"] == "⏸️"
+
+    # manage + setup cards: badge + ▶️ resume button while paused
+    m_text, m_markup = h.build_watch_manage_card("c1", "FUK")
+    assert "⏸️ 일시중지" in m_text
+    assert {"text": "▶️ 이 알림 다시 받기", "callback_data": "trv:w:pw:FUK"} in [
+        b for row in m_markup["inline_keyboard"] for b in row]
+    s_text, s_markup = h.build_watch_setup_card("c1", "u1", "FUK")
+    assert "⏸️ 일시중지" in s_text and "▶️ 이 알림 다시 받기" in [
+        b["text"] for row in s_markup["inline_keyboard"] for b in row]
+
+    # ▶️ resume
+    _tw_cb(h, "trv:w:pw:FUK")
+    w = db.get_travel_watch("c1", "FUK")
+    assert w["is_paused"] == 0 and all(w[k] == w0[k] for k in _NUDGE_KEEP)
+    assert "다시 받아요" in _last(h)[0]
+    _m_text, m_markup = h.build_watch_manage_card("c1", "FUK")
+    assert "⏸️ 이 알림만 중지" in [b["text"] for row in m_markup["inline_keyboard"] for b in row]
+    for cb in _cbs(m_markup) + _cbs(h.build_watch_list_card("c1")[1]):
+        assert len(cb.encode("utf-8")) <= 64, cb
+
+
+def test_per_watch_pause_strict_allowlist_and_inactive_watch(tw_handler):
+    h, db = tw_handler
+    for bad in ("trv:w:pw", "trv:w:pw:FUK:1", "trv:w:pw:ALL", "trv:w:pw:ZZZ"):
+        _tw_cb(h, bad)
+        assert "지원하지 않는" in h.tg.answer_callback.call_args[1]["text"], bad
+    assert h.edits == []
+    assert "pw" in h._WATCH_TOASTS and len("trv:w:pw:@JP".encode("utf-8")) <= 64
+    # no active watch -> nothing created, list card with a notice
+    _tw_cb(h, "trv:w:pw:FUK")
+    assert db.get_travel_watch("c1", "FUK") is None
+    assert "활성화된 알림이 없어요" in _last(h)[0]
+    assert db.set_watch_paused("c1", "FUK", True) is None
+
+
+def test_onboarding_card_mentions_regular_briefing_can_be_stopped():
+    h = TravelInteractiveHandler(bot_token="dummy")
+    try:
+        text = h.build_onboarding_card()
+    finally:
+        h.shutdown()
+    assert "구독이 시작되었습니다" in text
+    assert "정기발송은 지금부터 켜져 있어요" in text and "/stop" in text and "[📰 정기발송 설정]" in text
+
+
+def test_briefing_contains_weather_icon_legend():
+    from datetime import date
+    from travel_bot_runner import WEATHER_ICON_LEGEND, format_telegram_briefing
+    from travel_brief.budget_calculator import BudgetCalculator
+
+    engine = FlightEngine(live_naver=False)
+    deals = engine.search_deals(dest_code="KIX", months_ahead=6, ref_date=date(2026, 11, 20))
+    recs = BudgetCalculator.rank_recommendations(engine.destinations, deals, top_n=3)
+    msg = format_telegram_briefing(recs, engine=engine, target_city="KIX")
+    assert "✨ 최적기 · 🌤️ 무난 · ⚠️ 우기/기상주의" in WEATHER_ICON_LEGEND
+    assert msg.count(WEATHER_ICON_LEGEND) == 1
+    # sits right under the TOP title, before card #1
+    assert msg.index(WEATHER_ICON_LEGEND) < msg.index("\n<b>1. ")
+    assert WEATHER_ICON_LEGEND not in format_telegram_briefing([], engine=engine, target_city="KIX")
+
+
 if __name__ == "__main__":
     unittest.main()

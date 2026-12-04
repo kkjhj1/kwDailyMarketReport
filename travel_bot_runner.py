@@ -186,6 +186,9 @@ def build_motivation_parts(dest: DestinationMeta, deal: FlightDeal, compact: boo
     return parts
 
 
+WEATHER_ICON_LEGEND = "🧭 <i>날씨: ✨ 최적기 · 🌤️ 무난 · ⚠️ 우기/기상주의</i>"
+
+
 def format_telegram_briefing(
     recommendations: list[TravelRecommendation],
     web_report_url: str = "http://161.33.196.211:8002/reports/travel_latest.html",
@@ -299,6 +302,9 @@ def format_telegram_briefing(
                 lines.append(fx_line)
         lines.extend(notes)
         lines.extend(["──────────────────", top_title])
+        if recommendations and motivation_mode != "none":
+            # Optional note: dropped on the same TG-01 rung as FX / motivation lines.
+            lines.append(WEATHER_ICON_LEGEND)
         for i, rec in enumerate(recommendations[:3], 1):
             dest = rec.destination
             deal = rec.best_deal

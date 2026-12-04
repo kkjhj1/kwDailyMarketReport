@@ -1694,6 +1694,35 @@ def test_travel_user_prefs_defaults_and_deliverable_filter(mem_db):
     assert mem_db.set_weekly_brief_enabled("p1")["weekly_brief_enabled"] is True
 
 
+def test_claim_rechecks_paused_and_inactive_watch_inside_tx(mem_db):
+    seed_recipient(mem_db, "pz")
+    drop_w = mem_db.upsert_travel_watch("pz", "FUK", 300_000)
+    daily_w = mem_db.upsert_travel_watch("pz", "NRT", 300_000, notify_mode="DAILY")
+    # both watches were enumerated as deliverable before the user paused them
+    enumerated = {w["watch_id"] for w in mem_db.list_deliverable_watches()[0]}
+    assert {drop_w["watch_id"], daily_w["watch_id"]} <= enumerated
+    assert mem_db.set_watch_paused("pz", "FUK", True)["is_paused"] == 1
+    assert mem_db.set_watch_paused("pz", "NRT", True)["is_paused"] == 1
+
+    drop = mem_db.claim_watch_delivery(drop_w["watch_id"], "pz", "FUK", "2027-01-14", "2027-01-17", 200_000, "T")
+    assert (drop.claimed, drop.reason) == (False, "paused")
+    daily = mem_db.claim_watch_daily_delivery(daily_w["watch_id"], "pz", "NRT", "2027-01-05",
+                                              "2027-02-04", "2027-02-07", 200_000, "T")
+    assert (daily.claimed, daily.reason) == (False, "paused")
+    # no IN_FLIGHT row and no DAILY projection stamped for blocked claims
+    assert mem_db.get_watch_delivery(drop.delivery_key) is None
+    assert mem_db.get_watch_delivery(daily.delivery_key) is None
+    assert not mem_db.get_travel_watch("pz", "NRT").get("last_daily_sent_date")
+
+    # resume -> claimable again
+    mem_db.set_watch_paused("pz", "FUK", False)
+    ok = mem_db.claim_watch_delivery(drop_w["watch_id"], "pz", "FUK", "2027-01-14", "2027-01-17", 200_000, "T")
+    assert ok.claimed
+    # missing watch -> inactive
+    gone = mem_db.claim_watch_delivery(999_999, "pz", "FUK", "2027-01-14", "2027-01-17", 200_000, "T")
+    assert (gone.claimed, gone.reason) == (False, "inactive")
+
+
 def test_reset_travel_watches_is_atomic_and_preserves_weekly_choice(mem_db):
     seed_recipient(mem_db, "r1")
     seed_recipient(mem_db, "r2")
@@ -1784,8 +1813,9 @@ def test_watch_list_card_status_and_compact_two_column_rows(handler, mem_db):
     assert "🟢 아래 도시의 목표가 도달 시 매일 3회(07:30·12:30·18:30) 체크해 알려드려요." in text
     assert "정기발송:" not in text  # 1:1 split: Track A status lives only on the 📰 정기발송 card
     assert rows[0] == [{"text": "⚙️ " + handler.label_for("FUK"), "callback_data": "trv:w:m:FUK"},
+                       {"text": "⏸️", "callback_data": "trv:w:pw:FUK"},
                        {"text": "🗑️", "callback_data": "trv:w:x:FUK"}]
-    assert [b["callback_data"] for b in rows[1]] == ["trv:w:s:@JP", "trv:w:x:@JP"]
+    assert [b["callback_data"] for b in rows[1]] == ["trv:w:s:@JP", "trv:w:pw:@JP", "trv:w:x:@JP"]
     assert {"text": "➕ 도시 추가하기", "callback_data": "trv:w:g"} in [b for r in rows for b in r]
     assert rows[-2] == [{"text": "⏸️ 일시중지", "callback_data": "trv:w:wp"},
                         {"text": "🧹 초기화", "callback_data": "trv:w:z"}]
@@ -3356,3 +3386,57 @@ def test_watch_fetch_spec_positional_compat_and_legacy_selection():
     eng, seen = _fallback_engine(_CHEAP_NON_FRI_MON + [_FRI_MON_300])
     make_live_quote_fetcher(eng)("FUK", None, 500_000, WatchFetchSpec(6, "ANY", 3))
     assert seen == [[100_000, 110_000, 120_000]]  # no buckets -> unchanged price-only legacy selection
+
+
+# ----------------------------------------------------------------------
+# Per-watch pause (`is_paused`): stays active/listed/capped, skipped by delivery
+# ----------------------------------------------------------------------
+def test_per_watch_pause_migration_on_legacy_db(tmp_path):
+    path = tmp_path / "legacy_pause.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.execute(LEGACY_WATCH_DDL)
+    conn.execute(LEGACY_DELIVERY_DDL)
+    conn.execute("""INSERT INTO travel_price_watches (chat_id, dest_code, target_price_krw, created_at, updated_at)
+                    VALUES ('c1', 'FUK', 250000, '2026-11-01 00:00:00', '2026-11-01 00:00:00')""")
+    conn.commit()
+    conn.close()
+    db = TravelBriefDatabase(db_path=str(path))
+    try:
+        assert db.get_travel_watch("c1", "FUK")["is_paused"] == 0
+        probe = TravelBriefDatabase(db_path=str(path))._open_file_conn()
+        try:  # idempotent second migration
+            assert TravelBriefDatabase._migrate_travel_watch_schema(probe)["travel_price_watches"] == []
+        finally:
+            probe.close()
+    finally:
+        db.close()
+
+
+def test_per_watch_pause_skips_delivery_but_keeps_listing_and_cap(mem_db):
+    seed_recipient(mem_db, "c1")
+    for code in ("FUK", "NRT", "KIX", "CTS"):
+        mem_db.upsert_travel_watch("c1", code, 200_000)
+    w0 = mem_db.get_travel_watch("c1", "FUK")
+    w = mem_db.set_watch_paused("c1", "FUK", True)
+    assert w["is_paused"] == 1 and w["is_active"] == 1
+    assert (w["target_price_krw"], w["updated_at"], w["watch_mode"], w["notify_mode"]) == (
+        w0["target_price_krw"], w0["updated_at"], w0["watch_mode"], w0["notify_mode"])
+    deliverable, _checked = mem_db.list_deliverable_watches()
+    assert sorted(d["dest_code"] for d in deliverable) == ["CTS", "KIX", "NRT"]
+    # still listed, still counts toward the 4-watch cap
+    assert len(mem_db.list_travel_watches(chat_id="c1")) == 4
+    with pytest.raises(WatchLimitError):
+        mem_db.upsert_travel_watch("c1", "OKA", 200_000)
+    # a settings update on a live paused watch keeps the pause
+    assert mem_db.upsert_travel_watch("c1", "FUK", 180_000)["is_paused"] == 1
+    # nudge claim re-validates the pause (defence in depth)
+    c = mem_db.claim_watch_nudge_delivery(w0["watch_id"], "c1", "FUK", "2027-01-14", "2027-01-17", 250_000, "T")
+    assert (c.claimed, c.reason) == (False, "paused")
+    # resume -> deliverable again
+    assert mem_db.set_watch_paused("c1", "FUK", False)["is_paused"] == 0
+    assert "FUK" in [d["dest_code"] for d in mem_db.list_deliverable_watches()[0]]
+    # delete + re-register starts un-paused
+    mem_db.set_watch_paused("c1", "FUK", True)
+    assert mem_db.deactivate_travel_watch("c1", "FUK")
+    assert mem_db.set_watch_paused("c1", "FUK", False) is None  # inactive -> None
+    assert mem_db.upsert_travel_watch("c1", "FUK", 190_000)["is_paused"] == 0

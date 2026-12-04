@@ -1911,7 +1911,7 @@ class MarketBriefDatabase:
                                         "last_seen_slot", "last_seen_at", "created_at", "updated_at",
                                         "dep_time_from_min", "dep_time_to_min",
                                         "ret_arr_from_min", "ret_arr_to_min",
-                                        "nudge_muted",
+                                        "nudge_muted", "is_paused",
                                     )
                                     if key in travel_cols
                                 },
@@ -2957,7 +2957,7 @@ class MarketBriefDatabase:
                         for c in ("watch_mode", "horizon_months", "weekday_option", "fixed_dep_date",
                                   "fixed_ret_date", "notify_mode", "initial_price_krw",
                                   "dep_time_from_min", "dep_time_to_min", "ret_arr_from_min", "ret_arr_to_min",
-                                  "nudge_muted")
+                                  "nudge_muted", "is_paused")
                     )
                     sql = f"""SELECT w.watch_id, w.chat_id, w.dest_code, w.target_price_krw, w.is_active,
                                      w.last_seen_price_krw, w.last_seen_at, w.created_at, w.updated_at, {extra},
@@ -2996,6 +2996,8 @@ class MarketBriefDatabase:
                                 "time_window_text": self._fmt_travel_time_window(d),
                                 # 7-day low-target nudge opt-out (0 on pre-migration schemas)
                                 "nudge_muted": 1 if int(d.get("nudge_muted") or 0) else 0,
+                                # Per-watch pause (active but skipped by delivery; 0 on pre-migration schemas)
+                                "is_paused": 1 if int(d.get("is_paused") or 0) else 0,
                                 "is_active": bool(d.get("is_active")),
                                 "last_seen_at": d.get("last_seen_at"),
                                 "created_at": d.get("created_at"),

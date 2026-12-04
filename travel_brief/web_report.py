@@ -1300,7 +1300,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
     <footer>
       <p>본 리포트는 자동화된 주말 항공권 트렌드 분석 엔진(kwTravelBrief)에 의해 생성되었습니다.</p>
-      <p>데이터 출처: 네이버 항공권 실시간 API · 국토교통부 항공정보포털(Airportal) 3개년 벤치마크 · SafeTelegramDispatcher Enabled</p>
+      <p>데이터 출처: 네이버 항공권 실시간 API · 국토교통부 항공정보포털(Airportal) 3개년 벤치마크 · 네이버 실시간·가격그래프 연동</p>
       <p>© 2026 kwDailyMarketReport & kwTravelBrief · Zero Phantom Fares</p>
     </footer>
   </div>
@@ -1371,7 +1371,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       });
     }
 
-    function setViewMode(mode) {
+    const VIEW_MODE_KEY = 'travelReportViewMode';
+
+    function setViewMode(mode, persist) {
+      if (persist !== false) {
+        try { window.localStorage.setItem(VIEW_MODE_KEY, mode); } catch (e) { /* storage blocked */ }
+      }
       const cardsSec = document.getElementById('monthlyCardsSection');
       const tableSec = document.getElementById('matrixTableSection');
       document.getElementById('btnViewCards').classList.toggle('active', mode === 'cards');
@@ -1384,6 +1389,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         tableSec.style.display = 'none';
       }
     }
+
+    // Initial view: an explicitly stored choice wins; otherwise mobile (<= 640px) starts on the
+    // big-card view so 360px users never land on the horizontal-scroll matrix.
+    (function applyInitialViewMode() {
+      let stored = '';
+      try { stored = window.localStorage.getItem(VIEW_MODE_KEY) || ''; } catch (e) { stored = ''; }
+      if (stored === 'cards' || stored === 'table') {
+        setViewMode(stored, false);
+      } else if (window.innerWidth <= 640) {
+        setViewMode('cards', false);
+      }
+    })();
 
     function setMonthTab(monthKey) {
       currentMonth = monthKey;

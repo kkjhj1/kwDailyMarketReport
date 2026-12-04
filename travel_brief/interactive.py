@@ -110,6 +110,7 @@ REGION_GRID: tuple[tuple[str, str], ...] = (("JP", "TWHK"), ("CNMN", "SEASIA"), 
 CITY_PAGE_COLS = 3
 CITY_PAGE_SIZE = 9
 WATCH_LIMIT_NOTICE = "기존 알림 유지 중 — 새 알림 추가는 4개 미만일 때 가능"
+WATCH_PAUSED_BADGE = "⏸️ 일시중지 — 이 알림만 발송이 멈춰 있어요. [▶️ 이 알림 다시 받기]로 재개돼요."
 COUNTRY_WATCH_RETIRED_NOTICE = "ℹ️ 국가 전체 알림은 신규 등록이 종료됐어요. 권역에서 도시를 골라 주세요. (기존 알림은 그대로 유지)"
 DORMANT_BANNER = "💤 모든 자동 발송 꺼짐 (검색 전용 모드)"
 DORMANT_NOTICE = "💤 이제 자동 발송이 모두 꺼졌어요. 도시 검색은 언제든 가능하고, ⚙️ /settings 에서 다시 켤 수 있어요."
@@ -1296,6 +1297,7 @@ class TravelInteractiveHandler:
             "관심 권역·여행 스타일(휴양/관광)에 맞춘 TOP 3 브리핑\n"
             "2️⃣ 🔔 <b>맞춤발송 (목표가 도달 시)</b>\n"
             "원하는 직항 도시·일정·가격 등록 시 하루 3회 체크 후 알림 (최대 4개)\n"
+            "✅ 정기발송은 지금부터 켜져 있어요 — 언제든 /stop 또는 [📰 정기발송 설정]에서 멈출 수 있어요.\n"
             f"{TG_DIVIDER}\n"
             "💬 채팅창에 도시 이름(예: 오사카, 밴쿠버)을 바로 입력하면 실시간 특가를 즉시 조회할 수 있어요.\n"
             "⚙️ 설정은 /settings 에서 언제든 바꿀 수 있어요 👇"
@@ -1717,8 +1719,12 @@ class TravelInteractiveHandler:
         "ny": "📰 매일 아침 브리핑으로 전환합니다.",
         "nm": "🔕 목표가 미도달 안내를 끕니다.",
         "nu": "🔔 목표가 미도달 안내를 다시 켭니다.",
+        # Per-watch pause/resume toggle (`trv:w:pw:<CODE>`, exactly 4 parts)
+        "pw": "⏯️ 이 알림의 발송 상태를 변경합니다.",
     }
     _NUDGE_WATCH_SUBS = frozenset({"ny", "nm", "nu"})
+    # Subs whose callback layout is strictly `trv:w:<sub>:<CODE>` (4 parts, no trailing argument).
+    _STRICT_CODE_WATCH_SUBS = _NUDGE_WATCH_SUBS | frozenset({"pw"})
     # `trv:w:q|tc:<CODE>:<D|R>` and `trv:w:tp|tf|tt:<CODE>:<D|R>:<VAL>` (parsed by `_parse_time_watch`).
     _TIME_WATCH_SUBS = frozenset({"q", "tp", "tf", "tt", "tc"})
     # Sub-actions with their own strict argument layout (parsed by `_parse_nav_watch`).
@@ -1818,7 +1824,7 @@ class TravelInteractiveHandler:
                 self._answer(cq_id, "지원하지 않는 알림 메뉴입니다.")
                 return
         elif sub not in self._CHAT_LEVEL_WATCH_SUBS:
-            if sub in self._NUDGE_WATCH_SUBS and len(parts) != 4:
+            if sub in self._STRICT_CODE_WATCH_SUBS and len(parts) != 4:
                 self._answer(cq_id, "지원하지 않는 알림 메뉴입니다.")
                 return
             raw = parts[3] if len(parts) > 3 else ""
@@ -2305,6 +2311,9 @@ class TravelInteractiveHandler:
             elif sub in self._NUDGE_WATCH_SUBS:
                 text, markup = self._apply_nudge_action(chat_id, uid, code, sub)
                 self._render_watch_card(chat_id, message_id, text, markup)
+            elif sub == "pw":
+                text, markup = self._apply_watch_pause_toggle(chat_id, code)
+                self._render_watch_card(chat_id, message_id, text, markup, edit=in_place)
             elif sub == "wb":
                 before = self._is_dormant(chat_id)
                 prefs = self.db.set_weekly_brief_enabled(chat_id)
@@ -2370,6 +2379,22 @@ class TravelInteractiveHandler:
         return self.build_watch_setup_card(
             chat_id, user_id, code, notice="🔔 목표가 미도달 안내를 다시 받아요."
         )
+
+    def _apply_watch_pause_toggle(self, chat_id: str, code: str) -> tuple[str, dict[str, Any]]:
+        """`pw`: flips `is_paused` of one active watch (target / V2 options untouched) and lands on the list
+        card. No active watch -> list card with a notice."""
+        current = self._get_watch(chat_id, code)
+        watch = None
+        if current and current.get("is_active"):
+            watch = self.db.set_watch_paused(chat_id, code, not int(current.get("is_paused") or 0))
+        if watch is None:
+            return self.build_watch_list_card(chat_id, notice="ℹ️ 이미 삭제되었거나 활성화된 알림이 없어요.")
+        label = html.escape(self.label_for(code))
+        if int(watch.get("is_paused") or 0):
+            notice = f"⏸️ {label} 알림만 일시중지했어요. (다른 알림은 그대로 받아요)"
+        else:
+            notice = f"▶️ {label} 알림을 다시 받아요."
+        return self.build_watch_list_card(chat_id, notice=notice)
 
     def _prefs_result_card(self, chat_id: str, track: str, notice: str) -> tuple[str, dict[str, Any]]:
         """Legacy toggles (`trv:w:wb[:s]` / `trv:w:wp[:s]` from older messages) land on the card that owns the
@@ -2702,6 +2727,8 @@ class TravelInteractiveHandler:
             lines.append(
                 f"✅ 현재 알림: <b>{int(watch['target_price_krw']):,}원 이하</b> · {self._watch_options_line(watch)}"
             )
+            if int(watch.get("is_paused") or 0):
+                lines.append(WATCH_PAUSED_BADGE)
         lines.append("👇 네이버 실시간 최저가가 목표가 이하로 떨어지면 알려드려요.")
         lines.append("💡 실시간 관측 요금만 알림 대상이며, 결제 단계에서 변동될 수 있어요.")
 
@@ -2722,9 +2749,19 @@ class TravelInteractiveHandler:
                 {"text": f"🗓️ 요일: {day}", "callback_data": f"trv:w:t:{code}:day"},
                 {"text": f"🎉 연휴: {peak}", "callback_data": f"trv:w:t:{code}:pk"},
             ])
+            rows.append([self._watch_pause_button(watch, code)])
             rows.append([{"text": "🔕 알림 끄기", "callback_data": f"trv:w:x:{code}"}])
         rows.append([{"text": "📋 내 알림 목록", "callback_data": "trv:w:l"}])
         return "\n".join(lines), {"inline_keyboard": rows}
+
+    @staticmethod
+    def _watch_pause_button(watch: Optional[dict[str, Any]], code: str) -> dict[str, Any]:
+        """Per-watch pause/resume (`trv:w:pw:<CODE>`) — only this watch, other watches keep delivering."""
+        paused_w = bool(watch and int(watch.get("is_paused") or 0))
+        return {
+            "text": "▶️ 이 알림 다시 받기" if paused_w else "⏸️ 이 알림만 중지",
+            "callback_data": f"trv:w:pw:{code}",
+        }
 
     def build_watch_saved_card(self, watch: dict[str, Any], title: str) -> tuple[str, dict[str, Any]]:
         code = watch["dest_code"]
@@ -2814,12 +2851,15 @@ class TravelInteractiveHandler:
             seen_txt = f" · 최근 {_man_label(int(seen))}" if seen else ""
             low_txt = " · ⚠️ 목표가 낮음" if self._low_target_reason(w) else ""
             muted_txt = " · 🔕 안내끔" if int(w.get("nudge_muted") or 0) else ""
+            paused_w = bool(int(w.get("is_paused") or 0))
+            paused_txt = " · ⏸️ 일시중지" if paused_w else ""
             # 2-line mobile scan layout: line 1 = city + target, line 2 = options/last seen.
             lines.append(f"{i}. <b>{html.escape(label)}</b> · {_man_label(int(w['target_price_krw']))} 이하{low_txt}")
-            lines.append(f"   └ {html.escape(self._watch_options_line(w))}{seen_txt}{muted_txt}")
+            lines.append(f"   └ {html.escape(self._watch_options_line(w))}{seen_txt}{muted_txt}{paused_txt}")
             settings_sub = "s" if is_country_watch_code(w["dest_code"]) else "m"
             rows.append([
                 {"text": f"⚙️ {label}", "callback_data": f"trv:w:{settings_sub}:{w['dest_code']}"},
+                {"text": "▶️" if paused_w else "⏸️", "callback_data": f"trv:w:pw:{w['dest_code']}"},
                 {"text": "🗑️", "callback_data": f"trv:w:x:{w['dest_code']}"},
             ])
         if len(watches) >= WATCH_MAX_ACTIVE_PER_CHAT and WATCH_LIMIT_NOTICE not in notice:
@@ -2918,6 +2958,8 @@ class TravelInteractiveHandler:
             lines.append("📊 참고 시세가 없어요. 목표가를 직접 입력해 주세요.")
         if active:
             lines.append(f"✅ 현재 알림: <b>{int(watch['target_price_krw']):,}원 이하</b>")
+            if int(watch.get("is_paused") or 0):
+                lines.append(WATCH_PAUSED_BADGE)
             seen = watch.get("last_seen_price_krw")
             if seen:
                 lines.append(f"👀 최근 실시간 관측 최저가: {int(seen):,}원")
@@ -3001,6 +3043,8 @@ class TravelInteractiveHandler:
         if active:
             input_row.append({"text": "🔕 알림 끄기", "callback_data": f"trv:w:x:{code}"})
         rows.append(input_row)
+        if active:
+            rows.append([self._watch_pause_button(watch, code)])
         rows.append([{
             "text": "🔼 세부 조건 접기" if show_adv else "⚙️ 세부 조건 (기간·날짜·매일알림)",
             "callback_data": f"trv:w:a:{code}",

@@ -141,6 +141,21 @@ class TravelWebReportTests(unittest.TestCase):
         footer = html.split('<div class="modal-footer">', 1)[1].split("</div>", 1)[0]
         self.assertEqual(footer.count('class="btn '), 3)
 
+    def test_footer_source_copy_and_mobile_default_cards_view(self):
+        html = self.generator.generate_html_report()
+        self.assertNotIn("SafeTelegramDispatcher", html)
+        self.assertIn("네이버 실시간·가격그래프 연동", html)
+        # Initial view: stored explicit mode wins; otherwise <= 640px defaults to the big-card view.
+        init = html.split("function applyInitialViewMode()", 1)[1].split("})();", 1)[0]
+        self.assertIn("localStorage.getItem(VIEW_MODE_KEY)", init)
+        self.assertIn("window.innerWidth <= 640", init)
+        self.assertIn("setViewMode('cards', false)", init)
+        self.assertLess(init.index("stored === 'cards'"), init.index("window.innerWidth <= 640"))
+        # explicit user taps persist the choice
+        self.assertIn("localStorage.setItem(VIEW_MODE_KEY, mode)", html)
+        # applied after setViewMode is defined
+        self.assertLess(html.index("function setViewMode(mode, persist)"), html.index("applyInitialViewMode"))
+
 
 if __name__ == "__main__":
     unittest.main()
