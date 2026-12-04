@@ -343,6 +343,16 @@ class AdminUiUxContractTests(_AppCase):
         self.assertIn("switchCustomDomain(", hist_switch)
         self.assertNotIn("loadChungyakPanel();", hist_switch)
 
+    def test_chungyak_bot_and_user_blocked_registered_in_ui(self):
+        health = self._between("const HEALTH_BOTS = [", "];")
+        self.assertIn("{ ids: ['chungyak_bot'], label: '🏠 청약' }", health)
+        self.assertEqual(health.count("ids: ["), 8)
+        labels = self._between("const BOT_TOPIC_LABELS = {", "};")
+        self.assertIn("chungyak_bot: '🏠 청약 나침반'", labels)
+        self.assertIn("CHUNGYAK: '🏠 청약 나침반'", labels)
+        audit = self._between('id="auditActionSel"', "</select>")
+        self.assertIn('<option value="USER_BLOCKED">USER_BLOCKED (유저 차단)</option>', audit)
+
     def test_new_ui_uses_delegation_and_responsive_rules(self):
         nav = self._extract_fn("initNavDelegation")
         for attr in ("data-tab", "data-bnav", "data-bot-subtab", "data-health-action", "data-ops-action",

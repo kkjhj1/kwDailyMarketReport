@@ -2345,6 +2345,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <option value="USER_CREATED">USER_CREATED (유저 등록)</option>
               <option value="USER_JOINED">USER_JOINED (유저 가입)</option>
               <option value="USER_DELETED">USER_DELETED (유저 삭제)</option>
+              <option value="USER_BLOCKED">USER_BLOCKED (유저 차단)</option>
             </select>
             <button class="btn btn-sm hist-touch" onclick="loadAuditLogs()">🔃 새로고침</button>
           </div>
@@ -5396,6 +5397,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           kids_bot: '👶 자녀 나침반',
           yolo_bot: '🏄 욜로 라이프',
           menu_bot: '🧭 통합 메뉴봇',
+          chungyak_bot: '🏠 청약 나침반',
           FINANCE: '📈 시황 브리핑',
           TRAVEL: '✈️ 여행 특가',
           EDUCATION: '🎓 입시 나침반',
@@ -5404,6 +5406,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           KIDS: '👶 자녀 나침반',
           YOLO: '🏄 욜로 라이프',
           PORTAL: '🧭 통합 메뉴봇',
+          CHUNGYAK: '🏠 청약 나침반',
         };
         tbody.innerHTML = jobs.map(j => {
           const total = Number(j.total_targets || 0);
@@ -5970,6 +5973,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       { ids: ['silver_bot'], label: '👵 실버' },
       { ids: ['kids_bot'], label: '👶 자녀' },
       { ids: ['yolo_bot'], label: '🏄 욜로' },
+      { ids: ['chungyak_bot'], label: '🏠 청약' },
     ];
     const HEALTH_POLL_MS = 20000;
     const WEEKDAYS_KO = ['일', '월', '화', '수', '목', '금', '토'];
