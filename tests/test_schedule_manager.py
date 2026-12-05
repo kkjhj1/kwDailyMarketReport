@@ -87,9 +87,9 @@ class CronCompilerTests(unittest.TestCase):
 
     def test_kids_task_defaults_and_commands(self):
         expected = {
-            "kids_milestone": ((1,), ("09:30",)),
-            "kids_weekend": ((3,), ("17:00",)),
-            "kids_dday": ((0,), ("09:00",)),
+            "kids_milestone": ((2,), ("09:30",)),
+            "kids_weekend": ((4,), ("17:00",)),
+            "kids_dday": ((1,), ("09:00",)),
         }
         for task_id, (weekdays, times) in expected.items():
             spec = TASK_CATALOG[task_id]
@@ -97,6 +97,11 @@ class CronCompilerTests(unittest.TestCase):
             self.assertEqual(spec.days_mode, "CUSTOM")
             self.assertEqual(spec.weekdays, weekdays)
             self.assertEqual(spec.default_times, times)
+            self.assertEqual(sm.compile_cron_exprs(sm.default_config(spec, enabled=True)), {
+                "kids_milestone": ["30 9 * * 2"],
+                "kids_weekend": ["0 17 * * 4"],
+                "kids_dday": ["0 9 * * 1"],
+            }[task_id])
             self.assertEqual(command_for(task_id, APP_DIR), f"{APP_DIR}/run_cron.sh {task_id}")
 
     def test_chungyak_task_defaults_and_run_cron_cases(self):
@@ -312,9 +317,9 @@ class MigrationTests(_ManagerCase):
     def test_get_overview_exposes_kids_tasks(self):
         tasks = {task["task_id"]: task for task in self.mgr.get_overview()["tasks"]}
         expected = {
-            "kids_milestone": ((1,), ["09:30"]),
-            "kids_weekend": ((3,), ["17:00"]),
-            "kids_dday": ((0,), ["09:00"]),
+            "kids_milestone": ((2,), ["09:30"]),
+            "kids_weekend": ((4,), ["17:00"]),
+            "kids_dday": ((1,), ["09:00"]),
         }
         for task_id, (weekdays, times) in expected.items():
             self.assertIn(task_id, tasks)

@@ -39,7 +39,6 @@ from kids_compass.channels.telegram import (
     format_category_html,
     format_cross_dosing_html,
     format_d14_milestone_push_html,
-    format_dose_timer_push_html,
     format_dday_alert_html,
     format_fever_emergency_html,
     format_fever_menu_html,
@@ -51,9 +50,11 @@ from kids_compass.channels.telegram import (
     format_food_detail_html,
     format_food_hub_html,
     format_food_list_html,
+    fits_limits,
     format_hospital_list_html,
     format_hub_picks_html,
     format_milestone_push_html,
+    format_multi_dose_timers_push_html,
     format_pregnancy_html,
     format_weekend_briefing_html,
     format_weekend_push_html,
@@ -355,7 +356,9 @@ def build_home_play_stage_keyboard() -> dict[str, Any]:
 def build_home_play_keyboard(stage: str, offset: int = 0, db: Optional[KidsCompassDatabase] = None) -> dict[str, Any]:
     """Navigation for a home-play card.  Callback payloads stay ASCII and short."""
     items = pick_home_plays(stage, offset=offset, limit=2, db=db)
-    next_offset = (int(offset) + len(items)) % 3
+    all_items = pick_home_plays(stage, offset=0, limit=10_000, db=db)
+    total = len(all_items)
+    next_offset = (int(offset) + len(items)) % total if total else 0
     rows = [
         [_btn("🎲 다른 놀이", cb("hp", "n", stage, next_offset)),
          _btn("🌱 발달·훈육", cb("hp", "d", stage))],
@@ -744,17 +747,23 @@ def dispatch_due_dose_timers(
         "total": len(timers), "claimed": len(timers), "sent": 0,
         "unknown": 0, "blocked": 0, "failed": 0, "errors": {},
     }
+    grouped: dict[str, list[tuple[Any, str]]] = {}
     for timer in timers:
         child = db.get_child(timer.child_id, timer.telegram_user_id)
-        child_name = child.nickname if child is not None else "아이"
-        text = format_dose_timer_push_html(child_name, timer, timer.created_at or "")
-        markup = _kb([[
-            _btn("🌙 문연 달빛병원", cb("hsp")),
-            _btn("✅ 열 내림(종료)", cb("fvr", "tc", timer.child_id)),
-        ]])
+        grouped.setdefault(str(timer.telegram_user_id), []).append(
+            (timer, child.nickname if child is not None else "아이")
+        )
+    for uid, group in grouped.items():
+        named_timers = [(child_name, timer) for timer, child_name in group]
+        text = format_multi_dose_timers_push_html(named_timers)
+        rows = [
+            [_btn(f"✅ {child_name} 열 내렸어요", cb("fvr", "tc", timer.child_id)),
+             _btn("🌙 달빛병원", cb("hsp"))]
+            for timer, child_name in group
+        ]
         status, error = "SENT", None
         try:
-            channel.send_message(timer.telegram_user_id, text, reply_markup=markup)
+            channel.send_message(uid, text, reply_markup=_kb(rows))
         except TelegramAPIError as exc:
             status = "BLOCKED" if exc.code in (400, 403) else "FAILED"
             error = str(exc)
@@ -763,15 +772,16 @@ def dispatch_due_dose_timers(
             error = str(exc)
         except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
             status, error = "UNKNOWN", str(exc)
-        except Exception as exc:  # noqa: BLE001 - one timer must not stop the sweep
+        except Exception as exc:  # noqa: BLE001 - one user must not stop the sweep
             status, error = "FAILED", str(exc)
-        try:
-            db.finalize_dose_timer(timer.timer_id, claim_token, status, error or "", now=dispatch_now)
-        except Exception:  # noqa: BLE001 - leave the row terminally guarded by its lease
-            logger.exception("Failed to finalize dose timer %s", timer.timer_id)
-        stats[status.lower()] += 1
-        if error:
-            stats["errors"][str(timer.timer_id)] = error
+        for timer, _child_name in group:
+            try:
+                db.finalize_dose_timer(timer.timer_id, claim_token, status, error or "", now=dispatch_now)
+            except Exception:  # noqa: BLE001 - leave the row terminally guarded by its lease
+                logger.exception("Failed to finalize dose timer %s", timer.timer_id)
+            stats[status.lower()] += 1
+            if error:
+                stats["errors"][str(timer.timer_id)] = error
     return stats
 
 
@@ -1112,6 +1122,7 @@ class KidsCompassInteractiveBot:
     def _finish_onboarding(self, chat_id: int, mid: Optional[int], state: dict, region: str) -> None:
         payload = dict(state.get("payload") or {})
         nickname = payload.get("nickname") or ""
+        had_active_profile = self.db.has_active_profile(chat_id)
         if state.get("step") == ST_CHILD_REGION and nickname and payload.get("birth_date"):
             self.db.add_child(chat_id, nickname, payload["birth_date"], None)
             done = f"✅ <b>{esc(nickname)}</b> 등록 완료! 체중은 해열제 계산 때 골라요."
@@ -1122,7 +1133,8 @@ class KidsCompassInteractiveBot:
             self.db.clear_onboarding_state(chat_id)
             self._show_home(chat_id, mid)
             return
-        self.db.set_default_region(chat_id, region)
+        if not had_active_profile:
+            self.db.set_default_region(chat_id, region)
         self.db.clear_onboarding_state(chat_id)
         self.channel.send_message(chat_id, f"{done}\n📍 지역: <b>{esc(region)}</b>")
         self._show_home(chat_id, None)
@@ -1315,6 +1327,7 @@ class KidsCompassInteractiveBot:
                                 build_food_hub_keyboard())
 
     def _show_food_search(self, chat_id: int, mid: Optional[int], query: str) -> None:
+        query = str(query).strip()[:40]
         subject_label, age_months, is_pregnancy = self._food_context(chat_id)
         items = search_foods(query, db=self.db)
         # Keep the state open so a miss or a second plain-text query remains useful;
@@ -1322,8 +1335,15 @@ class KidsCompassInteractiveBot:
         self.db.set_onboarding_state(chat_id, secrets.token_hex(4), "FOOD", ST_FOOD_SEARCH, {},
                                      self._clock() + ONBOARDING_TTL)
         title = f"'{query}' 검색 결과"
-        self._safe_edit_or_send(chat_id, mid, format_food_list_html(title, items, age_months, is_pregnancy),
-                                build_food_list_keyboard(items))
+        shown = items[:8]
+        text = format_food_list_html(title, shown, age_months, is_pregnancy)
+        while shown and not fits_limits(text):
+            shown = shown[:-1]
+            text = format_food_list_html(title, shown, age_months, is_pregnancy)
+        if not fits_limits(text):
+            shown = []
+            text = format_food_list_html(title, shown, age_months, is_pregnancy)
+        self._safe_edit_or_send(chat_id, mid, text, build_food_list_keyboard(shown))
 
     def _route_fever(self, chat_id: int, mid: Optional[int], action: str, args: list[str]) -> None:
         if action == "":

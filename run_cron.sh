@@ -50,13 +50,13 @@ case "$TASK" in
         "$APP_DIR/venv/bin/python" admission_bot_runner.py --dispatch-personalized --stream policy --confirm-live >> "$LOG_FILE" 2>&1
         ;;
     kids_milestone)
-        "$APP_DIR/venv/bin/python" kids_bot_runner.py --dispatch-milestone >> "$LOG_FILE" 2>&1
+        "$APP_DIR/venv/bin/python" kids_bot_runner.py --dispatch-milestone --confirm-live >> "$LOG_FILE" 2>&1
         ;;
     kids_weekend)
-        "$APP_DIR/venv/bin/python" kids_bot_runner.py --dispatch-weekend >> "$LOG_FILE" 2>&1
+        "$APP_DIR/venv/bin/python" kids_bot_runner.py --dispatch-weekend --confirm-live >> "$LOG_FILE" 2>&1
         ;;
     kids_dday)
-        "$APP_DIR/venv/bin/python" kids_bot_runner.py --dispatch-dday >> "$LOG_FILE" 2>&1
+        "$APP_DIR/venv/bin/python" kids_bot_runner.py --dispatch-dday --confirm-live >> "$LOG_FILE" 2>&1
         ;;
     chungyak_collect)
         "$APP_DIR/venv/bin/python" chungyak_bot_runner.py --collect >> "$LOG_FILE" 2>&1

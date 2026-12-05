@@ -159,7 +159,7 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         priority=5,
         default_times=("09:30",),
         days_mode="CUSTOM",
-        weekdays=(1,),
+        weekdays=(2,),
     ),
     "kids_weekend": TaskSpec(
         task_id="kids_weekend",
@@ -169,7 +169,7 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         priority=6,
         default_times=("17:00",),
         days_mode="CUSTOM",
-        weekdays=(3,),
+        weekdays=(4,),
     ),
     "kids_dday": TaskSpec(
         task_id="kids_dday",
@@ -179,7 +179,7 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         priority=7,
         default_times=("09:00",),
         days_mode="CUSTOM",
-        weekdays=(0,),
+        weekdays=(1,),
     ),
     "chungyak_collect": TaskSpec(
         task_id="chungyak_collect",

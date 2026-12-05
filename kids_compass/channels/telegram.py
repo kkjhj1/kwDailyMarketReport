@@ -388,14 +388,60 @@ def format_milestone_push_html(items: list[dict], today: date, subtitle: str = "
     return "\n".join(lines)
 
 
+def _compact_milestone_line(line: str, limit: int = 320) -> str:
+    """Keep a fallback line valid HTML when catalogue text is unexpectedly huge."""
+    if len(line) <= limit:
+        return line
+    visible = html.unescape(_TAG_RE.sub("", line))
+    return esc(visible[: limit - 1].rstrip()) + "…"
+
+
+def _compact_milestone_section(text: str, max_items: int) -> str:
+    """Retain the section preamble and a bounded number of short item rows."""
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines) if re.match(r"^\s*\d+\.\s", line)]
+    if not starts:
+        return "\n".join(_compact_milestone_line(line) for line in lines)
+    prefix = lines[:starts[0]][:2]
+    blocks = []
+    for n, start in enumerate(starts[:max(0, int(max_items))]):
+        end = starts[n + 1] if n + 1 < len(starts) else len(lines)
+        # A compact merged card keeps the title and subject/date row; the
+        # longer description remains available from the interactive menu.
+        blocks.append([_compact_milestone_line(line) for line in lines[start:end][:2]])
+    omitted = len(starts) - len(blocks)
+    if omitted:
+        blocks.append([f"➕ 그 외 {omitted}건은 홈에서 확인하세요."])
+    compact_lines = [_compact_milestone_line(line) for line in prefix]
+    for block in blocks:
+        compact_lines.extend(block)
+    return "\n".join(compact_lines)
+
+
 def format_combined_milestone_push_html(d14_text: str, weekly_text: str) -> str:
-    """Merge the two Tuesday health sections into one compact Telegram card."""
-    sections = ["🩺 <b>우리 아이 건강 체크 알림</b>"]
-    if d14_text:
-        sections += ["", "⏳ <b>마감 D-14 리마인드</b>", "\n".join(d14_text.splitlines()[1:])]
-    if weekly_text:
-        sections += ["", "📅 <b>이번 주 챙길 항목</b>", "\n".join(weekly_text.splitlines()[1:])]
-    return "\n".join(sections)
+    """Merge the two Tuesday health sections and enforce TG-01 limits."""
+
+    def render(d14_section: str, weekly_section: str) -> str:
+        sections = ["🩺 <b>우리 아이 건강 체크 알림</b>"]
+        if d14_section:
+            sections += ["", "⏳ <b>마감 D-14 리마인드</b>", "\n".join(d14_section.splitlines()[1:])]
+        if weekly_section:
+            sections += ["", "📅 <b>이번 주 챙길 항목</b>", "\n".join(weekly_section.splitlines()[1:])]
+        return "\n".join(sections)
+
+    combined = render(d14_text, weekly_text)
+    if fits_limits(combined):
+        return combined
+    # Reduce rendered item rows before falling back to a no-detail card. The
+    # callbacks still carry the complete claimed entity list separately.
+    for d14_count, weekly_count in ((3, 3), (2, 2), (2, 1), (1, 1), (1, 0), (0, 1), (0, 0)):
+        candidate = render(
+            _compact_milestone_section(d14_text, d14_count) if d14_text else "",
+            _compact_milestone_section(weekly_text, weekly_count) if weekly_text else "",
+        )
+        if fits_limits(candidate):
+            return candidate
+    return "🩺 <b>우리 아이 건강 체크 알림</b>\n항목이 많아 홈에서 자세히 확인해 주세요."
 
 
 def format_d14_milestone_push_html(items: list[dict], today: date) -> str:
@@ -555,6 +601,32 @@ def format_dose_timer_push_html(child_name: str, timer: DoseTimer, given_at_str:
         f"<i>{esc(CROSS_TIMER_NOTICE)}</i>",
     ]
     return "\n".join(lines)
+
+
+def format_multi_dose_timers_push_html(items: Iterable[tuple[str, DoseTimer]]) -> str:
+    """Render one compact cross-dosing reminder for all due children of a user."""
+    items = list(items)
+    lines = ["⏰ <b>아이별 교차복용 확인 알림</b>",
+             "아래 아이별로 확인하고, 제품 설명서·의료진 지시를 먼저 따르세요.", ""]
+    for n, (child_name, timer) in enumerate(items, 1):
+        raw_given = getattr(timer, "given_ingredient", "") or ""
+        raw_given = raw_given.value if isinstance(raw_given, IngredientType) else str(raw_given)
+        try:
+            given_label = IngredientType(raw_given).label
+        except (TypeError, ValueError):
+            given_label = raw_given or "확인 필요"
+        lines.append(f"{n}. 👧 <b>{esc(child_name or '아이')}</b> · 기록 성분 <b>{esc(given_label)}</b>")
+    lines += ["", "⛔ 이부프로펜 ↔ 덱시부프로펜은 같은 NSAID 계열이라 교차복용하지 않습니다.",
+              f"<i>{esc(CROSS_TIMER_NOTICE)}</i>"]
+    text = "\n".join(lines)
+    if fits_limits(text):
+        return text
+    # Keep one row per child but remove optional prose if catalogue/user text is large.
+    compact = ["⏰ <b>아이별 교차복용 확인 알림</b>"]
+    compact.extend(f"{n}. 👧 <b>{esc(str(name)[:80])}</b>" for n, (name, _timer) in enumerate(items, 1))
+    compact += ["", "⛔ 교차복용은 제품 설명서·의료진 지시를 먼저 확인하세요.",
+                f"<i>{esc(CROSS_TIMER_NOTICE)}</i>"]
+    return "\n".join(compact)
 
 
 def format_cross_dosing_html() -> str:

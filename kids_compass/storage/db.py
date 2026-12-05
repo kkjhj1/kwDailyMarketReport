@@ -548,6 +548,21 @@ class KidsCompassDatabase:
             self.conn.execute(
                 "UPDATE kids_moonlight_hospitals SET is_placeholder = 1 WHERE last_verified_at LIKE '미검증%'"
             )
+        # Legacy databases may contain multiple primary children. Keep the oldest
+        # row as the deterministic survivor before adding the partial unique index.
+        self.conn.execute(
+            """UPDATE kids_children
+               SET is_primary = 0, updated_at = CURRENT_TIMESTAMP
+               WHERE is_primary = 1
+                 AND child_id NOT IN (
+                     SELECT MIN(child_id) FROM kids_children
+                     WHERE is_primary = 1 GROUP BY telegram_user_id
+                 )"""
+        )
+        self.conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_kids_one_primary_per_user "
+            "ON kids_children(telegram_user_id) WHERE is_primary = 1"
+        )
 
     def _add_columns(self, table: str, specs: tuple[tuple[str, str], ...]) -> list[str]:
         existing = self._columns(table)
@@ -823,11 +838,26 @@ class KidsCompassDatabase:
         return cur.rowcount > 0
 
     def delete_child(self, child_id: int, telegram_user_id: int | str) -> bool:
-        cur = self.conn.execute(
-            "DELETE FROM kids_children WHERE child_id = ? AND telegram_user_id = ?",
-            (int(child_id), str(telegram_user_id)),
-        )
-        self.conn.commit()
+        uid = str(telegram_user_id)
+        with self.conn:
+            cur = self.conn.execute(
+                "DELETE FROM kids_children WHERE child_id = ? AND telegram_user_id = ?",
+                (int(child_id), uid),
+            )
+            if cur.rowcount:
+                has_primary = self.conn.execute(
+                    "SELECT 1 FROM kids_children WHERE telegram_user_id = ? AND is_primary = 1 LIMIT 1",
+                    (uid,),
+                ).fetchone()
+                if has_primary is None:
+                    self.conn.execute(
+                        """UPDATE kids_children SET is_primary = 1, updated_at = ?
+                           WHERE child_id = (
+                               SELECT child_id FROM kids_children
+                               WHERE telegram_user_id = ? ORDER BY child_id LIMIT 1
+                           )""",
+                        (_now(), uid),
+                    )
         return cur.rowcount > 0
 
     # ── pregnancy (separate from children — never used by the fever calculator) ──

@@ -196,6 +196,7 @@ def run_demo() -> None:
 
 
 def run_poll(db: KidsCompassDatabase, channel: KidsTelegramChannel) -> None:
+    startup_cutoff = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     try:
         channel.set_my_commands()
     except Exception as exc:  # noqa: BLE001
@@ -209,7 +210,7 @@ def run_poll(db: KidsCompassDatabase, channel: KidsTelegramChannel) -> None:
             offset = bot.poll_once(offset)
             if time.monotonic() - last_timer_dispatch >= 30.0:
                 try:
-                    dispatch_due_dose_timers(db, channel)
+                    dispatch_due_dose_timers(db, channel, startup_cutoff=startup_cutoff)
                 except Exception:  # noqa: BLE001 - timer delivery must not kill polling
                     logger.exception("Due dose timer dispatch failed inside poll loop")
                 last_timer_dispatch = time.monotonic()
@@ -346,6 +347,8 @@ def main() -> None:
                         help="Send the 검진·예방접종·임신 checkpoint push (one message per user)")
     parser.add_argument("--dispatch-timers", action="store_true",
                         help="Send due fever cross-dosing timers")
+    parser.add_argument("--confirm-live", action="store_true",
+                        help="Explicitly authorize live Telegram delivery (required without --dry-run)")
     parser.add_argument("--import-hospitals", metavar="PATH",
                         help="Import E-gen hospital XML/JSON/CSV and opening hours")
     parser.add_argument("--import-catalog", metavar="PATH",
@@ -358,6 +361,9 @@ def main() -> None:
         run_demo()
         return
     dispatching = args.dispatch_weekend or args.dispatch_dday or args.dispatch_milestone or args.dispatch_timers
+    if dispatching and not args.dry_run and not args.confirm_live:
+        print("[PROD-LIVE] live dispatch denied: pass --confirm-live or use --dry-run.")
+        return 1
     if not (args.seed_sample or args.poll or dispatching or args.import_hospitals or args.import_catalog):
         parser.print_help()
         return
@@ -412,4 +418,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main() or 0)
