@@ -2393,19 +2393,22 @@ class MarketBriefDatabase:
         return dec
 
     @staticmethod
-    def _price_within(value: Any, cap: Decimal | None) -> bool:
-        """Keeps 분양가 미공개 (None/invalid -> unknown != over budget); otherwise exact Decimal compare."""
-        if cap is None or value is None:
+    def _price_within(value: Any, cap: Decimal | None, *, include_unknown: bool = False) -> bool:
+        """No cap -> keep. 분양가 미공개 (None/empty/invalid/non-finite) -> `include_unknown` (default excluded when a
+        budget is set). Otherwise exact Decimal compare (never binary float, never SQL TEXT compare)."""
+        if cap is None:
             return True
+        if value is None or isinstance(value, bool):
+            return include_unknown
         raw = str(value).strip()
         if not raw:
-            return True
+            return include_unknown
         try:
             dec = Decimal(raw)
         except (InvalidOperation, ValueError):
-            return True
+            return include_unknown
         if not dec.is_finite():
-            return True
+            return include_unknown
         return dec <= cap
 
     @classmethod
@@ -2450,6 +2453,7 @@ class MarketBriefDatabase:
         today: date | None = None,
         regions: str = "",
         max_price: str = "",
+        include_unknown_price: bool = False,
     ) -> dict[str, Any]:
         """Read-only chungyak sidecar card list for the mobile portal (never instantiates the chungyak DB class).
 
@@ -2459,7 +2463,8 @@ class MarketBriefDatabase:
         on pre-migration sidecars fall back to None. Missing file/table -> {"today", "items": [], "regions": [],
         "truncated": False}.
         `regions` (comma-separated region_sido, merged with `region`) is a bound `IN (...)` filter; `max_price`
-        (억) keeps `min_price_eok IS NULL` and compares in Python with exact Decimal (no binary float, no TEXT compare).
+        (억) compares in Python with exact Decimal (no binary float, no TEXT compare); with a `max_price` set, 분양가
+        미공개 rows (`min_price_eok` NULL/invalid) are excluded unless `include_unknown_price=True`.
         """
         region_f, type_f, status_f = self.normalize_listing_filters(region, notice_type, status)
         region_set = self.normalize_listing_regions(regions)
@@ -2522,7 +2527,7 @@ class MarketBriefDatabase:
         rank = {"open": 0, "upcoming": 1, "closed": 2}
         items: list[dict[str, Any]] = []
         for r in rows:
-            if not self._price_within(r.get("min_price_eok"), price_cap):
+            if not self._price_within(r.get("min_price_eok"), price_cap, include_unknown=bool(include_unknown_price)):
                 continue
             rs, re_ = self._iso_date(r.get("receipt_start")), self._iso_date(r.get("receipt_end"))
             st, d_day, badge = self._listing_badge(rs, re_, today_d)

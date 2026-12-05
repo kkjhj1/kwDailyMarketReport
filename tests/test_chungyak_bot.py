@@ -3407,18 +3407,30 @@ class ListingsRegionsPriceTests(unittest.TestCase):
         self.assertEqual(self.keys(self.mdb.list_chungyak_listings(regions="서울,부산", today=self.TODAY)), {"B", "C"})
         self.assertEqual(self.keys(self.mdb.list_chungyak_listings(region="경기", regions="서울", today=self.TODAY)),
                          {"A", "B", "D"})
-        # Decimal compare: 7.0000000000000001 > 7 (a float() compare would wrongly keep B); None price is kept
-        self.assertEqual(self.keys(self.mdb.list_chungyak_listings(max_price="7", today=self.TODAY)), {"A", "C"})
+        # Decimal compare: 7.0000000000000001 > 7 (a float() compare would wrongly keep B); with a budget set the
+        # unknown (None) price C is excluded by default and kept only with include_unknown_price=True.
+        self.assertEqual(self.keys(self.mdb.list_chungyak_listings(max_price="7", today=self.TODAY)), {"A"})
+        self.assertEqual(self.keys(self.mdb.list_chungyak_listings(max_price="7", today=self.TODAY,
+                                                                   include_unknown_price=True)), {"A", "C"})
         self.assertEqual(self.keys(self.mdb.list_chungyak_listings(region="경기", max_price="10", today=self.TODAY)),
                          {"A"})
         self.assertEqual(self.keys(self.mdb.list_chungyak_listings(max_price="12", today=self.TODAY)),
+                         {"A", "B", "D"})
+        self.assertEqual(self.keys(self.mdb.list_chungyak_listings(max_price="12", today=self.TODAY,
+                                                                   include_unknown_price=True)),
                          {"A", "B", "C", "D"})
+        # No budget -> unknown price always listed, regardless of the flag.
+        self.assertIn("C", self.keys(self.mdb.list_chungyak_listings(today=self.TODAY)))
 
     def test_api_validates_regions_and_max_price(self):
         self._seed(datetime.now(KST).date())
         ok = self.client.get("/api/chungyak/listings", params={"regions": "서울,부산", "max_price": "7.5"})
         self.assertEqual(ok.status_code, 200)
-        self.assertEqual(self.keys(ok.json()), {"B", "C"})
+        self.assertEqual(self.keys(ok.json()), {"B"})
+        ok2 = self.client.get("/api/chungyak/listings",
+                              params={"regions": "서울,부산", "max_price": "7.5", "include_unknown_price": "true"})
+        self.assertEqual(ok2.status_code, 200)
+        self.assertEqual(self.keys(ok2.json()), {"B", "C"})
         for params in ({"max_price": "abc"}, {"max_price": "-1"}, {"max_price": "0"}, {"max_price": "NaN"},
                        {"max_price": "Infinity"}, {"max_price": "1" * 20}, {"regions": "서울,<script>"},
                        {"regions": "a;b"}):
@@ -3431,7 +3443,8 @@ class ListingsRegionsPriceTests(unittest.TestCase):
         conn.execute("UPDATE chungyak_notices SET receipt_start = '2026-12-05', receipt_end = '2026-12-12'")
         conn.commit()
         conn.close()
-        item = self.mdb.list_chungyak_listings(today=self.TODAY, max_price="5")["items"][0]
+        self.assertEqual(self.mdb.list_chungyak_listings(today=self.TODAY, max_price="5")["items"], [])
+        item = self.mdb.list_chungyak_listings(today=self.TODAY, max_price="5", include_unknown_price=True)["items"][0]
         self.assertIsNone(item["move_in_ym"])
         self.assertIsNone(item["is_regulated"])
         self.assertIsNone(self.mdb.list_chungyak_notices()[0]["move_in_ym"])
@@ -3460,6 +3473,274 @@ class ListingsRegionsPriceTests(unittest.TestCase):
     def test_admin_ui_shows_move_in_escaped(self):
         src = (ROOT / "market_brief/admin_ui.py").read_text(encoding="utf-8")
         self.assertIn("esc(n.move_in_ym)", src)
+
+    def test_price_within_unknown_policy(self):
+        from market_brief.storage.db import MarketBriefDatabase as M
+
+        cap = Decimal("5")
+        for unknown in (None, "", "  ", "abc", "NaN", "Infinity", True):
+            with self.subTest(value=unknown):
+                self.assertFalse(M._price_within(unknown, cap))
+                self.assertTrue(M._price_within(unknown, cap, include_unknown=True))
+                self.assertTrue(M._price_within(unknown, None))
+        self.assertTrue(M._price_within("5", cap))
+        self.assertFalse(M._price_within("5.0000000000000001", cap))
+        self.assertFalse(M._price_within("5.0000000000000001", cap, include_unknown=True))
+
+    def test_portal_has_include_unknown_price_checkbox(self):
+        html_text = self.client.get("/chungyak").text
+        for needle in ('id="ls-unknown"', 'type="checkbox"', "가격 미공개 포함", "include_unknown_price",
+                       "syncUnknown", "label.chk", "min-height:44px", "unkChk.disabled", "replaceState"):
+            self.assertIn(needle, html_text)
+        css_rule = re.search(r"\.filters label\.chk\{[^}]*\}", html_text)
+        self.assertIsNotNone(css_rule)
+        self.assertIn("min-height:44px", css_rule.group(0))
+        for banned in ("onclick=", "onchange=", "Number(", "parseFloat("):
+            self.assertNotIn(banned, html_text)
+
+
+# =========================================================================================================
+# 주택형별 상세 (Mdl) enrichment + legacy content_hash compatibility
+# =========================================================================================================
+_MDL_APT = "getAPTLttotPblancMdl"
+
+
+def _detail_rec(i: int) -> dict:
+    rec = dict(APT_DETAIL_REC, HOUSE_MANAGE_NO=f"20269911{i:02d}", PBLANC_NO=f"20269911{i:02d}",
+               HOUSE_NM=f"주택형 테스트 {i}")
+    rec.pop("MIN_PRICE_EOK", None)  # real Detail API carries no price
+    return rec
+
+
+def _mdl_rows(i: int) -> list[dict]:
+    k = {"HOUSE_MANAGE_NO": f"20269911{i:02d}", "PBLANC_NO": f"20269911{i:02d}"}
+    return [
+        dict(k, HOUSE_TY="084.9903C", LTTOT_TOP_AMOUNT="52,000"),
+        dict(k, HOUSE_TY="055.0000A", LTTOT_TOP_AMOUNT=" 48000 "),
+        dict(k, HOUSE_TY="074.0000B", LTTOT_TOP_AMOUNT="0"),
+        dict(k, HOUSE_TY="074.0000B", LTTOT_TOP_AMOUNT="-"),
+        dict(k, HOUSE_TY="074.0000B", LTTOT_TOP_AMOUNT="NaN"),
+        dict(k, HOUSE_TY="074.0000B", LTTOT_TOP_AMOUNT="Infinity"),
+        dict(k, HOUSE_TY="", SUPLY_AR="0", LTTOT_TOP_AMOUNT="abc"),
+    ]
+
+
+class _MdlFake:
+    """Endpoint-routed fake: detail APT + paginated Mdl (with totalCount); competition endpoints return nothing."""
+
+    def __init__(self, n_notices=1, mdl_rows=None, mdl_error=None, mdl_payload=None):
+        self.calls: list[tuple[str, int]] = []
+        self.details = [_detail_rec(i) for i in range(n_notices)]
+        self.mdl_rows = mdl_rows if mdl_rows is not None else [r for i in range(n_notices) for r in _mdl_rows(i)]
+        self.mdl_error = mdl_error
+        self.mdl_payload = mdl_payload
+
+    def __call__(self, endpoint: str, params: dict) -> dict:
+        self.calls.append((endpoint, int(params.get("page") or 1)))
+        if endpoint in cy_collector.MDL_ENDPOINTS:
+            if self.mdl_error is not None:
+                raise self.mdl_error
+            if self.mdl_payload is not None:
+                return self.mdl_payload
+            rows = list(self.mdl_rows) if endpoint == _MDL_APT else []
+            page, per = int(params["page"]), int(params["perPage"])
+            return {"data": rows[(page - 1) * per:page * per], "totalCount": len(rows)}
+        if endpoint == cy_collector.ENDPOINTS["APT"]:
+            return {"data": [dict(r) for r in self.details]}
+        return {"data": []}
+
+    def mdl_calls(self) -> int:
+        return sum(1 for ep, _ in self.calls if ep in cy_collector.MDL_ENDPOINTS)
+
+
+class MdlEnrichmentTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = contextlib.ExitStack()
+        self.stack.enter_context(patch.object(socket.socket, "connect", side_effect=AssertionError("network used")))
+        self.stack.enter_context(patch("urllib.request.urlopen", side_effect=AssertionError("network used")))
+
+    def tearDown(self):
+        self.stack.close()
+
+    def test_parsers_decimal_only(self):
+        p = cy_collector.parse_mdl_price_eok
+        self.assertEqual(p("52,000"), Decimal("5.2"))
+        self.assertIsInstance(p("52,000"), Decimal)
+        self.assertEqual(p(" 123456 "), Decimal("12.3456"))
+        for bad in ("0", "-1", "-", "", None, "NaN", "Infinity", "abc", True):
+            with self.subTest(bad=bad):
+                self.assertIsNone(p(bad))
+        a = cy_collector.parse_mdl_area
+        self.assertEqual(a({"HOUSE_TY": "055.0000A"}), Decimal("55.0000"))
+        self.assertEqual(a({"HOUSE_TY": "084.9903C"}), Decimal("84.9903"))
+        self.assertEqual(a({"HOUSE_TY": "타입A", "SUPLY_AR": "101.52"}), Decimal("101.52"))
+        self.assertEqual(a({"HOUSE_TY": "000.0000A", "SUPLY_AR": "59.9"}), Decimal("59.9"))
+        self.assertIsNone(a({"HOUSE_TY": "A", "SUPLY_AR": "NaN"}))
+        self.assertIsNone(a({}))
+
+    def test_index_keyed_by_manage_and_pblanc_only(self):
+        idx = cy_collector.build_mdl_index([
+            {"HOUSE_NM": "x", "HOUSE_TY": "059.0000A", "LTTOT_TOP_AMOUNT": "30000"},
+            {"HOUSE_MANAGE_NO": "M", "HOUSE_TY": "059.0000A", "LTTOT_TOP_AMOUNT": "30000"},
+            {"HOUSE_MANAGE_NO": "M", "PBLANC_NO": "P", "HOUSE_TY": "059.0000A", "LTTOT_TOP_AMOUNT": "30000"},
+        ])
+        self.assertEqual(list(idx), [("M", "P")])
+
+    def test_batch_fetch_not_n_plus_one_and_values(self):
+        one, many = _MdlFake(n_notices=1), _MdlFake(n_notices=6)
+        n1 = ChungyakCollector(fetch_json=one).fetch()
+        n6 = ChungyakCollector(fetch_json=many).fetch()
+        self.assertEqual((len(n1), len(n6)), (1, 6))
+        self.assertEqual(one.mdl_calls(), len(cy_collector.MDL_ENDPOINTS))
+        self.assertEqual(many.mdl_calls(), len(cy_collector.MDL_ENDPOINTS))  # independent of notice count
+        for n in n1 + n6:
+            self.assertEqual(n.min_price_eok, Decimal("4.8"))  # 48000만원; 0 / - / NaN / Infinity ignored
+            self.assertIsInstance(n.min_price_eok, Decimal)
+            self.assertEqual(n.min_area_m2, Decimal("55.0000"))
+            self.assertEqual(n.max_area_m2, Decimal("84.9903"))
+        # pagination: 42 rows at perPage=10 -> 5 pages for APT + 1 page for REMNDR, still not per notice
+        paged = _MdlFake(n_notices=6)
+        ChungyakCollector(fetch_json=paged, mdl_per_page=10).fetch()
+        self.assertEqual([p for ep, p in paged.calls if ep == _MDL_APT], [1, 2, 3, 4, 5])
+        self.assertEqual(paged.mdl_calls(), 6)
+        # dedicated Mdl fetcher is honoured (detail fetcher never sees Mdl endpoints)
+        detail, mdl = _MdlFake(n_notices=1), _MdlFake(n_notices=1)
+        got = ChungyakCollector(fetch_json=detail, fetch_mdl_json=mdl).fetch()[0]
+        self.assertEqual(got.min_price_eok, Decimal("4.8"))
+        self.assertEqual(detail.mdl_calls(), 0)
+
+    def test_page_cap_drops_possibly_partial_keys(self):
+        fake = _MdlFake(n_notices=3)
+        with self.assertLogs("chungyak_brief.collector", level="WARNING"):
+            ns = ChungyakCollector(fetch_json=fake, mdl_per_page=7, mdl_max_pages=2).fetch()
+        by = {n.house_manage_no: n for n in ns}
+        self.assertEqual(by["2026991100"].min_price_eok, Decimal("4.8"))  # page 1 fully
+        self.assertIsNone(by["2026991101"].min_price_eok)  # last fetched page -> may continue -> dropped
+        self.assertIsNone(by["2026991102"].min_price_eok)  # never fetched
+
+    def test_mdl_failure_fail_open_preserves_db(self):
+        db = ChungyakDatabase(":memory:")
+        try:
+            res1 = ChungyakCollector.store(db, ChungyakCollector(fetch_json=_MdlFake()).fetch())
+            key = res1["NEW"][0].notice_key
+            for fake in (_MdlFake(mdl_error=RuntimeError("quota")), _MdlFake(mdl_payload={"data": "garbage"}),
+                         _MdlFake(mdl_payload=["bad"])):
+                with self.subTest(fake=fake.mdl_error or fake.mdl_payload):
+                    with self.assertLogs("chungyak_brief.collector", level="WARNING"):
+                        ns = ChungyakCollector(fetch_json=fake).fetch()
+                    self.assertEqual(len(ns), 1)
+                    self.assertIsNone(ns[0].min_price_eok)  # incoming None (Detail has no price)
+                    res = ChungyakCollector.store(db, ns)
+                    self.assertEqual(len(res["UNCHANGED"]), 1)
+                    self.assertEqual(ns[0].min_price_eok, Decimal("4.8"))  # copied back from DB
+                    kept = db.get_notice(key)
+                    self.assertEqual((kept.min_price_eok, kept.min_area_m2, kept.max_area_m2, kept.revision),
+                                     (Decimal("4.8"), Decimal("55"), Decimal("84.9903"), 1))
+        finally:
+            db.close()
+
+    def test_sample_and_parse_record_make_no_network_calls(self):
+        with patch.object(cy_collector, "default_fetch_json", side_effect=AssertionError("called")), \
+                patch.object(ChungyakCollector, "fetch_mdl_index", side_effect=AssertionError("called")):
+            ns = cy_collector.sample_notices()
+            self.assertTrue(ns)
+            self.assertEqual({n.house_manage_no: n.min_price_eok for n in ns}["2026910001"], Decimal("9.8"))
+            self.assertIsNotNone(cy_collector.parse_record("APT", _detail_rec(0)))
+
+    # ------------------------------------------------------------------ legacy hash compatibility
+    def test_hash_excludes_price_area_and_legacy_payload_matches_old_formula(self):
+        a = make_notice("HX")
+        b = make_notice("HX", min_price_eok=Decimal("9.9"), min_area_m2=Decimal("10"), max_area_m2=Decimal("200"))
+        for f in ("min_price_eok", "min_area_m2", "max_area_m2"):
+            self.assertNotIn(f, a.hash_payload())
+        self.assertEqual(a.content_hash, b.content_hash)
+        import hashlib
+
+        old_payload = dict(a.hash_payload(), min_price_eok="5.2", min_area_m2="74.5", max_area_m2=None)
+        old = hashlib.sha256(json.dumps(old_payload, ensure_ascii=False, sort_keys=True,
+                                        separators=(",", ":")).encode("utf-8")).hexdigest()
+        self.assertEqual(a.compute_legacy_hash(min_price_eok=a.min_price_eok, min_area_m2=a.min_area_m2,
+                                               max_area_m2=a.max_area_m2), old)
+        self.assertNotEqual(old, a.content_hash)
+
+    @staticmethod
+    def _seed_legacy(db: ChungyakDatabase, n: ChungyakNotice) -> str:
+        """Simulates an OCI row stored before price/area left the hash (old hash over the STORED price/area)."""
+        db.upsert_notice(replace(n))
+        legacy = n.compute_legacy_hash(min_price_eok=n.min_price_eok, min_area_m2=n.min_area_m2,
+                                       max_area_m2=n.max_area_m2)
+        with db._tx() as conn:
+            conn.execute("UPDATE chungyak_notices SET content_hash = ? WHERE notice_key = ?", (legacy, n.notice_key))
+        return legacy
+
+    def test_legacy_rows_reupsert_with_mdl_is_unchanged(self):
+        db = ChungyakDatabase(":memory:")
+        try:
+            seeds = [make_notice(f"LG{i}", min_price_eok=None, min_area_m2=None) for i in range(5)]
+            seeds.append(make_notice("LGP"))  # legacy row that already had Detail price/area stored
+            legacy = {n.notice_key: self._seed_legacy(db, n) for n in seeds}
+            sent = db.reserve_delivery(chat_id="c1", notice_key="APT_GENERAL:LG0:LG0",
+                                       content_hash=legacy["APT_GENERAL:LG0:LG0"],
+                                       channel=ChannelType.CUSTOM_MATCH, trigger_context="CRON_TICK")
+            db.finalize_delivery(sent["delivery_key"], sent["lease_token"], DeliveryStatus.SENT)
+
+            incoming = [replace(n, min_price_eok=Decimal("4.8"), min_area_m2=Decimal("55.0000"),
+                                max_area_m2=Decimal("84.9903")).ensure_hash() for n in seeds]
+            res = ChungyakCollector.store(db, incoming)
+            self.assertEqual(len(res["AMENDED"]), 0)
+            self.assertEqual(len(res["UNCHANGED"]), len(seeds))
+            for n in incoming:
+                stored = db.get_notice(n.notice_key)
+                self.assertEqual(stored.revision, 1)
+                self.assertEqual(stored.content_hash, n.content_hash)  # normalized to the new hash
+                self.assertEqual((stored.min_price_eok, stored.min_area_m2, stored.max_area_m2),
+                                 (Decimal("4.8"), Decimal("55"), Decimal("84.9903")))
+
+            # Ledger re-keyed: the SENT row still suppresses both channels under the new hash (no duplicate send).
+            new_hash = incoming[0].content_hash
+            self.assertTrue(db.is_notice_delivered("c1", "APT_GENERAL:LG0:LG0", new_hash))
+            for ch in (ChannelType.CUSTOM_MATCH, ChannelType.REGULAR_DAILY):
+                self.assertIsNone(db.reserve_delivery(chat_id="c1", notice_key="APT_GENERAL:LG0:LG0",
+                                                      content_hash=new_hash, channel=ch,
+                                                      trigger_context="CRON_TICK"))
+            rows = db.list_deliveries(chat_id="c1")
+            self.assertEqual(len(rows), 1)
+            self.assertEqual((rows[0]["status"], rows[0]["content_hash"]), ("SENT", new_hash))
+            self.assertTrue(rows[0]["delivery_key"].endswith(new_hash[:12]))
+
+            # Second pass (Mdl down -> None) stays UNCHANGED and keeps the stored values.
+            again = [replace(n, min_price_eok=None, min_area_m2=None, max_area_m2=None).ensure_hash()
+                     for n in seeds]
+            res2 = ChungyakCollector.store(db, again)
+            self.assertEqual((len(res2["UNCHANGED"]), len(res2["AMENDED"])), (len(seeds), 0))
+            self.assertEqual(db.get_notice("APT_GENERAL:LG1:LG1").min_price_eok, Decimal("4.8"))
+
+            # A real 정정 on a legacy row is still AMENDED and keeps price/area when incoming is None.
+            fresh = ChungyakDatabase(":memory:")
+            try:
+                n = make_notice("AM", min_price_eok=Decimal("6.1"), min_area_m2=Decimal("59"))
+                self._seed_legacy(fresh, n)
+                amended = replace(n, receipt_end=date(2027, 1, 9), min_price_eok=None, min_area_m2=None).ensure_hash()
+                self.assertEqual(fresh.upsert_notice(amended), "AMENDED")
+                got = fresh.get_notice(n.notice_key)
+                self.assertEqual((got.revision, got.min_price_eok, got.min_area_m2), (2, Decimal("6.1"), Decimal("59")))
+            finally:
+                fresh.close()
+        finally:
+            db.close()
+
+    def test_mdl_value_change_never_amends(self):
+        db = ChungyakDatabase(":memory:")
+        try:
+            self.assertEqual(db.upsert_notice(make_notice("PV")), "NEW")
+            h0 = db.get_notice("APT_GENERAL:PV:PV").content_hash
+            upd = make_notice("PV", min_price_eok=Decimal("6.75"), max_area_m2=Decimal("101.5"))
+            self.assertEqual(db.upsert_notice(upd), "UNCHANGED")
+            got = db.get_notice("APT_GENERAL:PV:PV")
+            self.assertEqual((got.revision, got.content_hash, got.min_price_eok, got.max_area_m2),
+                             (1, h0, Decimal("6.75"), Decimal("101.5")))
+        finally:
+            db.close()
 
 
 if __name__ == "__main__":
