@@ -162,6 +162,8 @@ NOTICE_MIGRATIONS: tuple[tuple[str, str], ...] = (
 )
 CMPET_COLUMNS: tuple[str, ...] = ("max_cmpet_rate", "cmpet_summary")
 SIDECAR_COLUMNS: tuple[str, ...] = ("move_in_ym",)
+# 주택형별 상세(Mdl) enrichment: outside content_hash; incoming None never overwrites stored values (Fail-Open).
+ENRICH_COLUMNS: tuple[str, ...] = ("min_price_eok", "min_area_m2", "max_area_m2")
 
 PROFILE_COLUMNS: tuple[str, ...] = (
     "residence_sido", "residence_sigungu", "residence_years", "is_homeless", "is_household_head",
@@ -376,6 +378,16 @@ class ChungyakDatabase:
         입주예정월 (`move_in_ym`) is an additive sidecar, also outside content_hash:
         - UNCHANGED + incoming value present and different -> only `move_in_ym` (+ updated_at) changes.
         - incoming value absent -> existing DB value is preserved (never NULLed) and copied back onto `notice`.
+
+        분양가·면적 (`min_price_eok` / `min_area_m2` / `max_area_m2`, 주택형별 상세 Mdl enrichment) are outside
+        content_hash too: incoming non-None values that differ are written without a revision bump; incoming None
+        preserves the stored value (also on AMENDED).
+
+        Legacy hash compatibility: rows stored before price/area left the hash carry the old hash. When the stored
+        hash equals `compute_legacy_hash()` (computed with the STORED price/area), the row is UNCHANGED: its
+        content_hash is normalized to the new hash (revision kept) and the delivery ledger rows of that notice are
+        re-keyed from the old hash to the new one in the same transaction, so SENT/UNKNOWN/FAILED(WINDOW_MISSED)
+        history keeps suppressing re-delivery ([PROD-LIVE]: no duplicate / compensatory sends).
         """
         notice.ensure_hash()
         row = self._notice_row(notice)
@@ -384,8 +396,8 @@ class ChungyakDatabase:
         ts = _utc_text(now)
         with self._tx() as conn:
             existing = conn.execute(
-                "SELECT content_hash, revision, max_cmpet_rate, cmpet_summary, move_in_ym FROM chungyak_notices "
-                "WHERE notice_key = ?",
+                "SELECT content_hash, revision, max_cmpet_rate, cmpet_summary, move_in_ym, "
+                "min_price_eok, min_area_m2, max_area_m2 FROM chungyak_notices WHERE notice_key = ?",
                 (notice.notice_key,),
             ).fetchone()
             if existing is None:
@@ -401,22 +413,38 @@ class ChungyakDatabase:
                 notice.cmpet_summary = str(existing["cmpet_summary"] or "")
             if not incoming_move_in:
                 notice.move_in_ym = normalize_move_in_ym(existing["move_in_ym"])
-            if existing["content_hash"] == row["content_hash"]:
+            for col in ENRICH_COLUMNS:
+                if row[col] is None:
+                    setattr(notice, col, to_decimal(existing[col]))
+            stored_hash = existing["content_hash"]
+            new_hash = row["content_hash"]
+            legacy_hash = notice.compute_legacy_hash(
+                min_price_eok=to_decimal(existing["min_price_eok"]),
+                min_area_m2=to_decimal(existing["min_area_m2"]),
+                max_area_m2=to_decimal(existing["max_area_m2"]),
+            )
+            if stored_hash in (new_hash, legacy_hash):
                 notice.revision = int(existing["revision"])
-                changed = (row["max_cmpet_rate"], row["cmpet_summary"]) != (
+                updates: dict[str, Any] = {}  # allowlisted column names only
+                for col in ENRICH_COLUMNS:
+                    if row[col] is not None and row[col] != existing[col]:
+                        updates[col] = row[col]
+                if incoming_cmpet and (row["max_cmpet_rate"], row["cmpet_summary"]) != (
                     existing["max_cmpet_rate"], existing["cmpet_summary"]
-                )
-                if incoming_cmpet and changed:
-                    conn.execute(
-                        "UPDATE chungyak_notices SET max_cmpet_rate = ?, cmpet_summary = ?, updated_at = ? "
-                        "WHERE notice_key = ?",
-                        (row["max_cmpet_rate"], row["cmpet_summary"], ts, notice.notice_key),
-                    )
+                ):
+                    updates["max_cmpet_rate"] = row["max_cmpet_rate"]
+                    updates["cmpet_summary"] = row["cmpet_summary"]
                 if incoming_move_in and row["move_in_ym"] != existing["move_in_ym"]:
-                    # Additive backfill only: revision / content_hash untouched (no AMENDED alert).
+                    updates["move_in_ym"] = row["move_in_ym"]  # additive backfill (no AMENDED alert)
+                if stored_hash != new_hash:
+                    updates["content_hash"] = new_hash  # legacy hash normalization, revision kept
+                    self._rekey_deliveries_in_tx(conn, notice.notice_key, stored_hash, new_hash)
+                if updates:
+                    names = list(updates)
                     conn.execute(
-                        "UPDATE chungyak_notices SET move_in_ym = ?, updated_at = ? WHERE notice_key = ?",
-                        (row["move_in_ym"], ts, notice.notice_key),
+                        f"UPDATE chungyak_notices SET {', '.join(f'{c} = ?' for c in names)}, updated_at = ? "
+                        "WHERE notice_key = ?",
+                        [updates[c] for c in names] + [ts, notice.notice_key],
                     )
                 return "UNCHANGED"
             revision = int(existing["revision"]) + 1
@@ -425,6 +453,7 @@ class ChungyakDatabase:
                 if c != "notice_key"
                 and (incoming_cmpet or c not in CMPET_COLUMNS)
                 and (incoming_move_in or c not in SIDECAR_COLUMNS)
+                and (row[c] is not None or c not in ENRICH_COLUMNS)
             ]
             conn.execute(
                 f"UPDATE chungyak_notices SET {', '.join(f'{c} = ?' for c in sets)}, revision = ?, updated_at = ? "
@@ -433,6 +462,32 @@ class ChungyakDatabase:
             )
             notice.revision = revision
             return "AMENDED"
+
+    @staticmethod
+    def _rekey_deliveries_in_tx(conn: sqlite3.Connection, notice_key: str, old_hash: str, new_hash: str) -> int:
+        """Moves ledger rows of `notice_key` from `old_hash` to `new_hash` (content_hash + delivery_key).
+
+        Same revision, new hash representation only: keeps SENT / UNKNOWN / PENDING / QUEUED_MORNING suppression and
+        FAILED attempt / WINDOW_MISSED history intact. A row whose new delivery_key already exists keeps its key but
+        still gets the new content_hash (suppression is by content_hash). An in-flight lease finalizing with the old
+        key afterwards simply misses and is swept to UNKNOWN (terminal, never resent)."""
+        if not old_hash or old_hash == new_hash:
+            return 0
+        rows = conn.execute(
+            "SELECT delivery_key, chat_id, channel_type FROM chungyak_deliveries "
+            "WHERE notice_key = ? AND content_hash = ?",
+            (notice_key, old_hash),
+        ).fetchall()
+        for r in rows:
+            new_key = make_delivery_key(str(r["channel_type"]), str(r["chat_id"]), notice_key, new_hash)
+            taken = conn.execute(
+                "SELECT 1 FROM chungyak_deliveries WHERE delivery_key = ?", (new_key,)
+            ).fetchone() is not None
+            conn.execute(
+                "UPDATE chungyak_deliveries SET content_hash = ?, delivery_key = ? WHERE delivery_key = ?",
+                (new_hash, r["delivery_key"] if taken else new_key, r["delivery_key"]),
+            )
+        return len(rows)
 
     def get_notice(self, notice_key: str) -> Optional[ChungyakNotice]:
         with self._read() as conn:

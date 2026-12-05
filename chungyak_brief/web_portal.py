@@ -6,6 +6,8 @@ Two top tabs:
   (server-computed D-day badge, 🔒 규제 / 🏗 입주예정월 tags, 단지명, 지역·세대수, 접수기간·발표일, 최저분양가·면적,
   경쟁률, 청약홈 링크). The page URL's `?region=` / `?regions=` / `?max_price=` (personalized link from the bot's
   `🌐 웹에서 크게 보기`) pre-select the 지역 / 예산 filters (string compare only, never numeric parsing).
+  With a 예산 set, 분양가 미공개 notices are hidden unless `가격 미공개 포함` (`include_unknown_price=true`, synced to
+  the page URL) is checked; the checkbox is disabled/dimmed while 예산 is `전체`.
 - `📅 청약 캘린더` (`calendar`): `fetch('/api/chungyak/calendar?month=YYYY-MM')` -> date-grouped agenda of the month
   (+ link to the full grid calendar `/chungyak/calendar`). Loaded lazily on first open.
 
@@ -62,6 +64,11 @@ button:focus-visible,a.btn:focus-visible,select:focus-visible{outline:3px solid 
 .filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:0 0 8px}
 .filters label{display:flex;flex-direction:column;font-size:11px;color:#667085;min-width:0}
 .filters select{width:100%;min-width:0;font-size:14px;color:#1f2329;padding:0 4px}
+.filters label.chk{grid-column:1/-1;flex-direction:row;align-items:center;gap:8px;min-height:44px;font-size:14px;
+  color:#1f2329;cursor:pointer;padding:0 4px;-webkit-tap-highlight-color:transparent}
+.filters label.chk input{width:22px;height:22px;min-width:22px;margin:0;cursor:pointer}
+.filters label.chk.off{opacity:.45;cursor:not-allowed}
+.filters label.chk.off input{cursor:not-allowed}
 .count{font-size:13px;color:#475467;margin:4px 2px 8px}
 .card{background:#fff;border-radius:12px;padding:12px;margin:0 0 10px;min-width:0}
 .card .head{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 4px;min-width:0}
@@ -110,6 +117,8 @@ _JS = r"""
   var typeSel = document.getElementById('ls-type');
   var statusSel = document.getElementById('ls-status');
   var priceSel = document.getElementById('ls-price');
+  var unkChk = document.getElementById('ls-unknown');
+  var unkWrap = document.getElementById('ls-unknown-wrap');
   var PRICE_RE = /^\d{1,4}(\.\d{1,2})?$/;
   var REGION_BAD_RE = /[<>"'%;\\,]/;
   var calEl = document.getElementById('cal-list');
@@ -240,6 +249,24 @@ _JS = r"""
       }
       priceSel.value = mp;
     }
+    var iu = String(params.get('include_unknown_price') || '').trim().toLowerCase();
+    unkChk.checked = (iu === 'true' || iu === '1');
+  }
+  // 가격 미공개 포함: 예산(max_price)이 선택됐을 때만 의미가 있으므로 그 외에는 비활성·흐리게 표시한다.
+  function syncUnknown() {
+    var on = !!(priceSel.value && PRICE_RE.test(priceSel.value));
+    unkChk.disabled = !on;
+    unkWrap.classList.toggle('off', !on);
+    unkWrap.setAttribute('aria-disabled', on ? 'false' : 'true');
+  }
+  function syncUrl() {
+    if (!window.history || !window.history.replaceState) return;
+    var params;
+    try { params = new URLSearchParams(window.location.search); } catch (e) { return; }
+    if (unkChk.checked) params.set('include_unknown_price', 'true');
+    else params.delete('include_unknown_price');
+    var qs = params.toString();
+    window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
   }
   function loadListings() {
     var seq = ++state.lsSeq;
@@ -248,7 +275,10 @@ _JS = r"""
     if (rv && rv.indexOf(',') >= 0) q += '&regions=' + encodeURIComponent(rv);
     else if (rv) q += '&region=' + encodeURIComponent(rv);
     if (typeSel.value) q += '&notice_type=' + encodeURIComponent(typeSel.value);
-    if (priceSel.value && PRICE_RE.test(priceSel.value)) q += '&max_price=' + encodeURIComponent(priceSel.value);
+    if (priceSel.value && PRICE_RE.test(priceSel.value)) {
+      q += '&max_price=' + encodeURIComponent(priceSel.value);
+      if (unkChk.checked) q += '&include_unknown_price=true';
+    }
     listEl.innerHTML = '<div class="status">불러오는 중…</div>';
     countEl.textContent = '';
     fetch('/api/chungyak/listings?' + q, {headers: {'Accept': 'application/json'}})
@@ -269,7 +299,9 @@ _JS = r"""
         listEl.innerHTML = '<div class="status">공고를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.</div>';
       });
   }
+  priceSel.addEventListener('change', syncUnknown);
   [regionSel, typeSel, statusSel, priceSel].forEach(function (sel) { sel.addEventListener('change', loadListings); });
+  unkChk.addEventListener('change', function () { syncUrl(); loadListings(); });
 
   // ---------------------------------------------------------------- calendar (date-grouped agenda)
   function calCard(it, kinds) {
@@ -333,6 +365,7 @@ _JS = r"""
 
   selectTab(root.getAttribute('data-tab') || 'listings');
   applyQueryPreset();
+  syncUnknown();
   loadListings();
 })();
 """
@@ -372,6 +405,9 @@ def render_chungyak_portal_html(initial_month: str = "", initial_tab: str = "lis
         f"<label>유형<select id=\"ls-type\" aria-label=\"공고 유형 필터\">{_options(NOTICE_TYPE_FILTERS)}</select></label>"
         f"<label>상태<select id=\"ls-status\" aria-label=\"접수 상태 필터\">{_options(STATUS_FILTERS)}</select></label>"
         f"<label>예산<select id=\"ls-price\" aria-label=\"예산 필터 (최저 분양가)\">{_options(PRICE_FILTERS)}</select></label>"
+        "<label class=\"chk off\" id=\"ls-unknown-wrap\" for=\"ls-unknown\" aria-disabled=\"true\">"
+        "<input type=\"checkbox\" id=\"ls-unknown\" name=\"include_unknown_price\" value=\"true\" disabled>"
+        "<span>가격 미공개 포함</span></label>"
         "</div>\n"
         "<div class=\"count\" id=\"ls-count\" aria-live=\"polite\"></div>\n"
         "<div id=\"ls-list\" aria-live=\"polite\"></div>\n"

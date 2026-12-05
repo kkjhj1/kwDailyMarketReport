@@ -1946,6 +1946,7 @@ def create_admin_app(
         limit: int = 120,
         regions: str = "",
         max_price: str = "",
+        include_unknown_price: bool = False,
     ):
         try:
             region_f, type_f, status_f = MarketBriefDatabase.normalize_listing_filters(region, notice_type, status)
@@ -1959,6 +1960,7 @@ def create_admin_app(
         return db.list_chungyak_listings(
             region=region_f, notice_type=type_f, status=status_f, limit=limit,
             regions=",".join(regions_f), max_price=(max_price or "").strip(),
+            include_unknown_price=bool(include_unknown_price),
         )
 
     @app.get("/chungyak", response_class=HTMLResponse)
