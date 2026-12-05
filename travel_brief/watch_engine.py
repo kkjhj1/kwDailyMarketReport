@@ -1413,14 +1413,18 @@ def build_watch_alert_keyboard(dest_code: str, deal: FlightDeal, include_list: b
     if include_list:
         rows.append([
             {"text": "⚙️ 조건 변경", "callback_data": settings_cb},
-            {"text": "🔕 이 알림 끄기", "callback_data": f"trv:w:x:{code}"},
+            {"text": "✅ 예약완료·알림끄기", "callback_data": f"trv:w:x:{code}"},
         ])
-        rows.append([{"text": "📋 내 알림", "callback_data": "trv:w:l"}])
+        rows.append([
+            {"text": "⏸️ 잠시 중지", "callback_data": f"trv:w:pw:{code}"},
+            {"text": "📋 내 알림", "callback_data": "trv:w:l"},
+        ])
     else:
         rows.append([
             {"text": "⚙️ 알림 설정", "callback_data": settings_cb},
-            {"text": "🔕 알림 끄기", "callback_data": f"trv:w:x:{code}"},
+            {"text": "✅ 예약완료·알림끄기", "callback_data": f"trv:w:x:{code}"},
         ])
+        rows.append([{"text": "⏸️ 잠시 중지", "callback_data": f"trv:w:pw:{code}"}])
     return {"inline_keyboard": rows}
 
 

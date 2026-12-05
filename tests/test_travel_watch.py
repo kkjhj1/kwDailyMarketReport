@@ -376,7 +376,20 @@ def test_alert_card_escaped_short_and_callbacks():
     kb = build_watch_alert_keyboard("CTS", mk_deal(code="CTS", price=300_000))
     assert kb["inline_keyboard"][0][0]["url"].startswith("https://m-flight.naver.com/")
     assert all(len(cb.encode()) <= 64 for cb in all_callbacks(kb))
-    assert set(all_callbacks(kb)) == {"trv:w:m:CTS", "trv:w:x:CTS"}
+    assert set(all_callbacks(kb)) == {"trv:w:m:CTS", "trv:w:x:CTS", "trv:w:pw:CTS"}
+    # Booking-done + 1-tap pause buttons on both keyboard variants
+    for code, include_list in (("CTS", False), ("CTS", True), ("@JP", False), ("@JP", True)):
+        k = build_watch_alert_keyboard(code, mk_deal(code="CTS", price=300_000), include_list=include_list)
+        buttons = [b for row in k["inline_keyboard"] for b in row]
+        assert {"text": "✅ 예약완료·알림끄기", "callback_data": f"trv:w:x:{code}"} in buttons
+        assert {"text": "⏸️ 잠시 중지", "callback_data": f"trv:w:pw:{code}"} in buttons
+        assert all(len(cb.encode("utf-8")) <= 64 for cb in all_callbacks(k))
+        assert not any("알림 끄기" in b["text"] for b in buttons)
+    k = build_watch_alert_keyboard("CTS", mk_deal(code="CTS", price=300_000), include_list=True)
+    assert k["inline_keyboard"][-1] == [
+        {"text": "⏸️ 잠시 중지", "callback_data": "trv:w:pw:CTS"},
+        {"text": "📋 내 알림", "callback_data": "trv:w:l"},
+    ]
 
 
 # ----------------------------------------------------------------------
@@ -1407,7 +1420,7 @@ def test_country_watch_grouping_union_spec_and_card(mem_db):
     assert "일본 전체" in a_text and "ICN→KIX" in a_text and "160,000원" in a_text  # FUK weekday excluded
     assert "9~12개월" in a_text
     assert "ICN-KIX-20270115" in a_kb["inline_keyboard"][0][0]["url"]
-    assert set(all_callbacks(a_kb)) == {"trv:w:s:@JP", "trv:w:x:@JP", "trv:w:l"}
+    assert set(all_callbacks(a_kb)) == {"trv:w:s:@JP", "trv:w:x:@JP", "trv:w:pw:@JP", "trv:w:l"}
     assert "ICN→FUK" in got["b"][0] and "150,000원" in got["b"][0]
 
 
