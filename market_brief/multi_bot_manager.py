@@ -1285,11 +1285,13 @@ class MultiBotInteractionRouter:
                 body_html = format_telegram_html(briefing)
                 header_banner = "📢 <b>[직전 발송 최신 시황 브리핑]</b>\n──────────────\n"
                 content_html = self._enforce_tg01_limits(header_banner + body_html)
+                from market_brief.channels.telegram import _is_public_button_url
+
                 GATE_REGISTRY.update_preset_url("bf_rep", report_url)
-                kb = [
-                    [build_gate_button("bf_rep", "📊 웹 리포트 상세 분석 보기")],
-                    [{"text": "🔄 최신 시황 브리핑 다시 보기", "callback_data": "info:preview:brief_bot"}],
-                ]
+                kb = []
+                if _is_public_button_url(report_url):
+                    kb.append([{"text": "📊 웹 리포트 상세 분석 보기", "url": report_url}])
+                kb.append([{"text": "🔄 최신 시황 브리핑 다시 보기", "callback_data": "info:preview:brief_bot"}])
             except Exception as exc:
                 logger.warning("brief_bot onboarding preview fallback: %s", exc)
                 content_html = (

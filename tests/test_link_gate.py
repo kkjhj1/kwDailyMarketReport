@@ -102,14 +102,14 @@ class TestLinkGateSystem(unittest.TestCase):
         self.assertIn("취소", res_cancel["toast"])
 
     def test_briefing_service_uses_gate_buttons(self):
-        """Verifies that generate_bot_briefing outputs gate buttons instead of direct naked URLs."""
-        # Test brief_bot briefing
+        """Verifies brief_bot uses direct report URL button while menu_bot catalog uses 2-step gate buttons."""
+        # Test brief_bot briefing (direct 1-tap URL to /reports/latest.html)
         brief_gen = generate_bot_briefing("brief_bot")
         kb = brief_gen.get("inline_keyboard", [])
         self.assertTrue(len(kb) > 0)
         first_btn = kb[0][0]
-        self.assertIn("callback_data", first_btn, "Link button must use callback_data for 2-step gate")
-        self.assertTrue(first_btn["callback_data"].startswith("gate:g:"))
+        self.assertEqual(first_btn.get("url"), "http://161.33.196.211:8002/reports/latest.html")
+        self.assertNotIn("callback_data", first_btn)
 
         # Test menu_bot catalog
         menu_gen = generate_bot_briefing("menu_bot")
@@ -168,6 +168,15 @@ class TestLinkGateSystem(unittest.TestCase):
                 resolve_latest_brief_report_url(raw),
                 "http://161.33.196.211:8002/reports/latest.html",
             )
+
+    def test_brief_bot_preview_uses_direct_url_button_without_gate_prompt(self):
+        from market_brief.briefing_service import generate_bot_briefing
+
+        res = generate_bot_briefing("brief_bot", preset="morning")
+        kb = res.get("inline_keyboard") or []
+        first_row = kb[0]
+        self.assertEqual(first_row[0].get("url"), "http://161.33.196.211:8002/reports/latest.html")
+        self.assertNotIn("callback_data", first_row[0])
 
 
 if __name__ == "__main__":
