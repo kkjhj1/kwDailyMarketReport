@@ -1891,9 +1891,47 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     .cd-domain-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 12px; min-width: 0; }
     .cd-domain-btn { min-height: 44px; min-width: 0; border-radius: 10px; border: 1px solid var(--border); background: #fff; font: inherit; font-size: 13px; font-weight: 800; color: var(--text-muted); cursor: pointer; overflow-wrap: anywhere; }
     .cd-domain-btn.active { color: var(--primary); border-color: var(--primary); background: var(--primary-soft, #eff6ff); }
+
+    /* 🔒 Admin Entry Login Gate (server-injected body state → zero FOUC) */
+    .login-gate { display: none; }
+    body[data-auth-required="true"][data-authenticated="false"] #adminLoginGate {
+      display: flex; position: fixed; inset: 0; z-index: 1000000;
+      background: radial-gradient(circle at 50% 30%, #1e293b 0%, #020617 100%);
+      align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; overflow-y: auto;
+    }
+    body[data-auth-required="true"][data-authenticated="false"] .header,
+    body[data-auth-required="true"][data-authenticated="false"] .tab-bar,
+    body[data-auth-required="true"][data-authenticated="false"] .bottom-nav,
+    body[data-auth-required="true"][data-authenticated="false"] #botHealthStrip,
+    body[data-auth-required="true"][data-authenticated="false"] main.container,
+    body[data-auth-required="true"][data-authenticated="false"] #appSplashLoader { display: none !important; }
+    .login-gate-card {
+      width: 100%; max-width: 400px; padding: 24px; box-sizing: border-box; min-width: 0;
+      background: #0f172a; border: 1px solid #334155; border-radius: 16px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.6); color: #f8fafc;
+    }
+    .login-gate-title { font-size: 18px; font-weight: 800; margin-bottom: 6px; }
+    .login-gate-sub { font-size: 12.5px; color: #94a3b8; line-height: 1.5; margin-bottom: 16px; overflow-wrap: anywhere; }
+    .login-gate-card .form-input { width: 100%; box-sizing: border-box; font-size: 16px; margin-bottom: 10px; }
+    .login-gate-remember { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 13px; color: #cbd5e1; cursor: pointer; margin-bottom: 10px; }
+    .login-gate-remember input { width: 20px; height: 20px; margin: 0; }
+    .login-gate-error { color: var(--danger); font-size: 12.5px; min-height: 18px; margin-top: 10px; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
+
+  <!-- 🔒 Admin Entry Login Gate (visible only when auth required && not authenticated) -->
+  <div id="adminLoginGate" class="login-gate" role="dialog" aria-modal="true" aria-labelledby="loginGateTitle">
+    <form id="adminLoginForm" class="login-gate-card" autocomplete="on" novalidate>
+      <div id="loginGateTitle" class="login-gate-title">🔒 관리자 로그인</div>
+      <div class="login-gate-sub">관리자 비밀번호를 입력해 주세요. 로그인 시 90일간 유지됩니다.</div>
+      <input type="text" name="username" value="admin" autocomplete="username" style="display:none;" aria-hidden="true" tabindex="-1" />
+      <input type="password" id="loginPasswordInput" name="password" class="form-input" autocomplete="current-password" placeholder="관리자 비밀번호 입력" style="min-height:44px;" required />
+      <label class="login-gate-remember" style="min-height:44px;"><input type="checkbox" id="loginRememberCheck" checked /> 로그인 상태 유지 (90일)</label>
+      <button type="submit" id="loginSubmitBtn" class="btn btn-primary" style="width:100%; min-height:44px; justify-content:center;">로그인</button>
+      <div id="loginErrorMsg" class="login-gate-error" role="alert" aria-live="polite"></div>
+    </form>
+  </div>
 
   <!-- 🚀 Fullscreen App Splash & Cold-Start Loader -->
   <div id="appSplashLoader" class="app-splash-loader">
@@ -1972,6 +2010,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       <button class="btn btn-sm btn-primary" onclick="refreshCurrentTab()" title="관리자 화면 새로고침" aria-label="관리자 화면 새로고침">
         <span>🔄</span> <span class="btn-text">새로고침</span>
       </button>
+      <button type="button" id="btnAdminLogout" class="btn btn-sm btn-ghost" style="display:none; min-height:44px;" data-auth-action="logout" title="관리자 로그아웃" aria-label="관리자 로그아웃">🔓 로그아웃</button>
     </div>
   </header>
 
@@ -2876,7 +2915,12 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         bodyPayload = JSON.stringify(bodyPayload);
       }
       const res = await fetch(url, { ...opts, headers, body: bodyPayload });
-      if ((res.status === 401 || res.status === 503) && !opts._retriedAuth) {
+      if (res.status === 401) {
+        showAdminLoginGate('로그인이 만료되었거나 인증이 필요합니다. 다시 로그인해 주세요.');
+        const data401 = await res.json().catch(() => ({}));
+        throw new Error(data401.detail || '관리자 로그인이 필요합니다.');
+      }
+      if (res.status === 503 && !opts._retriedAuth) {
         const saved = await openAdminTokenModal('관리자 인증이 필요한 작업입니다.');
         if (saved) {
           return req(url, { ...opts, _retriedAuth: true });
@@ -4087,9 +4131,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const token = (localStorage.getItem('admin_api_token') || new URLSearchParams(window.location.search).get('token') || new URLSearchParams(window.location.search).get('admin_token') || '').trim();
       if (token) headers['X-Admin-Token'] = token;
       const res = await fetch(url, { method: opts.method || 'GET', headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
-      if (res.status === 401 && !opts._retriedAuth) {
-        const saved = await openAdminTokenModal('관리자 인증이 필요한 작업입니다.');
-        if (saved) return schedReq(url, { ...opts, _retriedAuth: true });
+      if (res.status === 401) {
+        showAdminLoginGate('로그인이 만료되었거나 인증이 필요합니다. 다시 로그인해 주세요.');
       }
       const data = await res.json().catch(() => ({}));
       return { ok: res.ok, status: res.status, data };
@@ -6084,12 +6127,138 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       window.addEventListener('focus', () => { if (healthPollAllowed() && Date.now() - H.lastFetchMs > 5000) refreshBotHealth(); });
     }
 
+    // =========================================================================
+    // 🔒 ADMIN ENTRY LOGIN GATE
+    // =========================================================================
+    let _adminConsoleStarted = false;
+
+    function isAuthRequired() {
+      return document.body.dataset.authRequired === 'true';
+    }
+
+    function updateLogoutButton() {
+      const btn = document.getElementById('btnAdminLogout');
+      if (!btn) return;
+      const show = isAuthRequired() && document.body.dataset.authenticated === 'true';
+      btn.style.display = show ? '' : 'none';
+    }
+
+    function showAdminLoginGate(message = '') {
+      document.body.dataset.authRequired = 'true';
+      document.body.dataset.authenticated = 'false';
+      hideSplashLoader();
+      updateLogoutButton();
+      const err = document.getElementById('loginErrorMsg');
+      if (err) err.textContent = message || '';
+      const input = document.getElementById('loginPasswordInput');
+      if (input) setTimeout(() => input.focus(), 50);
+    }
+
+    function startAdminConsole() {
+      if (_adminConsoleStarted) {
+        refreshCurrentTab();
+        return;
+      }
+      _adminConsoleStarted = true;
+      initBotHealthStrip();
+      applyDeepLink();
+    }
+
+    async function submitAdminLogin(ev) {
+      if (ev) ev.preventDefault();
+      const input = document.getElementById('loginPasswordInput');
+      const remember = document.getElementById('loginRememberCheck');
+      const btn = document.getElementById('loginSubmitBtn');
+      const err = document.getElementById('loginErrorMsg');
+      const password = input ? input.value : '';
+      if (!password.trim()) {
+        if (err) err.textContent = '비밀번호를 입력해 주세요.';
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = '로그인 중...'; }
+      if (err) err.textContent = '';
+      try {
+        const res = await fetch('/api/login', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password, remember: !!(remember && remember.checked) }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 429) {
+          const wait = res.headers.get('Retry-After') || '60';
+          if (err) err.textContent = '로그인 시도가 너무 많습니다. ' + wait + '초 후 다시 시도해 주세요.';
+          return;
+        }
+        if (!res.ok) {
+          if (err) err.textContent = data.detail || '비밀번호가 올바르지 않습니다.';
+          if (input) { input.select(); }
+          return;
+        }
+        if (input) input.value = '';
+        document.body.dataset.authRequired = data.auth_required === false ? 'false' : 'true';
+        document.body.dataset.authenticated = 'true';
+        updateLogoutButton();
+        toast('🔓 관리자 로그인되었습니다.');
+        startAdminConsole();
+      } catch (e) {
+        if (err) err.textContent = '로그인 요청 실패: ' + (e && e.message ? e.message : '네트워크 오류');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '로그인'; }
+      }
+    }
+
+    async function logoutAdmin() {
+      if (!confirm('관리자 콘솔에서 로그아웃하시겠습니까?')) return;
+      try {
+        await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
+      } catch (e) { /* ignore */ }
+      showAdminLoginGate('로그아웃되었습니다.');
+    }
+
+    function initAdminAuthBindings() {
+      const form = document.getElementById('adminLoginForm');
+      if (form) form.addEventListener('submit', submitAdminLogin);
+      document.addEventListener('click', (ev) => {
+        const target = ev.target && ev.target.closest ? ev.target.closest('[data-auth-action]') : null;
+        if (!target) return;
+        if (target.dataset.authAction === 'logout') {
+          ev.preventDefault();
+          logoutAdmin();
+        }
+      });
+    }
+
+    async function bootAdminConsole() {
+      initSplashLoader();
+      initUserBotContextDelegation();
+      initNavDelegation();
+      initAdminAuthBindings();
+
+      let required = isAuthRequired();
+      let authenticated = document.body.dataset.authenticated !== 'false';
+      try {
+        const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
+        if (res.ok) {
+          const st = await res.json();
+          required = !!st.auth_required;
+          authenticated = !!st.authenticated;
+        }
+      } catch (e) { /* fall back to server-injected body state */ }
+
+      document.body.dataset.authRequired = required ? 'true' : 'false';
+      document.body.dataset.authenticated = (!required || authenticated) ? 'true' : 'false';
+
+      if (required && !authenticated) {
+        showAdminLoginGate('');
+        return;
+      }
+      updateLogoutButton();
+      startAdminConsole();
+    }
+
     // Initial load
-    initSplashLoader();
-    initUserBotContextDelegation();
-    initNavDelegation();
-    initBotHealthStrip();
-    applyDeepLink();
+    bootAdminConsole();
   </script>
 </body>
 </html>

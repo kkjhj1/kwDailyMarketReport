@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import hashlib
 import hmac
 import json
+import secrets
 import os
 import sqlite3
 import shutil
@@ -96,47 +98,211 @@ _DISPATCH_COOLDOWN_SEC: float = 5.0
 _dispatch_last_sent: dict[tuple[str, str], float] = {}
 
 
+# =========================================================================
+# Admin Authentication (password login session + legacy X-Admin-Token)
+# =========================================================================
+ADMIN_SESSION_COOKIE = "admin_session"
+ADMIN_SESSION_TTL_SEC = 90 * 24 * 60 * 60  # 7776000 (90 days)
+ADMIN_LOGIN_MAX_FAILURES = 5
+ADMIN_LOGIN_LOCK_SEC = 60
+ADMIN_PUBLIC_API_PATHS = frozenset({
+    "/api/login",
+    "/api/logout",
+    "/api/auth/status",
+    "/api/chungyak/calendar",
+    "/api/chungyak/listings",
+    "/api/status",  # public non-PII status (telegram_bot_runner health probe)
+})
+_ADMIN_ENV_KEYS = (
+    "ADMIN_PASSWORD",
+    "ADMIN_API_TOKEN",
+    "ADMIN_SESSION_SECRET",
+    "ADMIN_COOKIE_SECURE",
+    "ADMIN_ALLOWED_ORIGINS",
+)
+_DEFAULT_AUTH_ORIGINS = [
+    "http://127.0.0.1:8002",
+    "http://localhost:8002",
+    "http://161.33.196.211:8002",
+]
+# Per-IP login failure tracking: ip -> (consecutive_failures, lock_until_epoch)
+_LOGIN_FAILURES: dict[str, tuple[int, float]] = {}
+
+
+def _load_env_vars_from_file(env_file: Path | None, keys: tuple[str, ...] = _ADMIN_ENV_KEYS) -> None:
+    """Load selected admin auth keys from a dotenv file. OS env always takes precedence."""
+    if env_file is None or not Path(env_file).exists():
+        return
+    try:
+        lines = Path(env_file).read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return
+    wanted = set(keys)
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        if s.startswith("export "):
+            s = s[len("export "):].strip()
+        key, val = s.split("=", 1)
+        key = key.strip()
+        if key not in wanted or os.environ.get(key, "").strip():
+            continue
+        val = val.strip().strip('"').strip("'")
+        if val:
+            os.environ[key] = val
+
+
+def _get_admin_secrets() -> tuple[str, str]:
+    return (
+        os.environ.get("ADMIN_PASSWORD", "").strip(),
+        os.environ.get("ADMIN_API_TOKEN", "").strip(),
+    )
+
+
+def _is_auth_configured() -> bool:
+    admin_password, admin_token = _get_admin_secrets()
+    return bool(admin_password or admin_token)
+
+
+def _secret_equals(supplied: str, expected: str) -> bool:
+    if not supplied or not expected:
+        return False
+    return secrets.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _get_session_signing_key() -> bytes:
+    configured = os.environ.get("ADMIN_SESSION_SECRET", "").strip()
+    if configured:
+        return configured.encode("utf-8")
+    admin_password, admin_token = _get_admin_secrets()
+    return hashlib.sha256(f"mb-admin-session:{admin_password or admin_token}".encode("utf-8")).digest()
+
+
+def _create_session_cookie_value(ttl_sec: int = ADMIN_SESSION_TTL_SEC) -> str:
+    exp = int(time.time()) + ttl_sec
+    payload = f"{exp}:admin"
+    sig = hmac.new(_get_session_signing_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def _verify_session_cookie_value(raw: str | None) -> bool:
+    if not raw or not isinstance(raw, str) or "." not in raw:
+        return False
+    if not _is_auth_configured():
+        return False
+    try:
+        payload, sig = raw.rsplit(".", 1)
+        parts = payload.split(":")
+        if len(parts) != 2:
+            return False
+        exp_str, role = parts
+        if role != "admin" or not exp_str.isdigit():
+            return False
+        if int(exp_str) <= int(time.time()):
+            return False
+        expected_sig = hmac.new(_get_session_signing_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        return secrets.compare_digest(sig.encode("utf-8"), expected_sig.encode("utf-8"))
+    except Exception:
+        return False
+
+
+def _has_valid_session(request: Request) -> bool:
+    cookies = getattr(request, "cookies", None) or {}
+    return _verify_session_cookie_value(cookies.get(ADMIN_SESSION_COOKIE))
+
+
+def _header_token_valid(request: Request) -> bool:
+    admin_password, admin_token = _get_admin_secrets()
+    headers = getattr(request, "headers", None) or {}
+    supplied = (headers.get("X-Admin-Token") or "").strip()
+    if not supplied:
+        return False
+    if admin_token:
+        return _secret_equals(supplied, admin_token)
+    return _secret_equals(supplied, admin_password)
+
+
+def _query_token_valid(request: Request) -> bool:
+    # Never accept the password via URL query; only the API token.
+    _admin_password, admin_token = _get_admin_secrets()
+    params = getattr(request, "query_params", None) or {}
+    supplied = (params.get("admin_token") or "").strip()
+    return bool(admin_token) and _secret_equals(supplied, admin_token)
+
+
+def _is_request_authenticated(request: Request) -> bool:
+    if _has_valid_session(request):
+        return True
+    if _header_token_valid(request):
+        return True
+    return _query_token_valid(request)
+
+
+def _client_ip(request: Request) -> str:
+    host = request.client.host if request.client else "unknown"
+    trusted = {p.strip() for p in os.environ.get("ADMIN_TRUSTED_PROXIES", "").split(",") if p.strip()}
+    if trusted and host in trusted:
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        first = forwarded.split(",")[0].strip() if forwarded else ""
+        if first:
+            return first
+    return host
+
+
+def _login_lock_remaining(ip: str) -> int:
+    count, lock_until = _LOGIN_FAILURES.get(ip, (0, 0.0))
+    remaining = lock_until - time.time()
+    if remaining > 0:
+        return max(1, int(remaining + 0.999))
+    if lock_until and remaining <= 0:
+        _LOGIN_FAILURES.pop(ip, None)
+    return 0
+
+
+def _record_login_failure(ip: str) -> None:
+    count, _lock_until = _LOGIN_FAILURES.get(ip, (0, 0.0))
+    count += 1
+    lock_until = time.time() + ADMIN_LOGIN_LOCK_SEC if count >= ADMIN_LOGIN_MAX_FAILURES else 0.0
+    _LOGIN_FAILURES[ip] = (count, lock_until)
+
+
 def verify_admin_token(request: Request, fail_closed: bool = False) -> None:
-    """Validates X-Admin-Token or query parameter 'admin_token' against ADMIN_API_TOKEN.
-    Fails-open (no-op) if ADMIN_API_TOKEN is not configured in environment, unless `fail_closed=True`
-    (PII endpoints), in which case an unset token rejects the request with 503."""
-    expected = os.environ.get("ADMIN_API_TOKEN", "").strip()
-    if not expected:
+    """Accepts a valid admin_session cookie, X-Admin-Token header, or ?admin_token= (API token only).
+    Fails-open (no-op) if neither ADMIN_PASSWORD nor ADMIN_API_TOKEN is configured, unless
+    `fail_closed=True` (PII endpoints), in which case an unconfigured server rejects with 503."""
+    if not _is_auth_configured():
         if fail_closed:
             raise HTTPException(status_code=503, detail="ADMIN_API_TOKEN 미설정: 개인정보 API는 토큰 설정 후에만 조회할 수 있습니다.")
         return
-    token = request.headers.get("X-Admin-Token", "").strip()
-    if not token:
-        token = request.query_params.get("admin_token", "").strip()
-    if token != expected:
+    if not _is_request_authenticated(request):
         raise HTTPException(status_code=401, detail="유효한 관리자 인증 토큰(X-Admin-Token)이 필요합니다.")
 
 
 def verify_admission_admin_token(request: Request) -> None:
     """Fail-closed auth dependency for all Admission admin API routes."""
-    expected = os.environ.get("ADMIN_API_TOKEN", "").strip()
-    if not expected:
+    if not _is_auth_configured():
         raise HTTPException(status_code=503, detail="입시 관리자 API 토큰이 설정되지 않았습니다.")
-    token = request.headers.get("X-Admin-Token", "").strip()
-    if not token:
-        token = request.query_params.get("admin_token", "").strip()
-    if token != expected:
+    if not _is_request_authenticated(request):
         raise HTTPException(status_code=401, detail="유효한 관리자 인증 토큰(X-Admin-Token)이 필요합니다.")
 
 
 def _require_strict_admin_token(request: Request) -> None:
-    """Require a configured token carried only by the X-Admin-Token header.
+    """Require a configured credential carried by a session cookie or the X-Admin-Token header.
 
     The legacy ``verify_admin_token`` intentionally remains backward-compatible
     for existing routes.  Kids catalogue administration is newer and must fail
-    closed when the server has no configured credential.
+    closed when the server has no configured credential (no query-string token).
     """
-    expected = os.environ.get("ADMIN_API_TOKEN", "").strip()
-    if not expected:
+    if not _is_auth_configured():
         raise HTTPException(status_code=503, detail="관리자 API 토큰이 설정되지 않았습니다.")
-    supplied = request.headers.get("X-Admin-Token", "").strip()
-    if not supplied or not hmac.compare_digest(supplied, expected):
+    if not (_has_valid_session(request) or _header_token_valid(request)):
         raise HTTPException(status_code=401, detail="유효한 X-Admin-Token 헤더가 필요합니다.")
+
+
+class AdminLoginRequest(BaseModel):
+    password: str = ""
+    remember: bool = True
 
 
 # =========================================================================
@@ -384,9 +550,31 @@ def create_admin_app(
                 await bot_manager.stop()
 
     app = FastAPI(title="Multi-Bot Subscription & Market Brief Admin Console", version="2.0.0", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def admin_api_auth_guard(request: Request, call_next):
+        # Registered before CORSMiddleware so CORS wraps (and decorates) 401 responses too.
+        path = request.url.path
+        if (
+            request.method != "OPTIONS"
+            and path.startswith("/api/")
+            and path not in ADMIN_PUBLIC_API_PATHS
+            and _is_auth_configured()
+            and not _is_request_authenticated(request)
+        ):
+            return JSONResponse(status_code=401, content={"detail": "관리자 로그인이 필요합니다."})
+        return await call_next(request)
+
+    configured_origins = [o.strip() for o in os.environ.get("ADMIN_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+    if configured_origins:
+        cors_origins = configured_origins
+    elif _is_auth_configured():
+        cors_origins = list(_DEFAULT_AUTH_ORIGINS)
+    else:
+        cors_origins = ["*"]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -2136,9 +2324,60 @@ def create_admin_app(
             status_code=status_code,
         )
 
+    def _auth_state(request: Request) -> tuple[bool, bool]:
+        required = _is_auth_configured()
+        authenticated = (not required) or _is_request_authenticated(request)
+        return required, authenticated
+
+    @app.get("/api/auth/status")
+    def get_admin_auth_status(request: Request):
+        required, authenticated = _auth_state(request)
+        return {"auth_required": required, "authenticated": authenticated}
+
+    @app.post("/api/login")
+    def admin_login(req: AdminLoginRequest, request: Request):
+        ip = _client_ip(request)
+        retry_after = _login_lock_remaining(ip)
+        if retry_after:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": f"로그인 시도가 너무 많습니다. {retry_after}초 후 다시 시도해 주세요."},
+                headers={"Retry-After": str(retry_after)},
+            )
+        admin_password, admin_token = _get_admin_secrets()
+        expected = admin_password or admin_token
+        if not expected:
+            return {"success": True, "auth_required": False, "authenticated": True}
+        if not _secret_equals((req.password or "").strip(), expected):
+            _record_login_failure(ip)
+            raise HTTPException(status_code=401, detail="비밀번호가 올바르지 않습니다.")
+        _LOGIN_FAILURES.pop(ip, None)
+        response = JSONResponse(content={"success": True, "auth_required": True, "authenticated": True})
+        response.set_cookie(
+            key=ADMIN_SESSION_COOKIE,
+            value=_create_session_cookie_value(),
+            max_age=ADMIN_SESSION_TTL_SEC if req.remember else None,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=os.environ.get("ADMIN_COOKIE_SECURE", "").strip().lower() == "true",
+        )
+        return response
+
+    @app.post("/api/logout")
+    def admin_logout():
+        response = JSONResponse(content={"success": True})
+        response.delete_cookie(key=ADMIN_SESSION_COOKIE, path="/")
+        return response
+
     @app.get("/", response_class=HTMLResponse)
-    def render_admin_dashboard():
-        return HTMLResponse(content=ADMIN_DASHBOARD_HTML)
+    def render_admin_dashboard(request: Request):
+        required, authenticated = _auth_state(request)
+        body_tag = (
+            f'<body data-auth-required="{"true" if required else "false"}" '
+            f'data-authenticated="{"true" if authenticated else "false"}">'
+        )
+        return HTMLResponse(content=ADMIN_DASHBOARD_HTML.replace("<body>", body_tag, 1))
 
     return app
 
@@ -2158,16 +2397,7 @@ def find_available_port(preferred_port: int = 8002, max_attempts: int = 20) -> i
 
 
 if __name__ == "__main__":
-    if not os.environ.get("ADMIN_API_TOKEN", "").strip():
-        _env_candidate = ROOT / ".env"
-        if _env_candidate.exists():
-            for _line in _env_candidate.read_text(encoding="utf-8-sig").splitlines():
-                _s = _line.strip()
-                if _s.startswith("ADMIN_API_TOKEN="):
-                    _val = _s.split("=", 1)[1].strip().strip('"').strip("'")
-                    if _val:
-                        os.environ["ADMIN_API_TOKEN"] = _val
-                    break
+    _load_env_vars_from_file(ROOT / ".env")
     is_cloud = bool(os.environ.get("PORT") or os.environ.get("ORACLE_CLOUD") or os.environ.get("OCI"))
     if is_cloud:
         port = int(os.environ.get("PORT", "8002"))
@@ -2181,6 +2411,7 @@ if __name__ == "__main__":
 
     host = os.environ.get("ADMIN_HOST", default_host)
     print(f"🚀 [Multi-Bot Subscription Admin Console] Local: http://127.0.0.1:{port} | Host: http://{host}:{port}")
+    print(f"🔒 [Admin Auth] login gate {'ENABLED' if _is_auth_configured() else 'DISABLED (ADMIN_PASSWORD/ADMIN_API_TOKEN unset)'}")
     default_workers = "true" if is_cloud else "false"
     enable_workers = os.environ.get("ENABLE_BOT_WORKERS", default_workers).lower() in ("true", "1")
     app = create_admin_app(enable_bot_workers=enable_workers)

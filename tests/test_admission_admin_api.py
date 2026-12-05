@@ -123,7 +123,7 @@ class AdmissionAdminApiTests(unittest.TestCase):
         self.assertEqual(res.status_code, 400)
 
     def test_github_sync_status_all(self):
-        res = self.client.get("/api/recipients/github-sync-status-all")
+        res = self.client.get("/api/recipients/github-sync-status-all", headers=self.auth_headers())
         self.assertEqual(res.status_code, 200)
         data = res.json()
         if data.get("github_connected"):
