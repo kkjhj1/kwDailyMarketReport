@@ -100,6 +100,15 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       gap: 10px;
       flex-wrap: wrap;
     }
+    .header-actions .btn {
+      min-height: 38px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .header-actions #btnAdminLogout { min-height: 44px; }
     .pill {
       background: rgba(255, 255, 255, 0.08);
       color: #e2e8f0;
@@ -1054,6 +1063,16 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       .header-actions .btn .btn-text {
         display: none !important;
       }
+      #headerMiniHealth {
+        min-height: 44px;
+        padding: 0 8px;
+        font-size: 11.5px;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      #headerMiniHealth .hmh-word {
+        display: none;
+      }
 
       .bot-health-strip {
         padding: 5px 12px;
@@ -1282,10 +1301,18 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
 
       /* Bot Master-Detail Mobile (1/4 Size Compact Strip) */
       .bot-master-strip {
-        grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)) !important;
-        gap: 6px !important;
+        display: flex !important;
+        flex-wrap: nowrap !important;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        gap: 6px;
+        padding-bottom: 4px;
+        max-width: 100%;
       }
       .bot-master-tile {
+        flex: 0 0 auto;
+        width: auto !important;
+        min-width: 112px;
         min-height: 44px !important;
         padding: 0 8px !important;
       }
@@ -1295,7 +1322,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       }
       .bot-inspector-actions {
         display: grid !important;
-        grid-template-columns: 1fr !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
         gap: 6px !important;
         width: 100% !important;
       }
@@ -1865,6 +1892,29 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     .ops-queue-card .ops-queue-title { font-size: 13px; font-weight: 800; }
     .ops-queue-card .ops-queue-sub { font-size: 11.5px; color: var(--text-muted); }
     .ops-queue-card .btn { min-height: 44px; min-width: 44px; white-space: nowrap; }
+    .ops-queue-head { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+    .ops-queue-head-title { font-size: 14px; font-weight: 800; margin-right: auto; white-space: nowrap; }
+    .ops-queue-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+    .ops-chip { display: inline-flex; align-items: center; gap: 3px; padding: 3px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 800; border: 1px solid #bbf7d0; background: #f0fdf4; color: #047857; white-space: nowrap; }
+    .ops-chip.bad { border-color: #fecaca; background: #fef2f2; color: #b91c1c; }
+    .ops-chip.unknown { border-color: var(--border); background: #f8fafc; color: var(--text-muted); }
+    .ops-queue-head .btn { min-height: 44px; min-width: 44px; white-space: nowrap; }
+    .ops-queue-preview { font-size: 12px; font-weight: 700; color: var(--text); margin-top: 2px; overflow-wrap: anywhere; }
+    .ops-queue-code { font-size: 10.5px; color: var(--text-muted); font-family: monospace; }
+    .bot-vis-filter { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; min-width: 0; }
+    .bot-vis-chip { min-height: 44px; min-width: 44px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--border); background: #fff; font: inherit; font-size: 12.5px; font-weight: 800; color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+    .bot-vis-chip.active { color: var(--primary); border-color: var(--primary); background: var(--primary-soft, #eff6ff); }
+    .bot-preview-details { margin-top: 10px; min-width: 0; }
+    .bot-preview-details > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 13.5px; font-weight: 800; color: var(--text); user-select: none; overflow-wrap: anywhere; }
+    #botInlinePreviewBox { max-height: 200px; }
+    .sched-toggle-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; margin-bottom: 10px; min-width: 0; }
+    .sched-toggle-bar .btn { min-height: 44px; white-space: nowrap; }
+    .sched-toggle-note { font-size: 12px; color: var(--text-muted); font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
+    .sched-summary-row.sched-selected, .sched-summary-card.sched-selected { background: var(--primary-soft, #eff6ff); outline: 2px solid rgba(37, 99, 235, 0.35); }
+    @media (max-width: 768px) {
+      .bot-inspector-actions .btn { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+      .bot-vis-chip { flex: 1 1 0; padding: 0 8px; }
+    }
     .ops-queue-clear { grid-column: 1 / -1; min-height: 44px; display: flex; align-items: center; padding: 8px 12px; border-radius: 10px; border: 1px solid #bbf7d0; background: #f0fdf4; color: #047857; font-size: 13px; font-weight: 800; overflow-wrap: anywhere; }
     .user-status-select { min-height: 44px; min-width: 0; max-width: 100%; }
     .user-pagination-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; margin-top: 10px; min-width: 0; }
@@ -2010,7 +2060,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       <button class="btn btn-sm btn-primary" onclick="refreshCurrentTab()" title="관리자 화면 새로고침" aria-label="관리자 화면 새로고침">
         <span>🔄</span> <span class="btn-text">새로고침</span>
       </button>
-      <button type="button" id="btnAdminLogout" class="btn btn-sm btn-ghost" style="display:none; min-height:44px;" data-auth-action="logout" title="관리자 로그아웃" aria-label="관리자 로그아웃">🔓 로그아웃</button>
+      <button type="button" id="btnAdminLogout" class="btn btn-sm btn-ghost" style="display:none; min-height:44px;" data-auth-action="logout" title="관리자 로그아웃" aria-label="관리자 로그아웃"><span>🔓</span> <span class="btn-text">로그아웃</span></button>
     </div>
   </header>
 
@@ -2149,6 +2199,11 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           </div>
           <button class="btn btn-sm btn-primary" onclick="openNewBotModal()">➕ 새 정보봇 추가</button>
         </div>
+        <div class="bot-vis-filter" role="group" aria-label="봇 공개 상태 필터">
+          <button type="button" class="bot-vis-chip active" data-bot-vis-filter="ALL" aria-pressed="true">전체</button>
+          <button type="button" class="bot-vis-chip" data-bot-vis-filter="PUBLIC" aria-pressed="false">🟢 공개</button>
+          <button type="button" class="bot-vis-chip" data-bot-vis-filter="WIP" aria-pressed="false">🚧 준비중</button>
+        </div>
         <div id="botMasterStrip" class="bot-master-strip">
           <div style="grid-column: 1 / -1; text-align:center; padding:20px; color:var(--text-muted);">봇 상태를 불러오는 중...</div>
         </div>
@@ -2223,13 +2278,15 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <!-- TAB 3: CLEAN DASHBOARD & OPERATIONS                                 -->
     <!-- =================================================================== -->
     <section id="pane-dashboard" class="tab-pane active">
-      <!-- 🚦 대응 큐: 처리 필요한 운영 이슈 (발송 실패 · 등업 대기 · 스케줄 이상) -->
+      <!-- 🚦 운영 점검: 처리 필요한 운영 이슈 (발송 실패 · 등업 대기 · 스케줄 이상) -->
       <div class="card" style="margin-bottom:12px; padding:12px 14px;">
-        <div class="dm-head">
-          <span class="dm-title">🚦 대응 큐</span>
-          <button type="button" class="btn btn-sm ux-touch" data-ops-action="refresh" aria-label="대응 큐 새로고침">🔃</button>
+        <div id="opsActionQueue" class="ops-queue" aria-live="polite">
+          <div class="ops-queue-head">
+            <span class="ops-queue-head-title">🚦 운영 점검</span>
+            <button type="button" class="btn btn-sm ux-touch" data-ops-action="refresh" aria-label="운영 점검 다시 실행">🔄 다시 점검</button>
+          </div>
+          <div class="hist-meta" style="grid-column:1 / -1;">확인 중...</div>
         </div>
-        <div id="opsActionQueue" class="ops-queue" aria-live="polite"><div class="hist-meta">확인 중...</div></div>
       </div>
 
       <!-- 24h Delivery Monitoring KPI & Alert Card -->
@@ -2987,6 +3044,10 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         if (opsBtn) { handleOpsAction(opsBtn); return; }
         const pageBtn = t.closest('[data-user-page]');
         if (pageBtn && !pageBtn.disabled) { pageUsers(pageBtn.dataset.userPage === 'next' ? 1 : -1); return; }
+        const visBtn = t.closest('[data-bot-vis-filter]');
+        if (visBtn) { setBotVisFilter(visBtn.dataset.botVisFilter); return; }
+        const schedAll = t.closest('[data-sched-toggle-all]');
+        if (schedAll) { schedToggleShowAll(); return; }
         const schedRow = t.closest('[data-sched-focus]');
         if (schedRow) { focusScheduleTask(schedRow.dataset.schedFocus); return; }
         const cdBtn = t.closest('[data-cd-domain]');
@@ -3896,6 +3957,12 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       return { code: 'CUSTOM', label: '⚙️ 기타' };
     }
 
+    let BOT_VIS_FILTER = 'ALL';
+    function setBotVisFilter(code) {
+      BOT_VIS_FILTER = ['ALL', 'PUBLIC', 'WIP'].includes(code) ? code : 'ALL';
+      renderBotMasterStrip();
+    }
+
     function renderBotMasterStrip() {
       const container = document.getElementById('botMasterStrip');
       if (!container) return;
@@ -3920,8 +3987,21 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       }));
 
       const allItems = [...slots, ...extras];
+      const visFilter = BOT_VIS_FILTER;
+      const shownItems = visFilter === 'ALL'
+        ? allItems
+        : allItems.filter(({ bot }) => getBotVisibilitySpec(bot).code === visFilter);
+      document.querySelectorAll('[data-bot-vis-filter]').forEach(el => {
+        const on = el.dataset.botVisFilter === visFilter;
+        el.classList.toggle('active', on);
+        el.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      if (!shownItems.length) {
+        container.innerHTML = '<div style="grid-column: 1 / -1; text-align:center; padding:12px; color:var(--text-muted);">조건에 맞는 봇이 없습니다.</div>';
+        return;
+      }
 
-      container.innerHTML = allItems.map(({ slot, bot }) => {
+      container.innerHTML = shownItems.map(({ slot, bot }) => {
         const botId = bot ? bot.bot_id : slot.id;
         const name = bot ? (bot.name || slot.label) : slot.label;
         const emoji = bot ? (bot.icon_emoji || slot.emoji) : slot.emoji;
@@ -4014,20 +4094,16 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
 
         <!-- 📄 Inline Live Briefing Preview Section -->
-        <div style="margin-top:10px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
-            <div style="font-size:13.5px; font-weight:800; color:var(--text);">
-              📄 [${esc(bot.name)}] 실시간 브리핑 미리보기
-            </div>
-            <div id="botInlinePresetBar" style="display:flex; gap:6px; align-items:center;">
-              <span style="font-size:12px; color:var(--text-muted);">프리셋 로딩 중...</span>
-            </div>
+        <details class="bot-preview-details" ${window.matchMedia && window.matchMedia('(max-width: 768px)').matches ? '' : 'open'}>
+          <summary>📄 [${esc(bot.name)}] 실시간 브리핑 미리보기</summary>
+          <div id="botInlinePresetBar" style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">
+            <span style="font-size:12px; color:var(--text-muted);">프리셋 로딩 중...</span>
           </div>
           <div id="botInlinePreviewBox" class="bot-inline-preview">
             <div style="text-align:center; padding:24px; color:var(--text-muted);">실시간 콘텐츠를 불러오는 중입니다...</div>
           </div>
-          <div id="botInlinePreviewButtons" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:10px;"></div>
-        </div>
+          <div id="botInlinePreviewButtons" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;"></div>
+        </details>
       `;
     }
 
@@ -4117,7 +4193,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     // =====================================================================
     // ⏰ 자동 실행 주기 관리 (cron 0=일 .. 6=토)
     // =====================================================================
-    const SCH = { data: null, drafts: {}, previews: {}, previewTimers: {}, pendingMigration: null, lastStatus: {} };
+    const SCH = { data: null, drafts: {}, previews: {}, previewTimers: {}, pendingMigration: null, lastStatus: {}, selectedTaskId: null, showAllTasks: false };
     const SCH_DOW_LABELS = ['일', '월', '화', '수', '목', '금', '토'];
     const SCH_PRESETS = [
       { id: 'basic3', label: '기본 3회 (07:30·12:30·18:30)', times: ['07:30', '12:30', '18:30'] },
@@ -4192,11 +4268,28 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const tasks = d.tasks || [];
       const editable = tasks.filter(t => t.editable);
       const readonly = tasks.filter(t => !t.editable);
-      let html = editable.map(t => renderScheduleEditor(t)).join('');
-      if (readonly.length) html += renderScheduleReadOnly(readonly);
+      const validIds = editable.map(t => t.task_id).concat(readonly.length ? ['ReadOnlyDualPath'] : []);
+      if (!validIds.includes(SCH.selectedTaskId)) SCH.selectedTaskId = validIds[0] || null;
+      const sel = SCH.selectedTaskId;
+      const shownEditable = SCH.showAllTasks ? editable : editable.filter(t => t.task_id === sel);
+      const showReadonly = readonly.length && (SCH.showAllTasks || sel === 'ReadOnlyDualPath');
+      const selTask = editable.find(t => t.task_id === sel);
+      const selLabel = selTask ? selTask.label : (sel === 'ReadOnlyDualPath' ? '시황봇 (읽기 전용)' : '-');
+      const toggleBar = validIds.length > 1 ? `<div class="sched-toggle-bar" style="grid-column: 1 / -1;">
+          <span class="sched-toggle-note">${SCH.showAllTasks ? `전체 ${validIds.length}개 태스크 표시 중` : `✏️ 선택: ${esc(selLabel)} · 위 요약표에서 다른 작업을 누르세요`}</span>
+          <button type="button" class="btn btn-sm" data-sched-toggle-all="1" aria-pressed="${SCH.showAllTasks ? 'true' : 'false'}">${SCH.showAllTasks ? '🎯 선택만 보기' : '📂 전체 태스크 펼치기'}</button>
+        </div>` : '';
+      let html = toggleBar + shownEditable.map(t => renderScheduleEditor(t)).join('');
+      if (showReadonly) html += renderScheduleReadOnly(readonly);
       list.innerHTML = html;
-      editable.forEach(t => renderSchedulePreview(t.task_id));
+      shownEditable.forEach(t => renderSchedulePreview(t.task_id));
       renderScheduleSummary();
+    }
+
+    // "전체 태스크 펼치기 / 선택만 보기" toggle (data-sched-toggle-all, delegated)
+    function schedToggleShowAll() {
+      SCH.showAllTasks = !SCH.showAllTasks;
+      renderScheduleCards();
     }
 
     // Normalized draft-vs-loaded comparison (key order independent)
@@ -4247,19 +4340,23 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         <table class="sched-summary-table" aria-label="자동 실행 주기 요약">
           <thead><tr><th>작업명</th><th>봇</th><th>활성</th><th>다음 실행</th><th>상태</th></tr></thead>
           <tbody>${rows.map(r => `
-            <tr class="sched-summary-row" data-sched-focus="${esc(r.focusId)}" tabindex="0">
+            <tr class="sched-summary-row${r.focusId === SCH.selectedTaskId ? ' sched-selected' : ''}" data-sched-focus="${esc(r.focusId)}" tabindex="0">
               <td>${esc(r.t.label)}</td><td>${esc(r.t.bot_id || '-')}</td><td>${esc(r.enabled)}</td>
               <td>${esc(r.next)}</td><td>${r.states}</td>
             </tr>`).join('')}</tbody>
         </table>
         <div class="sched-summary-cards">${rows.map(r => `
-          <button type="button" class="sched-summary-card" data-sched-focus="${esc(r.focusId)}">
+          <button type="button" class="sched-summary-card${r.focusId === SCH.selectedTaskId ? ' sched-selected' : ''}" data-sched-focus="${esc(r.focusId)}">
             <span><b>${esc(r.t.label)}</b><br><span class="hist-meta">${esc(r.t.bot_id || '-')} · ${esc(r.enabled)} · 다음 ${esc(r.next)}</span></span>
             <span>${r.states}</span>
           </button>`).join('')}</div>`;
     }
 
     function focusScheduleTask(id) {
+      if (id && id !== SCH.selectedTaskId) {
+        SCH.selectedTaskId = id;
+        renderScheduleCards();
+      }
       const card = document.getElementById(id === 'ReadOnlyDualPath' ? 'schedReadOnlyDualPath' : 'schedTask-' + id);
       if (!card) return;
       document.querySelectorAll('#schedTaskList .sched-task.sched-focus').forEach(el => el.classList.remove('sched-focus'));
@@ -4875,6 +4972,12 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     // =========================================================================
     // 🚦 Ops action queue: only actionable issues, each with a one-tap jump (data-* + delegated listener)
     let opsQueueEpoch = 0;
+    const OPS_SCHED_FLAG_TEXT = {
+      MIGRATION_REQUIRED: '서버 수동 크론 이관 필요',
+      MIGRATION_CONFLICT: '수동 크론 충돌 확인 필요',
+      DRIFT: '서버 크론과 설정 불일치',
+      SYNC_FAILED: '크론 동기화 실패',
+    };
     async function loadOpsActionQueue() {
       const box = document.getElementById('opsActionQueue');
       if (!box) return;
@@ -4888,21 +4991,41 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       if (epoch !== opsQueueEpoch) return;
       const cards = [];
       const errors = [];
+      // chip state per check: 'ok' | 'bad' | 'unknown'
+      const chips = { delivery: 'unknown', upgrades: 'unknown', schedules: 'unknown' };
       if (dm.status === 'fulfilled') {
         const d = dm.value || {};
         const bad = Number(d.failed_jobs || 0) + Number(d.partial_jobs || 0);
         const unk = Number((d.error_counts || {}).UNKNOWN_DELIVERY || 0);
+        chips.delivery = (bad > 0 || unk > 0) ? 'bad' : 'ok';
         if (bad > 0 || unk > 0) {
           const parts = [];
-          if (bad > 0) parts.push(`실패·부분실패 ${bad}건`);
-          if (unk > 0) parts.push(`UNKNOWN ${unk}건`);
-          cards.push({ cls: '', title: '🚨 발송 실패 확인 필요', sub: parts.join(' · '), action: 'failures', btn: '오류 보기' });
+          if (bad > 0) parts.push(`최근 ${Number(d.window_hours || 24)}h 실패·부분실패 ${bad}건`);
+          if (unk > 0) parts.push(`전달 확인 불가 ${unk}건`);
+          const fails = Array.isArray(d.recent_failures) ? d.recent_failures : [];
+          const topics = [];
+          fails.forEach(f => {
+            const key = f.bot_id || f.topic || '';
+            const slot = FIXED_7_BOT_SLOTS.find(x => x.aliases.includes(f.bot_id));
+            const known = (S.bots || []).find(b => b.bot_id === f.bot_id);
+            const label = slot ? slot.label : ((known && known.name) || key);
+            if (label && !topics.includes(label)) topics.push(label);
+          });
+          const preview = topics.length ? `${topics.slice(0, 2).join(', ')}${topics.length > 2 ? ` 외 ${topics.length - 2}` : ''}` : '';
+          cards.push({ cls: '', title: '🚨 발송 실패', sub: parts.join(' · '), preview, code: unk > 0 ? 'UNKNOWN_DELIVERY' : '', action: 'failures', btn: '오류 바로 확인' });
         }
       } else errors.push('발송 모니터');
       if (ups.status === 'fulfilled') {
-        const pending = ((ups.value || {}).requests || []).filter(r => !r.status || r.status === 'PENDING').length;
+        const reqs = ((ups.value || {}).requests || []).filter(r => !r.status || r.status === 'PENDING');
+        const pending = reqs.length;
         updatePendingBadges(pending);
-        if (pending > 0) cards.push({ cls: 'warn', title: '⭐ 등업 승인 대기', sub: `${pending}건`, action: 'upgrades', btn: '심사하기' });
+        chips.upgrades = pending > 0 ? 'bad' : 'ok';
+        if (pending > 0) {
+          const r0 = reqs[0] || {};
+          const who = r0.full_name || r0.telegram_user_id || '';
+          const preview = who ? `${who} (${r0.current_tier || '?'} → ${r0.requested_tier || '?'})${pending > 1 ? ` 외 ${pending - 1}명` : ''}` : '';
+          cards.push({ cls: 'warn', title: '⭐ 등업 승인 대기', sub: `${pending}건 대기 중`, preview, code: '', action: 'upgrades', btn: '심사하기' });
+        }
       } else errors.push('등업 신청');
       if (sch.status === 'fulfilled') {
         const s = sch.value || {};
@@ -4911,16 +5034,36 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         if (s.migration_state === 'MIGRATION_CONFLICT') flags.push('MIGRATION_CONFLICT');
         if (s.sync_state === 'DRIFT') flags.push('DRIFT');
         if (s.diverged) flags.push('SYNC_FAILED');
-        if (flags.length) cards.push({ cls: 'warn', title: '⏰ 실행 주기 이상', sub: flags.join(' · '), action: 'schedules', btn: '점검하기' });
+        chips.schedules = flags.length ? 'bad' : 'ok';
+        if (flags.length) {
+          const plain = flags.map(f => OPS_SCHED_FLAG_TEXT[f] || f);
+          cards.push({ cls: 'warn', title: '⏰ 실행 주기 이상', sub: plain.join(' · '), preview: '', code: flags.join(' · '), action: 'schedules', btn: '스케줄 점검' });
+        }
       } else errors.push('실행 주기');
+      const chipHtml = [['delivery', '발송'], ['upgrades', '등업'], ['schedules', '스케줄']].map(([k, label]) => {
+        const st = chips[k];
+        const icon = st === 'ok' ? '🟢' : (st === 'bad' ? '🔴' : '⚪');
+        const word = st === 'ok' ? '정상' : (st === 'bad' ? '확인 필요' : '조회 실패');
+        return `<span class="ops-chip ${st === 'ok' ? '' : esc(st)}" data-ops-chip="${esc(k)}" title="${esc(label)} ${esc(word)}">${icon} ${esc(label)}</span>`;
+      }).join('');
+      const head = `<div class="ops-queue-head">
+          <span class="ops-queue-head-title">🚦 운영 점검</span>
+          <span class="ops-queue-chips">${chipHtml}</span>
+          <button type="button" class="btn btn-sm ux-touch" data-ops-action="refresh" aria-label="운영 점검 다시 실행">🔄 다시 점검</button>
+        </div>`;
       const errNote = errors.length ? `<div class="hist-meta" style="grid-column:1 / -1;">⚠️ 조회 실패: ${esc(errors.join(', '))}</div>` : '';
       if (!cards.length) {
-        box.innerHTML = `<div class="ops-queue-clear">✅ 처리 필요한 운영 이슈 없음</div>${errNote}`;
+        box.innerHTML = `${head}<div class="ops-queue-clear">✅ 처리 필요한 운영 이슈 없음</div>${errNote}`;
         return;
       }
-      box.innerHTML = cards.map(c => `
+      box.innerHTML = head + cards.map(c => `
         <div class="ops-queue-card ${esc(c.cls)}">
-          <div style="min-width:0;"><div class="ops-queue-title">${esc(c.title)}</div><div class="ops-queue-sub">${esc(c.sub)}</div></div>
+          <div style="min-width:0;">
+            <div class="ops-queue-title">${esc(c.title)}</div>
+            <div class="ops-queue-sub">${esc(c.sub)}</div>
+            ${c.preview ? `<div class="ops-queue-preview">${esc(c.preview)}</div>` : ''}
+            ${c.code ? `<div class="ops-queue-code">(${esc(c.code)})</div>` : ''}
+          </div>
           <button type="button" class="btn btn-sm btn-primary" data-ops-action="${esc(c.action)}">${esc(c.btn)}</button>
         </div>`).join('') + errNote;
     }
@@ -6064,7 +6207,10 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const active = new Set(data.active_workers || []);
       const up = HEALTH_BOTS.filter(b => b.ids.some(id => active.has(id))).length;
       if (up < total) chip.classList.add('is-down');
-      chip.textContent = `${up < total ? '🔴 이상' : '🟢 정상'} ${up}/${total}`;
+      const down = up < total;
+      // Mobile hides .hmh-word → compact "🟢 8/8"; desktop shows "🟢 정상 8/8"
+      chip.innerHTML = `<span>${down ? '🔴' : '🟢'}</span> <span class="hmh-word">${down ? '이상' : '정상'}</span> <span>${Number(up)}/${Number(total)}</span>`;
+      chip.title = `${down ? '🔴 이상' : '🟢 정상'} ${up}/${total} — 봇 가동 상태 보기`;
     }
 
     function tickSchedulerTimer() {

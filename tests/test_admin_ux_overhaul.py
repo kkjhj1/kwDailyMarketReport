@@ -374,6 +374,67 @@ class AdminUiUxContractTests(_AppCase):
         self.assertIn("minmax(0, 1fr)", overhaul_css)
         self.assertIn("min-height: 44px", overhaul_css)
 
+    def test_header_logout_icon_button_hides_text_on_mobile(self):
+        header = self._between('<div class="header-actions">', "</header>")
+        self.assertIn('<span>🔓</span> <span class="btn-text">로그아웃</span></button>', header)
+        self.assertIn('id="btnAdminLogout"', header)
+        self.assertIn('min-height:44px;', header)
+        self.assertRegex(self.html, r"\.header-actions \.btn \.btn-text \{\s*display: none !important;")
+        self.assertRegex(self.html, r"#headerMiniHealth \{\s*min-height: 44px;")
+        self.assertIn('class="hmh-word"', self._extract_fn("renderHeaderMiniHealth"))
+
+    def test_ops_queue_status_chips_refresh_and_plain_korean(self):
+        dash = self._between('<section id="pane-dashboard"', "</section>")
+        self.assertIn("🔄 다시 점검", self._between('id="opsActionQueue"', 'id="dmKpiDashboard"'))
+        fn = self._between("async function loadOpsActionQueue(", "async function handleOpsAction(")
+        self.assertIn("🚦 운영 점검", fn)
+        self.assertIn('data-ops-action="refresh"', fn)
+        self.assertIn("🔄 다시 점검", fn)
+        for label in ("'발송'", "'등업'", "'스케줄'"):
+            self.assertIn(label, fn)
+        for btn in ("오류 바로 확인", "심사하기", "스케줄 점검"):
+            self.assertIn(btn, fn)
+        self.assertIn("recent_failures", fn)
+        self.assertIn("requested_tier", fn)
+        self.assertNotIn("onclick", fn)
+        flag_map = self._between("const OPS_SCHED_FLAG_TEXT = {", "};")
+        for code, text in (("MIGRATION_REQUIRED", "서버 수동 크론 이관 필요"),
+                           ("MIGRATION_CONFLICT", "수동 크론 충돌 확인 필요"),
+                           ("DRIFT", "서버 크론과 설정 불일치"),
+                           ("SYNC_FAILED", "크론 동기화 실패")):
+            self.assertIn(f"{code}: '{text}'", flag_map)
+        self.assertNotIn("🚦 대응 큐", dash)
+        self.assertIn(".ops-queue-head .btn { min-height: 44px;", self.html)
+
+    def test_bot_visibility_filter_and_mobile_horizontal_strip(self):
+        status = self._between('id="botSubPaneStatus"', 'id="botDetailInspector"')
+        self.assertEqual(re.findall(r'data-bot-vis-filter="([A-Z]+)"', status), ["ALL", "PUBLIC", "WIP"])
+        self.assertLess(status.index("data-bot-vis-filter"), status.index('id="botMasterStrip"'))
+        self.assertNotIn("onclick", self._between('class="bot-vis-filter"', 'id="botMasterStrip"'))
+        self.assertIn(".bot-vis-chip { min-height: 44px;", self.html)
+        self.assertIn("data-bot-vis-filter", self._extract_fn("initNavDelegation"))
+        self.assertIn("BOT_VIS_FILTER", self._extract_fn("renderBotMasterStrip"))
+        self.assertRegex(self.html, r"\.bot-master-strip \{\s*display: flex !important;\s*flex-wrap: nowrap !important;\s*overflow-x: auto;")
+        self.assertRegex(self.html, r"\.bot-master-tile \{\s*flex: 0 0 auto;\s*width: auto !important;\s*min-width: 112px;")
+        self.assertRegex(self.html, r"\.bot-inspector-actions \{\s*display: grid !important;\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\) !important;")
+        inspector = self._extract_fn("renderBotDetailInspector")
+        self.assertIn('<details class="bot-preview-details"', inspector)
+        self.assertIn('id="botInlinePreviewBox"', inspector)
+        self.assertIn("#botInlinePreviewBox { max-height: 200px; }", self.html)
+
+    def test_schedule_single_task_editor_toggle(self):
+        self.assertIn("selectedTaskId: null, showAllTasks: false", self.html)
+        cards = self._extract_fn("renderScheduleCards")
+        self.assertIn('data-sched-toggle-all="1"', cards)
+        self.assertIn("전체 태스크 펼치기", cards)
+        self.assertIn("선택만 보기", cards)
+        self.assertIn("SCH.showAllTasks ? editable : editable.filter(t => t.task_id === sel)", cards)
+        self.assertNotIn("onclick", cards)
+        self.assertIn("SCH.selectedTaskId = id;", self._extract_fn("focusScheduleTask"))
+        self.assertIn("SCH.showAllTasks = !SCH.showAllTasks;", self._extract_fn("schedToggleShowAll"))
+        self.assertIn("data-sched-toggle-all", self._extract_fn("initNavDelegation"))
+        self.assertIn(".sched-toggle-bar .btn { min-height: 44px;", self.html)
+
     def _run_node(self, script: str) -> subprocess.CompletedProcess:
         node = shutil.which("node")
         if not node:
