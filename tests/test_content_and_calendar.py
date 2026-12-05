@@ -252,6 +252,257 @@ class ContentAndCalendarTests(unittest.TestCase):
         self.assertNotIn('class="extra-card"', bare)
         self.assertNotIn('class="extras-section"', bare)
 
+    # ------------------------------------------------------------------
+    # latest.html stale repair + atomic alias writer
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _report_html(as_of: str) -> str:
+        return (f'<html><span class="curr-date">📅 {as_of[:10]}</span>'
+                f'<div class="as-of">기준: {as_of} KST (전 지표 종가 기준)</div></html>')
+
+    def test_sync_latest_brief_report_cases(self):
+        import tempfile
+        from pathlib import Path
+        from market_brief.web_report import sync_latest_brief_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            # no candidates -> None, latest untouched/absent
+            self.assertIsNone(sync_latest_brief_report(d))
+            self.assertFalse((d / "latest.html").exists())
+            (d / "latest.html").write_text("KEEP", encoding="utf-8")
+            (d / "urgent_KR_KOSPI_2026-12-04.html").write_text("x", encoding="utf-8")
+            self.assertIsNone(sync_latest_brief_report(d))
+            self.assertEqual((d / "latest.html").read_text(encoding="utf-8"), "KEEP")
+            (d / "latest.html").unlink()
+
+            # missing latest.html -> created from newest candidate
+            (d / "briefing_20261109_0750_morning.html").write_text(
+                self._report_html("2026-11-09 07:50"), encoding="utf-8")
+            (d / "briefing_20261204_0750_morning.html").write_text(
+                self._report_html("2026-12-04 07:50"), encoding="utf-8")
+            self.assertEqual(sync_latest_brief_report(d), d / "latest.html")
+            self.assertIn("2026-12-04 07:50", (d / "latest.html").read_text(encoding="utf-8"))
+            # already up to date -> None
+            self.assertIsNone(sync_latest_brief_report(d))
+
+            # stale 2026-11-09 latest.html -> refreshed
+            (d / "latest.html").write_text(self._report_html("2026-11-09 07:50"), encoding="utf-8")
+            self.assertEqual(sync_latest_brief_report(d), d / "latest.html")
+            self.assertIn("2026-12-04 07:50", (d / "latest.html").read_text(encoding="utf-8"))
+
+            # same-day newer closing report (0750 -> 1540)
+            (d / "briefing_20261204_1540_closing.html").write_text(
+                self._report_html("2026-12-04 15:40"), encoding="utf-8")
+            self.assertEqual(sync_latest_brief_report(d), d / "latest.html")
+            self.assertIn("2026-12-04 15:40", (d / "latest.html").read_text(encoding="utf-8"))
+            self.assertIsNone(sync_latest_brief_report(d))
+
+            # malformed latest.html -> rewritten
+            (d / "latest.html").write_text("<html>garbage</html>", encoding="utf-8")
+            self.assertEqual(sync_latest_brief_report(d), d / "latest.html")
+            self.assertIn("2026-12-04 15:40", (d / "latest.html").read_text(encoding="utf-8"))
+
+            # curr-date-only fallback (hhmm=0000) is older than a same-day 07:50 candidate
+            (d / "latest.html").write_text('<span class="curr-date">📅 2026-12-04</span>', encoding="utf-8")
+            self.assertEqual(sync_latest_brief_report(d), d / "latest.html")
+
+            # newer latest.html (e.g. later manual/urgent alias) is never downgraded
+            (d / "latest.html").write_text(self._report_html("2026-12-05 07:50"), encoding="utf-8")
+            self.assertIsNone(sync_latest_brief_report(d))
+            self.assertIn("2026-12-05 07:50", (d / "latest.html").read_text(encoding="utf-8"))
+            self.assertEqual([p.name for p in d.iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_atomic_write_preserves_target_on_error(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from market_brief import web_report
+        from market_brief.web_report import atomic_write_text, sync_latest_brief_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            target = d / "latest.html"
+            atomic_write_text(target, "OLD")
+            self.assertEqual(target.read_text(encoding="utf-8"), "OLD")
+            with mock.patch.object(web_report.os, "replace", side_effect=OSError("boom")):
+                with self.assertRaises(OSError):
+                    atomic_write_text(target, "NEW")
+            self.assertEqual(target.read_text(encoding="utf-8"), "OLD")
+            self.assertEqual([p.name for p in d.iterdir()], ["latest.html"])
+
+            # unreadable candidate -> None, latest untouched
+            (d / "briefing_20261204_1540_closing.html").write_bytes(b"\xff\xfe\xfa invalid utf8")
+            self.assertIsNone(sync_latest_brief_report(d))
+            self.assertEqual(target.read_text(encoding="utf-8"), "OLD")
+
+    def test_pipeline_aliases_written_atomically(self):
+        import tempfile
+        from pathlib import Path
+        from market_brief.pipeline import MarketBriefingPipeline
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pipe = MarketBriefingPipeline(provider=None, gateway=None, report_dir=tmp,
+                                          quote_store=object(), alert_store=object())
+            path = pipe._save_report_with_latest_aliases(
+                self._web_briefing("closing"), self._full_quotes(), None, "briefing_20271118_1642_closing")
+            d = Path(tmp)
+            body = path.read_text(encoding="utf-8")
+            self.assertEqual((d / "latest.html").read_text(encoding="utf-8"), body)
+            self.assertEqual((d / "index.html").read_text(encoding="utf-8"), body)
+            self.assertEqual([p.name for p in d.iterdir() if p.name.endswith(".tmp")], [])
+
+    # ------------------------------------------------------------------
+    # Inline SVG charts & diagrams
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _quote(symbol, value, prev, unit="INDEX", asset_class="KR_EQUITY", market="KR"):
+        from market_brief.market_data.models import Quote
+
+        return Quote(
+            symbol=symbol, asset_class=asset_class, market=market, session="REGULAR",
+            trade_date=date(2027, 11, 18), as_of=datetime(2027, 11, 18, 16, 40, tzinfo=KST),
+            value=Decimal(str(value)), previous_close=None if prev is None else Decimal(str(prev)),
+            unit=unit, source="test",
+        )
+
+    def _full_quotes(self):
+        q = self._quote
+        return [
+            q("KOSPI", 2600, 2574.26), q("KOSDAQ", 850, 860), q("KOSPI200", 350, 347),
+            q("SP500", 5000, 4950, asset_class="US_EQUITY", market="US"),
+            q("NASDAQ_COMPOSITE", 16000, 15800, asset_class="US_EQUITY", market="US"),
+            q("USDKRW", 1380, 1385, unit="FX", asset_class="ALTERNATIVE", market="GLOBAL"),
+            q("WTI", 78, 80, unit="PRICE", asset_class="ALTERNATIVE", market="GLOBAL"),
+            q("GOLD", 2300, 2290, unit="PRICE", asset_class="ALTERNATIVE", market="GLOBAL"),
+            q("KR3Y", "3.250", "3.240", unit="PERCENT_YIELD", asset_class="KR_BOND"),
+            q("KR10Y", "3.100", "3.120", unit="PERCENT_YIELD", asset_class="KR_BOND"),
+            q("US2Y", "4.300", "4.310", unit="PERCENT_YIELD", asset_class="US_BOND", market="US"),
+            q("US10Y", "4.500", "4.480", unit="PERCENT_YIELD", asset_class="US_BOND", market="US"),
+        ]
+
+    def test_web_report_renders_svg_charts_for_full_quote_set(self):
+        from market_brief.web_report import HTMLReportRenderer
+
+        doc = HTMLReportRenderer().render(
+            self._web_briefing(
+                "closing",
+                investor_trend=InvestorTrend(personal="-12,345억", foreign="+8,765억", institutional="+3,580억"),
+                leading_sectors=(LeadingSector("반도체", "+4.20%"), LeadingSector("자동차", "+2.10%")),
+            ),
+            self._full_quotes(),
+        )
+        # sentiment gauge: eq_avg=(1.0+1.0101+1.2658)/3≈1.0920, usdkrw≈-0.3610 -> score≈+1.45 Risk-On
+        self.assertIn("시장 심리 스펙트럼", doc)
+        self.assertIn("+1.45%p", doc)
+        self.assertIn("위험선호 Risk-On", doc)
+        # diverging return chart
+        self.assertIn("주요 자산 등락률 비교", doc)
+        self.assertIn("+1.00%", doc)
+        self.assertIn("-1.16%", doc)  # KOSDAQ 850/860
+        self.assertIn("-2.50%", doc)  # WTI 78/80
+        self.assertIn('class="svg-down"', doc)
+        self.assertIn('class="svg-up"', doc)
+        # yield curve slope diagrams (KR inverted, US normal)
+        self.assertIn("수익률 곡선 기울기", doc)
+        self.assertIn("🔴 역전 -15.0bp", doc)
+        self.assertIn("🟢 정상 우상향 +20.0bp", doc)
+        self.assertIn("3.250%", doc)
+        self.assertIn("4.500%", doc)
+        self.assertIn('class="yc-line yc-alert"', doc)
+        self.assertIn('class="yc-line yc-ok"', doc)
+        # investor flow & sector bars
+        self.assertEqual(doc.count('class="flow-bar"'), 3)
+        self.assertIn('class="flow-fill down" style="right: 50%; width: 50.0%;"', doc)
+        self.assertIn('class="flow-fill up"', doc)
+        self.assertEqual(doc.count('class="sector-bar"'), 2)
+        self.assertIn('style="width: 100.0%;"', doc)
+        self.assertIn('style="width: 50.0%;"', doc)
+        # svg responsiveness + existing contracts
+        self.assertIn('viewBox="0 0 320', doc)
+        self.assertIn('width="100%"', doc)
+        three = HTMLReportRenderer().render(
+            self._web_briefing("closing", three_line_summary=("a", "b", "c")), self._full_quotes())
+        self.assertIn('id="summaryList"', three)
+        self.assertIn("function toggleTheme()", doc)
+        self.assertIn("function copySummary()", doc)
+        self.assertIn('class="curr-date"', doc)
+        self.assertIn('class="as-of"', doc)
+        self.assertIn("--up-color", doc)
+
+    def test_web_report_partial_quotes_omit_gauge_and_missing_curve(self):
+        from market_brief.web_report import HTMLReportRenderer
+
+        renderer = HTMLReportRenderer()
+        partial = [q for q in self._full_quotes() if q.symbol not in {"USDKRW", "US2Y", "KR3Y"}]
+        doc = renderer.render(self._web_briefing("closing"), partial)
+        self.assertNotIn("시장 심리 스펙트럼", doc)
+        self.assertIn("주요 자산 등락률 비교", doc)
+        self.assertNotIn("수익률 곡선 기울기", doc)
+
+        # change_pct None (no previous_close) counts as missing
+        no_prev = [self._quote("KOSPI", 2600, None)] + [
+            q for q in self._full_quotes() if q.symbol != "KOSPI"]
+        self.assertNotIn("시장 심리 스펙트럼", renderer.render(self._web_briefing("closing"), no_prev))
+
+        # only US curve pair present
+        us_only = [q for q in self._full_quotes() if q.symbol in {"US2Y", "US10Y"}]
+        doc = renderer.render(self._web_briefing("closing"), us_only)
+        self.assertIn("수익률 곡선 기울기", doc)
+        self.assertIn("미국채 2Y", doc)
+        self.assertNotIn("국고채 3Y", doc)
+        self.assertNotIn("주요 자산 등락률 비교", doc)  # < 2 valid pct quotes
+
+        empty = renderer.render(self._web_briefing("closing"), [])
+        self.assertNotIn('class="charts-section"', empty)
+        self.assertNotIn("<svg", empty)
+
+    def test_web_report_hostile_extras_escaped_without_bars(self):
+        from market_brief.web_report import HTMLReportRenderer, _parse_numeric_value
+
+        self.assertEqual(_parse_numeric_value(" +8,765억 "), 8765.0)
+        self.assertEqual(_parse_numeric_value("-12,345억"), -12345.0)
+        self.assertEqual(_parse_numeric_value("+4.20%"), 4.2)
+        for bad in ("", None, "—", "NaN", "inf", '<b>"x"&</b>', "1e999999", "12억원x"):
+            self.assertIsNone(_parse_numeric_value(bad), bad)
+
+        doc = HTMLReportRenderer().render(
+            self._web_briefing(
+                "closing",
+                investor_trend=InvestorTrend(personal='<script>"p"</script>', foreign="N/A",
+                                             institutional='<img src=x onerror=1>'),
+                leading_sectors=(LeadingSector('<svg onload=1>', '<b>"bad"</b>'), LeadingSector("은행", "-1.00%")),
+            ),
+            [],
+        )
+        self.assertNotIn('class="flow-bar"', doc)
+        self.assertNotIn('class="sector-bar"', doc)
+        self.assertNotIn("<script>\"p\"", doc)
+        self.assertNotIn("<img src=x", doc)
+        self.assertNotIn("<svg onload", doc)
+        self.assertIn("&lt;script&gt;&quot;p&quot;&lt;/script&gt;", doc)
+        self.assertIn("&lt;svg onload=1&gt;", doc)
+        self.assertIn("&lt;b&gt;&quot;bad&quot;&lt;/b&gt;", doc)
+
+    def test_web_report_is_self_contained_and_touch_safe(self):
+        import re as _re
+        from market_brief.web_report import HTMLReportRenderer
+
+        doc = HTMLReportRenderer().render(
+            self._web_briefing("closing", investor_trend=InvestorTrend(personal="+1억")),
+            self._full_quotes(),
+        )
+        self.assertIsNone(_re.search(r"<script[^>]*\bsrc\s*=", doc, _re.I))
+        self.assertIsNone(_re.search(r"<img[^>]*\bsrc\s*=", doc, _re.I))
+        self.assertIsNone(_re.search(r"<link[^>]*\bhref\s*=", doc, _re.I))
+        self.assertIsNone(_re.search(r"https?://", doc))
+        self.assertIsNone(_re.search(r"cdn", doc, _re.I))
+        self.assertIn("min-height: 44px", doc)
+        self.assertIn("min-width: 44px", doc)
+        self.assertIn("overflow-x: hidden", doc)
+        self.assertIn(".svg-wrap {", doc)
+        self.assertIn("max-width: 100%", doc)
+
     def test_telegram_html_guard_with_long_content(self):
         assets = tuple(
             AssetSummary(

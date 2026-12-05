@@ -2,7 +2,6 @@
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-import shutil
 from zoneinfo import ZoneInfo
 
 from market_brief.alert_store import AlertStore
@@ -14,7 +13,7 @@ from market_brief.market_data.naver_provider import NewsItem
 from market_brief.market_data.storage import QuoteStore
 from market_brief.market_data.validation import SanityChecker, validate_urgent_quote
 from market_brief.report_engine import BriefingBuilder, collect_briefing_extras
-from market_brief.web_report import HTMLReportRenderer, generate_signed_report_url
+from market_brief.web_report import HTMLReportRenderer, atomic_write_text, generate_signed_report_url
 
 KST = ZoneInfo("Asia/Seoul")
 
@@ -54,10 +53,10 @@ class MarketBriefingPipeline:
     def _save_report_with_latest_aliases(self, briefing: Briefing, quotes: list[Quote],
                                          news: list[NewsItem] | None, report_id: str) -> Path:
         report_path = self.report_dir / f"{report_id}.html"
-        self.renderer.render(briefing, quotes, news=news, output_path=report_path)
-        # Also copy to latest.html and index.html for GitHub Pages instant access
-        shutil.copyfile(report_path, self.report_dir / "latest.html")
-        shutil.copyfile(report_path, self.report_dir / "index.html")
+        doc = self.renderer.render(briefing, quotes, news=news, output_path=report_path)
+        # Atomically refresh latest.html / index.html aliases (readers never see a half-written file)
+        atomic_write_text(self.report_dir / "latest.html", doc)
+        atomic_write_text(self.report_dir / "index.html", doc)
         return report_path
 
     def run_regular_briefing(

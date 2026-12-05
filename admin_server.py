@@ -2398,8 +2398,23 @@ def find_available_port(preferred_port: int = 8002, max_attempts: int = 20) -> i
     return preferred_port
 
 
+def _sync_latest_brief_report_on_startup() -> None:
+    """Production startup only: repairs stale/missing reports/latest.html (never runs under pytest)."""
+    if os.environ.get("PYTEST_CURRENT_TEST") is not None:
+        return
+    try:
+        from market_brief.web_report import sync_latest_brief_report
+
+        synced = sync_latest_brief_report(ROOT / "reports")
+        if synced is not None:
+            print(f"🔄 [REPORT SYNC] latest.html refreshed from newest briefing report: {synced}")
+    except Exception as exc:  # never block server startup
+        print(f"⚠️ [REPORT SYNC] latest.html sync skipped: {exc}")
+
+
 if __name__ == "__main__":
     _load_env_vars_from_file(ROOT / ".env")
+    _sync_latest_brief_report_on_startup()
     is_cloud = bool(os.environ.get("PORT") or os.environ.get("ORACLE_CLOUD") or os.environ.get("OCI"))
     if is_cloud:
         port = int(os.environ.get("PORT", "8002"))
