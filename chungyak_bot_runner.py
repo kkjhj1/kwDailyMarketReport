@@ -173,6 +173,18 @@ def run_demo(now_kst: Optional[datetime] = None) -> int:
     return 0
 
 
+def resolve_include_officetel(db: ChungyakDatabase) -> bool:
+    """오피스텔·도시형 수집 여부: env `CHUNGYAK_INCLUDE_OFFICETEL=1` OR 맞춤 프로필 옵트인 1명 이상 (profile-driven).
+    DB 조회 실패 시 env 값만 사용 (수집 자체는 막지 않는다)."""
+    if os.environ.get("CHUNGYAK_INCLUDE_OFFICETEL", "").strip() == "1":
+        return True
+    try:
+        return bool(db.has_any_officetel_opt_in())
+    except Exception as exc:  # defensive: an opt-in lookup failure must never block notice collection
+        logging.warning("오피스텔 옵트인 조회 실패 (env 기준으로 계속): %s", type(exc).__name__)
+        return False
+
+
 def _gate_provider(alerts_db: Path):
     return lambda: load_active_chat_ids(alerts_db)
 
@@ -212,12 +224,12 @@ def main(argv: Optional[list[str]] = None) -> int:
                   f"UNCHANGED={len(res['UNCHANGED'])} (is_sample=1, 실발송 제외)")
 
         if args.collect:
-            include_ofc = os.environ.get("CHUNGYAK_INCLUDE_OFFICETEL", "").strip() == "1"
+            include_ofc = resolve_include_officetel(db)
             fetched = ChungyakCollector().fetch(include_officetel=include_ofc)
             res = ChungyakCollector.store(db, fetched)
             with_rate = sum(1 for n in fetched if n.cmpet_summary)
             print(f"[Chungyak] 수집: NEW={len(res['NEW'])} AMENDED={len(res['AMENDED'])} UNCHANGED={len(res['UNCHANGED'])} "
-                  f"경쟁률={with_rate}건")
+                  f"경쟁률={with_rate}건 오피스텔포함={include_ofc}")
 
         if args.dispatch:
             live = bool(args.confirm_live) and not args.dry_run

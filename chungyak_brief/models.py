@@ -371,6 +371,8 @@ class UserProfile:
     account_type: Optional[AccountType] = None
     chungyak_score: Optional[int] = None
     recognized_amount_manwon: Optional[int] = None
+    # 맞춤 알림 범위: False(기본) = 확인필요(PARTIAL_UNKNOWN) 포함 / True = 자격확정(ELIGIBLE)만. 답변 필드 아님.
+    confirmed_only: bool = False
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 

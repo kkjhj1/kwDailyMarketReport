@@ -152,6 +152,13 @@ PROFILE_MIGRATIONS: tuple[tuple[str, str], ...] = (
         "ALTER TABLE chungyak_user_profiles ADD COLUMN recognized_amount_manwon INTEGER DEFAULT NULL",
     ),
 )
+# 알림 정책 플래그 (답변 필드 아님 -> NOT NULL DEFAULT 0, 구 DB = "확인필요 포함" 하위호환).
+PROFILE_FLAG_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    (
+        "confirmed_only",
+        "ALTER TABLE chungyak_user_profiles ADD COLUMN confirmed_only INTEGER NOT NULL DEFAULT 0",
+    ),
+)
 
 # 경쟁률 (volatile, excluded from content_hash). Decimal persisted as TEXT (never float).
 NOTICE_MIGRATIONS: tuple[tuple[str, str], ...] = (
@@ -169,9 +176,11 @@ PROFILE_COLUMNS: tuple[str, ...] = (
     "residence_sido", "residence_sigungu", "residence_years", "is_homeless", "is_household_head",
     "account_months", "deposit_manwon", "payment_count", "preferred_regions", "max_price_eok",
     "desired_area_m2", "special_types", "include_officetel", "custom_alert_enabled",
-    "birth_year", "account_type", "chungyak_score", "recognized_amount_manwon",
+    "birth_year", "account_type", "chungyak_score", "recognized_amount_manwon", "confirmed_only",
 )
 _BOOL_COLS = {"is_homeless", "is_household_head", "include_officetel", "custom_alert_enabled"}
+# NOT NULL 정책 플래그: None 저장 금지(-> 0), 읽기 시 None/손상 -> False.
+_FLAG_COLS = {"confirmed_only"}
 _INT_COLS = {
     "residence_years", "account_months", "deposit_manwon", "payment_count",
     "birth_year", "chungyak_score", "recognized_amount_manwon",
@@ -290,7 +299,7 @@ class ChungyakDatabase:
                 if col not in notice_cols:
                     conn.execute(ddl)
             profile_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(chungyak_user_profiles)").fetchall()}
-            for col, ddl in PROFILE_MIGRATIONS:
+            for col, ddl in PROFILE_MIGRATIONS + PROFILE_FLAG_MIGRATIONS:
                 if col not in profile_cols:
                     conn.execute(ddl)
 
@@ -494,14 +503,22 @@ class ChungyakDatabase:
             row = conn.execute("SELECT * FROM chungyak_notices WHERE notice_key = ?", (notice_key,)).fetchone()
         return self._row_to_notice(row) if row else None
 
-    def list_open_notices(self, today: date, include_samples: bool = False, limit: int = 200) -> list[ChungyakNotice]:
-        """Notices whose receipt has not ended yet (or end date unknown), soonest receipt first."""
+    def list_open_notices(
+        self, today: date, include_samples: bool = False, limit: Optional[int] = None
+    ) -> list[ChungyakNotice]:
+        """Notices whose receipt has not ended yet (or end date unknown), soonest receipt first.
+
+        `limit=None` (default) -> no cap: open notices are never silently dropped. A positive `limit` -> `LIMIT ?`."""
         sql = "SELECT * FROM chungyak_notices WHERE (receipt_end IS NULL OR receipt_end >= ?)"
         if not include_samples:
             sql += " AND is_sample = 0"
-        sql += " ORDER BY COALESCE(receipt_start, '9999-12-31'), notice_key LIMIT ?"
+        sql += " ORDER BY COALESCE(receipt_start, '9999-12-31'), notice_key"
+        params: list[Any] = [today.isoformat()]
+        if limit is not None and int(limit) > 0:
+            sql += " LIMIT ?"
+            params.append(int(limit))
         with self._read() as conn:
-            rows = conn.execute(sql, (today.isoformat(), int(limit))).fetchall()
+            rows = conn.execute(sql, params).fetchall()
         return [self._row_to_notice(r) for r in rows]
 
     def list_calendar_notices(
@@ -526,6 +543,8 @@ class ChungyakDatabase:
     # ------------------------------------------------------------------ profiles
     @staticmethod
     def _encode_profile_value(col: str, value: Any) -> Any:
+        if col in _FLAG_COLS:
+            return int(bool(value))  # None -> 0 (NOT NULL)
         if value is None:
             return None
         if col == "account_type":
@@ -549,7 +568,12 @@ class ChungyakDatabase:
         kwargs: dict[str, Any] = {"chat_id": str(d["chat_id"])}
         for col in PROFILE_COLUMNS:
             raw = d.get(col)
-            if raw is None:
+            if col in _FLAG_COLS:
+                try:
+                    kwargs[col] = raw is not None and int(raw) == 1
+                except (TypeError, ValueError):
+                    kwargs[col] = False
+            elif raw is None:
                 kwargs[col] = None
             elif col == "account_type" or col in _VALIDATORS:
                 # 손상된 값은 미입력(None)으로 취급 — 읽기 경로는 절대 예외를 던지지 않는다.
@@ -627,6 +651,14 @@ class ChungyakDatabase:
         with self._read() as conn:
             rows = conn.execute("SELECT * FROM chungyak_user_profiles ORDER BY chat_id").fetchall()
         return [self._row_to_profile(r) for r in rows]
+
+    def has_any_officetel_opt_in(self) -> bool:
+        """True if at least one 맞춤 profile opted into 오피스텔·도시형 (drives profile-driven collection)."""
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM chungyak_user_profiles WHERE include_officetel = 1 LIMIT 1"
+            ).fetchone()
+        return row is not None
 
     # ------------------------------------------------------------------ regular subs
     def set_regular_sub(self, chat_id: str, enabled: bool, now: Optional[datetime] = None) -> None:
