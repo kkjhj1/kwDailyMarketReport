@@ -532,11 +532,10 @@ def _generate_bot_briefing_uncached(bot_id: str, preset: Optional[str] = None, d
                     profile_state=ProfileState.ACTIVE,
                     archetype=SoloArchetype.URBAN_HIPSTER,
                 )
-                snap = WeatherSnapshot(
-                    weather_class=WeatherClass.CLEAR,
-                    pop_percent=10,
-                    feels_like_c=20.0,
-                )
+                # Live Seoul snapshot (short timeout); any failure => UNKNOWN, never a fabricated 20.0°C CLEAR.
+                from yolo_brief.weather_engine import fetch_live_weather_snapshot
+
+                snap = fetch_live_weather_snapshot("1100000000")
                 title = f"🏄 [욜로봇] 이번 주 1인 라이프 큐레이션 ({now_str})"
 
             match = match_curations(sample_user, curations, snapshot=snap, ref_date=now_kst.date())

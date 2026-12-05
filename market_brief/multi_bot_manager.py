@@ -1301,8 +1301,10 @@ class MultiBotInteractionRouter:
                     "• <b>KOSPI</b> / <b>S&amp;P 500</b> / <b>USD/KRW</b> 최신 장전·마감 시황 브리핑이 제공됩니다.\n"
                     "• 매일 <b>07:50 모닝 시황</b>, <b>15:40 마감 시황</b> 및 장중 급등락 알림이 발송됩니다."
                 )
+                from market_brief.channels.telegram import _is_public_button_url
+
                 GATE_REGISTRY.update_preset_url("bf_rep", report_url)
-                kb = [[build_gate_button("bf_rep", "📊 웹 리포트 상세 분석 보기")]]
+                kb = [[{"text": "📊 웹 리포트 상세 분석 보기", "url": report_url}]] if _is_public_button_url(report_url) else []
 
         # Case 2: Target-Selection Bot — Admission Bot (입시 나침반)
         elif bot.bot_id in ("admission_bot", "edu_bot"):
@@ -1516,7 +1518,7 @@ class MultiBotInteractionRouter:
             try:
                 from yolo_brief.storage.db import YoloDatabase
                 from yolo_brief.fixtures.seed_curations import SEED_CURATIONS
-                from yolo_brief.models import SoloArchetype, ProfileState, WeatherClass, WeatherSnapshot, YoloUserProfile
+                from yolo_brief.models import SoloArchetype, ProfileState, YoloUserProfile
                 from yolo_brief.matching import match_curations
                 from yolo_brief.channels.telegram_card import render_curation_card
 
@@ -1529,7 +1531,10 @@ class MultiBotInteractionRouter:
                     profile_state=ProfileState.ACTIVE,
                     archetype=arc,
                 )
-                snap = WeatherSnapshot(weather_class=WeatherClass.CLEAR, pop_percent=10, feels_like_c=20.0)
+                from yolo_brief.weather_engine import fetch_live_weather_snapshot
+
+                # Live Seoul snapshot (short timeout); failure => UNKNOWN, never a fabricated 20.0°C CLEAR.
+                snap = fetch_live_weather_snapshot("1100000000")
                 match = match_curations(sample_user, curations, snapshot=snap, ref_date=datetime.now().date())
                 body_html, _ = render_curation_card(sample_user, match)
                 mem_db.close()

@@ -5,8 +5,10 @@ ProfileState, Season, WeatherClass, WeatherSnapshot, TimeSlot, YoloCuration, and
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from enum import Enum
+import math
+import re
 from typing import Optional
 
 KST = timezone(timedelta(hours=9))
@@ -284,9 +286,32 @@ class WeatherSnapshot:
     pop_percent: int = 0
     precip_mm: float = 0.0
     snow_mm: float = 0.0
-    feels_like_c: float = 20.0
-    pm_grade: str = "GOOD"  # GOOD | NORMAL | BAD | VERY_BAD
+    # [DATA-01] `None` = 체감온도 미확인 (0.0°C 와 구분; 임의 20.0°C 기본값 금지)
+    feels_like_c: Optional[float] = None
+    pm_grade: str = "UNKNOWN"  # GOOD | NORMAL | BAD | VERY_BAD | UNKNOWN
     has_advisory: bool = False
+
+
+_YMD_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_MD_RE = re.compile(r"^\d{2}-\d{2}$")
+
+
+def _parse_window_bound(value: str, curation_id: str) -> tuple[str, Optional[date], Optional[tuple[int, int]]]:
+    """Returns `(kind, ymd_date, (month, day))` for a valid `YYYY-MM-DD` / `MM-DD` bound (fail-closed)."""
+    text = str(value).strip()
+    if _YMD_RE.match(text):
+        try:
+            return "YMD", date.fromisoformat(text), None
+        except ValueError as exc:
+            raise ValueError(f"Curation {curation_id} has invalid date bound {value!r}") from exc
+    if _MD_RE.match(text):
+        month, day = int(text[:2]), int(text[3:])
+        try:
+            date(2000, month, day)  # leap year: `02-29` is a valid recurring bound
+        except ValueError as exc:
+            raise ValueError(f"Curation {curation_id} has invalid MM-DD bound {value!r}") from exc
+        return "MD", None, (month, day)
+    raise ValueError(f"Curation {curation_id} date bound must be YYYY-MM-DD or MM-DD, got {value!r}")
 
 
 @dataclass(frozen=True)
@@ -360,6 +385,13 @@ class YoloCuration:
     mbti_tags: tuple[str, ...] = ()
     how_to_steps: tuple[str, ...] = ()
     checklist: tuple[str, ...] = ()
+    # === 운영 기간 & 체감온도 적합 범위 ===
+    # 둘 다 비었거나 같은 형식(`YYYY-MM-DD` 또는 매년 반복 `MM-DD`, 연말 wrap-around 허용)
+    valid_from: str = ""
+    valid_until: str = ""
+    # 체감온도(°C) 허용 범위; None = 해당 방향 제한 없음
+    min_temp_c: Optional[float] = None
+    max_temp_c: Optional[float] = None
 
     @property
     def total_budget_krw(self) -> int:
@@ -449,6 +481,77 @@ class YoloCuration:
         if cleaned_check and not (2 <= len(cleaned_check) <= 4):
             raise ValueError(f"Curation {self.id} checklist must have 2..4 items when provided")
         object.__setattr__(self, "checklist", cleaned_check)
+
+        # 운영 기간 검증 (fail-closed)
+        v_from = str(self.valid_from or "").strip()
+        v_until = str(self.valid_until or "").strip()
+        if bool(v_from) != bool(v_until):
+            raise ValueError(f"Curation {self.id} valid_from/valid_until must both be set or both empty")
+        if v_from:
+            kind_from, ymd_from, _ = _parse_window_bound(v_from, self.id)
+            kind_until, ymd_until, _ = _parse_window_bound(v_until, self.id)
+            if kind_from != kind_until:
+                raise ValueError(f"Curation {self.id} valid_from/valid_until must use the same format")
+            if kind_from == "YMD" and ymd_from is not None and ymd_until is not None and ymd_from > ymd_until:
+                raise ValueError(f"Curation {self.id} valid_from must be <= valid_until")
+        object.__setattr__(self, "valid_from", v_from)
+        object.__setattr__(self, "valid_until", v_until)
+
+        # 체감온도 범위 검증
+        for field_name in ("min_temp_c", "max_temp_c"):
+            raw = getattr(self, field_name)
+            if raw is None:
+                continue
+            if isinstance(raw, bool):
+                raise ValueError(f"Curation {self.id} {field_name} must be numeric")
+            val = float(raw)
+            if not math.isfinite(val):
+                raise ValueError(f"Curation {self.id} {field_name} must be finite")
+            object.__setattr__(self, field_name, val)
+        if (
+            self.min_temp_c is not None
+            and self.max_temp_c is not None
+            and self.min_temp_c > self.max_temp_c
+        ):
+            raise ValueError(f"Curation {self.id} min_temp_c must be <= max_temp_c")
+
+
+def is_curation_valid_on(curation: YoloCuration, ref_date: date) -> bool:
+    """True when `ref_date` falls inside the curation's operating window (inclusive).
+
+    - Empty window: always valid.
+    - `YYYY-MM-DD`: absolute inclusive range.
+    - `MM-DD`: yearly recurring window; `from > until` wraps around the new year
+      (e.g. `12-15`..`01-15`). `02-29` bounds compare by (month, day) so they
+      also work in non-leap years.
+    """
+    if not curation.valid_from:
+        return True
+    kind, ymd_from, md_from = _parse_window_bound(curation.valid_from, curation.id)
+    _, ymd_until, md_until = _parse_window_bound(curation.valid_until, curation.id)
+    if kind == "YMD":
+        assert ymd_from is not None and ymd_until is not None
+        return ymd_from <= ref_date <= ymd_until
+    assert md_from is not None and md_until is not None
+    today = (ref_date.month, ref_date.day)
+    if md_from <= md_until:
+        return md_from <= today <= md_until
+    return today >= md_from or today <= md_until
+
+
+def is_temp_in_range(curation: YoloCuration, feels_like_c: Optional[float]) -> bool:
+    """True when the feels-like temperature is inside the curation's range.
+
+    [DATA-01] `None` (unknown) never excludes; `0.0` is a real 0°C reading.
+    """
+    if feels_like_c is None:
+        return True
+    t = float(feels_like_c)
+    if curation.min_temp_c is not None and t < curation.min_temp_c:
+        return False
+    if curation.max_temp_c is not None and t > curation.max_temp_c:
+        return False
+    return True
 
 
 @dataclass

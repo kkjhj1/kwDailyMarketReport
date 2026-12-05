@@ -8,7 +8,9 @@ Implements GPT audit hard gates:
      - If weather_fallback_enabled is False: block outdoor items and return empty with blocked_by_weather_no_fallback=True.
 
 Phase A filter order (fixed):
-    archetype / active / solo_tags -> season -> [INV-02] weather safety gate -> TimeSlot
+    archetype / active / solo_tags -> season -> date window -> feels-like temp range
+    -> [INV-02] weather safety gate -> TimeSlot
+    (date / temp / weather gates are hard gates and are never relaxed)
 TimeSlot relaxation (only when fewer than `MIN_SLOT_CANDIDATES` remain):
     (1) selected slot + `TimeSlot.ALL`, (2) other slots from the SAME weather-gated pool
     (`time_slot_relaxed=True`). The relaxation pool is already weather-gated, so OUTDOOR items can
@@ -33,8 +35,16 @@ from yolo_brief.models import (
     WeatherSnapshot,
     YoloCuration,
     YoloUserProfile,
+    is_curation_valid_on,
+    is_temp_in_range,
 )
-from yolo_brief.weather_engine import evaluate_weather_gate, get_kst_season
+from yolo_brief.weather_engine import (
+    TEMP_BONUS_MAX,
+    evaluate_weather_gate,
+    get_kst_season,
+    get_kst_today,
+    temperature_bonus,
+)
 
 MIN_SLOT_CANDIDATES = 3
 TIME_SLOT_RELAXED_NOTICE = "선택 시간대 후보가 부족해 다른 시간대에서 보강했어요"
@@ -53,6 +63,8 @@ class MatchResult:
     season: Season = Season.AUTUMN
     time_slot: TimeSlot = TimeSlot.ALL
     time_slot_relaxed: bool = False
+    # [DATA-01] 체감온도 (None = 미확인; 0.0 은 실제 0°C)
+    feels_like_c: Optional[float] = None
 
 
 def _score_curation(
@@ -60,6 +72,7 @@ def _score_curation(
     effective_weather: WeatherClass,
     target_season: Season,
     is_severe: bool,
+    feels_like_c: Optional[float] = None,
 ) -> float:
     # 1. Weather match (40 pts)
     if curation.weather_class == effective_weather:
@@ -85,7 +98,13 @@ def _score_curation(
     # 4. Data freshness / baseline (15 pts)
     freshness_score = 15.0
 
-    return weather_score + season_score + priority_score + freshness_score
+    return (
+        weather_score
+        + season_score
+        + priority_score
+        + freshness_score
+        + temperature_bonus(curation, feels_like_c)
+    )
 
 
 def personality_bonus(curation: YoloCuration, user: YoloUserProfile) -> float:
@@ -145,6 +164,7 @@ def _rank(
     is_severe: bool,
     user_stats: Optional[UserStats],
     user: Optional[YoloUserProfile] = None,
+    feels_like_c: Optional[float] = None,
 ) -> list[YoloCuration]:
     stats = user_stats or {}
 
@@ -156,7 +176,7 @@ def _rank(
             else 0.0
         )
         score = (
-            _score_curation(item, effective_weather, season, is_severe)
+            _score_curation(item, effective_weather, season, is_severe, feels_like_c)
             + p_adj
             + rotation_adjustment(stat)
         )
@@ -176,6 +196,7 @@ def _select_with_time_slot(
     is_severe: bool,
     user_stats: Optional[UserStats],
     user: Optional[YoloUserProfile] = None,
+    feels_like_c: Optional[float] = None,
 ) -> tuple[list[YoloCuration], bool]:
     """Applies the TimeSlot filter on an already weather-gated pool. Returns `(items, relaxed)`."""
     take = max(1, limit)
@@ -183,16 +204,21 @@ def _select_with_time_slot(
         # Defense in depth for [INV-02]: the pool must never carry OUTDOOR items here.
         pool = [c for c in pool if c.activity_mode != ActivityMode.OUTDOOR]
 
+    def rank(items: Sequence[YoloCuration]) -> list[YoloCuration]:
+        return _rank(
+            items, effective_weather, season, is_severe, user_stats, user=user, feels_like_c=feels_like_c
+        )
+
     if slot == TimeSlot.ALL:
-        return _rank(pool, effective_weather, season, is_severe, user_stats, user=user)[:take], False
+        return rank(pool)[:take], False
 
     exact = [c for c in pool if c.time_slot == slot]
     if len(exact) >= MIN_SLOT_CANDIDATES:
-        return _rank(exact, effective_weather, season, is_severe, user_stats, user=user)[:take], False
+        return rank(exact)[:take], False
 
     # (1) selected slot + ALL
     merged = exact + [c for c in pool if c.time_slot == TimeSlot.ALL]
-    ranked_primary = _rank(merged, effective_weather, season, is_severe, user_stats, user=user)
+    ranked_primary = rank(merged)
     if len(merged) >= MIN_SLOT_CANDIDATES:
         return ranked_primary[:take], False
 
@@ -201,7 +227,7 @@ def _select_with_time_slot(
     others = [c for c in pool if c.id not in merged_ids]
     if not others:
         return ranked_primary[:take], False
-    ranked_others = _rank(others, effective_weather, season, is_severe, user_stats, user=user)
+    ranked_others = rank(others)
     need = max(0, take - len(ranked_primary))
     supplement = ranked_others[:need]
     return (ranked_primary + supplement)[:take], bool(supplement)
@@ -224,6 +250,8 @@ def match_curations(
     season = target_season or get_kst_season(ref_date)
     is_severe, eff_weather, reason = evaluate_weather_gate(snapshot)
     slot = TimeSlot(time_slot) if time_slot is not None else TimeSlot(user.preferred_time_slot)
+    ref_day = get_kst_today(ref_date)
+    feels = snapshot.feels_like_c if snapshot is not None else None
 
     def result(
         items: list[YoloCuration],
@@ -241,6 +269,7 @@ def match_curations(
             season=season,
             time_slot=slot,
             time_slot_relaxed=relaxed,
+            feels_like_c=feels,
         )
 
     if user.profile_state != ProfileState.ACTIVE or user.archetype is None:
@@ -251,7 +280,9 @@ def match_curations(
     if user.secondary_archetype is not None:
         allowed_arcs.add(user.secondary_archetype)
 
-    # 1-2. Base pool: active, non-empty solo_tags, matching primary/secondary archetype, matching season
+    # 1-2. Base pool: active, non-empty solo_tags, matching primary/secondary archetype, matching season,
+    # operating date window and feels-like temperature range. These hard gates are applied BEFORE
+    # the weather gate / TimeSlot relaxation and are never relaxed.
     pool: list[YoloCuration] = []
     for c in curations:
         if not c.is_active or not c.solo_tags:
@@ -259,6 +290,10 @@ def match_curations(
         if not any(a in allowed_arcs for a in c.archetypes):
             continue
         if c.season not in (season, Season.ALL):
+            continue
+        if not is_curation_valid_on(c, ref_day):
+            continue
+        if not is_temp_in_range(c, feels):
             continue
         pool.append(c)
 
@@ -284,7 +319,7 @@ def match_curations(
 
     # 4. TimeSlot filter (+ safe relaxation inside the gated pool)
     items, relaxed = _select_with_time_slot(
-        gated, slot, limit, eff_weather, season, is_severe, user_stats, user=user
+        gated, slot, limit, eff_weather, season, is_severe, user_stats, user=user, feels_like_c=feels
     )
     return result(items, fallback_applied=fallback_applied, relaxed=relaxed)
 

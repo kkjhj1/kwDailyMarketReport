@@ -8,7 +8,14 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional
 
-from yolo_brief.models import KST, Season, WeatherClass, WeatherSnapshot
+from yolo_brief.models import (
+    KST,
+    ActivityMode,
+    Season,
+    WeatherClass,
+    WeatherSnapshot,
+    YoloCuration,
+)
 
 
 def get_kst_today(ref_date: Optional[date] = None) -> date:
@@ -62,11 +69,15 @@ def evaluate_weather_gate(
         pop_txt = f" (강수확률 {snapshot.pop_percent}%)" if snapshot.pop_percent > 0 else ""
         return True, WeatherClass.RAIN, f"우천 예보{pop_txt}"
 
-    if snapshot.feels_like_c >= 33.0 or snapshot.weather_class == WeatherClass.HEAT:
-        return True, WeatherClass.HEAT, f"폭염 주의 (체감 {snapshot.feels_like_c:.0f}°C)"
+    # [DATA-01] `feels_like_c is None` = 미확인: 0.0°C/20.0°C 로 대체하지 않는다.
+    feels = snapshot.feels_like_c
+    feels_txt = f" (체감 {feels:.0f}°C)" if feels is not None else ""
 
-    if snapshot.feels_like_c <= -10.0 or snapshot.weather_class == WeatherClass.COLD:
-        return True, WeatherClass.COLD, f"한파 주의 (체감 {snapshot.feels_like_c:.0f}°C)"
+    if (feels is not None and feels >= 33.0) or snapshot.weather_class == WeatherClass.HEAT:
+        return True, WeatherClass.HEAT, f"폭염 주의{feels_txt}"
+
+    if (feels is not None and feels <= -10.0) or snapshot.weather_class == WeatherClass.COLD:
+        return True, WeatherClass.COLD, f"한파 주의{feels_txt}"
 
     if (
         str(snapshot.pm_grade).upper() in ("BAD", "VERY_BAD")
@@ -78,3 +89,68 @@ def evaluate_weather_gate(
         return True, WeatherClass.FOG, "짙은 안개 주의"
 
     return False, WeatherClass.CLEAR, "맑음·활동 양호"
+
+
+def get_temp_advice_ko(feels_like_c: Optional[float]) -> str:
+    """Short Korean outfit/activity advice for a feels-like temperature ("" when unknown)."""
+    if feels_like_c is None:
+        return ""
+    t = float(feels_like_c)
+    if t <= 0.0:
+        return "방한 필수 · 실내 위주"
+    if t <= 10.0:
+        return "겉옷 챙기기"
+    if t <= 25.0:
+        return "야외 활동 쾌적"
+    if t < 27.0:
+        return "가벼운 옷차림 · 수분 챙기기"
+    return "수분 보충 · 실내/야간 위주"
+
+
+TEMP_BONUS_MAX = 6.0
+
+
+def temperature_bonus(curation: YoloCuration, feels_like_c: Optional[float]) -> float:
+    """Bounded (0..+6) feels-like temperature ranking bonus. `None` (unknown) => 0.0.
+
+    - <= 2.0°C: INDOOR (warmth) items
+    - >= 27.0°C: INDOOR items (heat avoidance)
+    - 10.0..24.0°C: OUTDOOR items (comfortable outdoor weather)
+    """
+    if feels_like_c is None:
+        return 0.0
+    t = float(feels_like_c)
+    if t <= 2.0 or t >= 27.0:
+        return TEMP_BONUS_MAX if curation.activity_mode == ActivityMode.INDOOR else 0.0
+    if 10.0 <= t <= 24.0:
+        return TEMP_BONUS_MAX if curation.activity_mode == ActivityMode.OUTDOOR else 0.0
+    return 0.0
+
+
+LIVE_WEATHER_TIMEOUT_SEC = 3.0
+_LIVE_CLIENT = None
+
+
+def fetch_live_weather_snapshot(
+    area_code: str = "1100000000",
+    client: Optional[object] = None,
+) -> WeatherSnapshot:
+    """Live Open-Meteo snapshot for previews/reports with a short timeout.
+
+    [INV-02] Any failure degrades to `UNKNOWN` (never a fabricated CLEAR/20.0°C).
+    `client` may be any object with `get_weather(area_code)` (e.g. `StaticWeatherClient`).
+    """
+    global _LIVE_CLIENT
+    try:
+        if client is None:
+            if _LIVE_CLIENT is None:
+                from yolo_brief.weather_client import OpenMeteoWeatherClient
+
+                _LIVE_CLIENT = OpenMeteoWeatherClient(timeout=LIVE_WEATHER_TIMEOUT_SEC)
+            client = _LIVE_CLIENT
+        snap = client.get_weather(area_code)  # type: ignore[attr-defined]
+        if isinstance(snap, WeatherSnapshot):
+            return snap
+    except Exception:  # noqa: BLE001 - fail-safe to UNKNOWN
+        pass
+    return WeatherSnapshot(area_code=str(area_code), weather_class=WeatherClass.UNKNOWN, pm_grade="UNKNOWN")

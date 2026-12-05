@@ -6,7 +6,8 @@ Supports:
 4. `--dispatch-weekly`: Weekly solo curation briefing (idempotent per ISO week, [TG-05]).
    Add `--dry-run` to preview messages without calling Telegram.
 5. `--generate-report [PATH]`: v2.0 visual web magazine (default `reports/yolo_latest.html`),
-   rendered from the seed catalog via a `:memory:` DB round-trip (no SQLite file writes).
+   rendered from the seed catalog via a `:memory:` DB round-trip (no SQLite file writes)
+   in `LIVE_SAFE` mode with the live Seoul Open-Meteo snapshot (failure => UNKNOWN, indoor only).
 """
 from __future__ import annotations
 
@@ -61,17 +62,33 @@ from yolo_brief.models import (
 )
 from yolo_brief.storage.db import YoloDatabase
 from yolo_brief.weather_client import StaticWeatherClient
-from yolo_brief.web_report import DEFAULT_REPORT_PATH, YoloWebReportGenerator
+from yolo_brief.weather_engine import fetch_live_weather_snapshot
+from yolo_brief.web_report import (
+    DEFAULT_REPORT_PATH,
+    MODE_LIVE_SAFE,
+    MODE_OFFLINE_CATALOG,
+    YoloWebReportGenerator,
+)
 
 DEFAULT_REPORT_OUTPUT = BASE_DIR / DEFAULT_REPORT_PATH
+SEOUL_AREA_CODE = "1100000000"
 
 
 def generate_report(
     output_path: str | Path = DEFAULT_REPORT_OUTPUT,
     season: Season | None = None,
     weather_snapshot: WeatherSnapshot | None = None,
+    live_weather: bool = False,
+    weather_client: object | None = None,
 ) -> Path:
-    """Renders the v2.0 web magazine from SEED_CURATIONS through a `:memory:` DB round-trip."""
+    """Renders the v2.0 web magazine from SEED_CURATIONS through a `:memory:` DB round-trip.
+
+    - `live_weather=True`: fetches the Seoul Open-Meteo snapshot (short timeout; any failure
+      degrades to `UNKNOWN`, never a fabricated CLEAR/20.0°C) and renders in `LIVE_SAFE` mode.
+    - otherwise without a snapshot: `OFFLINE_CATALOG` mode with a "날씨 확인 필요" banner.
+    """
+    if weather_snapshot is None and live_weather:
+        weather_snapshot = fetch_live_weather_snapshot(SEOUL_AREA_CODE, client=weather_client)
     db = YoloDatabase(":memory:")
     try:
         db.seed_curations(SEED_CURATIONS)
@@ -79,7 +96,10 @@ def generate_report(
     finally:
         db.close()
     generator = YoloWebReportGenerator()
-    html_text = generator.render_html(curations, season=season, weather_snapshot=weather_snapshot)
+    mode = MODE_LIVE_SAFE if weather_snapshot is not None else MODE_OFFLINE_CATALOG
+    html_text = generator.render_html(
+        curations, season=season, weather_snapshot=weather_snapshot, mode=mode
+    )
     return generator.save_report(html_text, output_path)
 
 
@@ -223,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_demo()
 
     if args.generate_report is not None:
-        out_path = generate_report(args.generate_report)
+        out_path = generate_report(args.generate_report, live_weather=True)
         print(f"[YOLO Bot] Web magazine generated: {out_path}")
         return 0
 
@@ -255,12 +275,8 @@ def main(argv: list[str] | None = None) -> int:
             card_html, markup = render_onboarding_card(user)
         else:
             curations = db.list_active_curations()
-            snap = WeatherSnapshot(
-                weather_class=WeatherClass.CLEAR,
-                pop_percent=10,
-                feels_like_c=18.0,
-                pm_grade="GOOD",
-            )
+            # Live weather for the user's area; failure => UNKNOWN (never a fabricated CLEAR).
+            snap = fetch_live_weather_snapshot(user.weather_area_code)
             match = match_curations(user, curations, snapshot=snap)
             card_html, markup = render_curation_card(user, match)
         res = channel.send_message(target_chat, card_html, reply_markup=markup)

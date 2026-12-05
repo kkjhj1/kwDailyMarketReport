@@ -1,7 +1,7 @@
 ---
 description: "봇 DB 테이블·발송 채널·스케줄 잡 변경 시 관리자 콘솔(Admin) 동기화 의무 및 예외 등록 규약"
 trigger: "glob"
-globs: "**/storage/db.py, **/*_bot_runner.py, market_brief/admin_sync_registry.py, admin_server.py, market_brief/admin_ui.py"
+globs: "**/storage/db.py, **/*_bot_runner.py, market_brief/admin_sync_registry.py, admin_server.py, market_brief/admin_ui.py, market_brief/briefing_scheduler.py, market_brief/schedule_manager.py, run_cron.sh"
 ---
 
 # 관리자 콘솔 동기화 규약 ([ADMIN-SYNC])

@@ -342,16 +342,16 @@ _BASE_SEED_CURATIONS: list[YoloCuration] = [
     ),
     YoloCuration(
         id="NOM-SUM-01",
-        title="동해 산타열차·바다열차 & 강릉 안목해변 혼커 여행",
-        summary="창밖으로 펼쳐지는 푸른 동해 바다를 보며 떠나는 기차여행. 바다 뷰 1인 창가석 카페.",
+        title="강릉 정동심곡 바다부채길 & 안목해변 혼커 여행",
+        summary="KTX로 닿는 강릉에서 해안단구 절벽 위 바다부채길을 혼자 걷고, 안목해변 1인 창가석 카페에서 바다멍.",
         season=Season.SUMMER,
         weather_class=WeatherClass.CLEAR,
         activity_mode=ActivityMode.OUTDOOR,
-        location_name="강원 강릉·동해역",
-        cost_or_duration="열차 5만원 · 당일/1박",
-        action_url="https://www.korail.com/",
+        location_name="강원 강릉 정동진·심곡항·안목해변",
+        cost_or_duration="KTX+입장 8만원 · 당일",
+        action_url=_naver_search("강릉 정동심곡 바다부채길"),
         archetypes=(SoloArchetype.ROAD_NOMAD,),
-        solo_tags=("#바다방향1인석", "#1인게스트하우스", "#초당순두부1인분"),
+        solo_tags=("#나홀로해안트레킹", "#KTX창측1인석", "#초당순두부1인분"),
         location_area_code="5100000000",
         priority=120,
         emoji="🌊",
@@ -921,19 +921,21 @@ _V2_DETAILS: dict[str, dict[str, Any]] = {
     "NOM-SUM-01": _v2(
         hero=(_wm("9/9a", "Beach_in_Gangneung_%2855439566654%29.jpg"), "강릉 해변"),
         timeline=(
-            ("08:00", "서울역", "KTX 강릉행 바다 방향 1인석"),
-            ("10:00", "초당순두부마을", "1인분 초당순두부 아침"),
-            ("11:30", "안목해변 커피거리", "창가 1인석 카페에서 바다멍"),
-            ("16:00", "강릉역", "귀경 열차 탑승"),
+            ("07:00", "서울역", "KTX 강릉행 창측 1인석"),
+            ("09:30", "정동진 매표소", "정동심곡 바다부채길 입장 후 해안 데크길 편도 트레킹"),
+            ("11:30", "심곡항", "항구 앞 1인 물회·순두부로 점심"),
+            ("14:00", "안목해변 커피거리", "창가 1인석 카페에서 바다멍"),
+            ("17:00", "강릉역", "귀경 열차 탑승"),
         ),
         budget=(
             ("KTX 서울-강릉 왕복", 55000, "transport"),
-            ("초당순두부 1인분", 12000, "food"),
+            ("바다부채길 입장료", 5000, "ticket"),
+            ("1인 점심", 13000, "food"),
             ("안목 카페 음료", 7000, "food"),
-            ("시내버스", 3000, "transport"),
+            ("시내버스·택시", 6000, "transport"),
         ),
-        secret="KTX 강릉행은 진행 방향 오른쪽(D석)이 동해 바다 쪽 창가예요.",
-        map_query="강릉 안목해변",
+        secret="바다부채길은 강풍·높은 파도 때 통제되니 출발 전 운영 공지를 꼭 확인하고, 오전에 걸으면 역광 없이 바다색이 선명해요.",
+        map_query="정동심곡 바다부채길",
     ),
     "NOM-AUT-01": _v2(
         hero=(_yolo_asset("NOM-AUT-01.jpg"), "정선 민둥산 가을 억새밭 능선"),
@@ -1786,8 +1788,8 @@ _PHASE_B_DETAILS: dict[str, dict[str, Any]] = {
     ),
     "NOM-SUM-01": _pb(
         3, "I", "J", ("INFP", "ENFP", "ISFP"),
-        ("강릉·동해행 KTX와 바다열차 1인 창가 전망석을 연동 예매", "바다를 정면으로 바라보는 좌석에서 해안선 감상 후 정동진역 산책", "묵호항 1인 물회 식당에서 점심 식사 후 해변 카페 휴식"),
-        ("기차 승차권", "선글라스·모자", "유선/무선 이어폰"),
+        ("코레일톡에서 강릉행 KTX 창측 1인석 예매 후 바다부채길 당일 운영 공지 확인", "정동 또는 심곡 매표소에서 입장해 해안 데크길을 편도로 혼자 걷기", "안목해변 커피거리 1인 창가석 카페에서 휴식 후 귀경"),
+        ("기차 승차권", "선글라스·모자", "미끄럼 방지 운동화"),
     ),
     "NOM-AUT-01": _pb(
         4, "I", "J", ("INFJ", "INFP", "INTJ"),
@@ -1949,6 +1951,45 @@ _SETTINGS: dict[str, SettingType] = {
 assert set(_SETTINGS) == {c.id for c in _RAW_CURATIONS}, "every seed needs an explicit SettingType"
 assert set(_PHASE_B_DETAILS) == {c.id for c in _RAW_CURATIONS}, "every seed needs Phase B details"
 
+def _win(valid_from: str, valid_until: str) -> dict[str, Any]:
+    return {"valid_from": valid_from, "valid_until": valid_until}
+
+
+def _temp(min_c: float | None = None, max_c: float | None = None) -> dict[str, Any]:
+    return {"min_temp_c": min_c, "max_temp_c": max_c}
+
+
+# 운영 기간(매년 반복 MM-DD) & 체감온도 적합 범위. 실내 코스는 제한하지 않아
+# 모든 성향이 겨울/여름 x 0/15/30°C 에서 3개 이상 후보를 유지한다.
+_WINDOW_TEMP_RULES: dict[str, dict[str, Any]] = {
+    # 시즌 한정 이벤트
+    "URB-WIN-01": _win("11-01", "12-31"),   # 더현대 크리스마스 빌리지
+    "NOM-AUT-02": {**_win("10-20", "11-20"), **_temp(0.0, 28.0)},  # 전주향교 은행나무 절정기
+    # 날씨 민감 야외 코스
+    "ACT-SPR-01": _temp(0.0, 25.0),    # 마라톤
+    "ACT-SPR-02": _temp(5.0, 28.0),    # 장거리 라이딩
+    "ACT-SUM-01": _temp(None, 31.0),   # 나이트런
+    "ACT-SUM-02": _temp(18.0, None),   # 서핑 입문
+    "ACT-AUT-01": _temp(0.0, 25.0),    # 마라톤
+    "ACT-AUT-02": _temp(-5.0, 28.0),   # 산행
+    "ACT-AUT-03": _temp(-5.0, 28.0),   # 둘레길 하이킹
+    "ACT-WIN-01": _temp(-15.0, 8.0),   # 설산 상고대 트레킹
+    "ACT-Q2-01": _temp(-5.0, 30.0),    # 동네 5K 런
+    "NOM-SPR-01": _temp(5.0, 30.0),    # 경주 자전거 투어
+    "NOM-SUM-01": _temp(None, 32.0),   # 바다부채길 해안 트레킹
+    "NOM-AUT-01": _temp(-3.0, 28.0),   # 민둥산 억새 산행
+    "NOM-AUT-03": _temp(0.0, 30.0),    # 자라섬·남이섬 산책
+    "NOM-WIN-01": _temp(-8.0, None),   # 속초 겨울바다
+    "NOM-Q2-01": _temp(-5.0, 31.0),    # 서울로 노을 산책
+}
+assert set(_WINDOW_TEMP_RULES) <= {c.id for c in _RAW_CURATIONS}, "unknown curation id in window/temp rules"
+
 SEED_CURATIONS: list[YoloCuration] = [
-    replace(c, setting=_SETTINGS[c.id], **_PHASE_B_DETAILS[c.id]) for c in _RAW_CURATIONS
+    replace(
+        c,
+        setting=_SETTINGS[c.id],
+        **_PHASE_B_DETAILS[c.id],
+        **_WINDOW_TEMP_RULES.get(c.id, {}),
+    )
+    for c in _RAW_CURATIONS
 ]

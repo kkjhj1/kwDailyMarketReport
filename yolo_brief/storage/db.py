@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+import logging
 from pathlib import Path
 import sqlite3
 from typing import Any, Iterable, Iterator, Optional, Sequence
@@ -38,6 +39,8 @@ from yolo_brief.models import (
     derive_mbti_traits,
     is_bare_home_url,
 )
+
+logger = logging.getLogger(__name__)
 
 
 SCHEMA_DDL = """
@@ -108,7 +111,11 @@ CREATE TABLE IF NOT EXISTS yolo_curations (
     social_fit TEXT NOT NULL DEFAULT 'ALL'
         CHECK(social_fit IN ('ALL', 'I', 'E')),
     pace_fit TEXT NOT NULL DEFAULT 'ALL'
-        CHECK(pace_fit IN ('ALL', 'J', 'P'))
+        CHECK(pace_fit IN ('ALL', 'J', 'P')),
+    valid_from TEXT NOT NULL DEFAULT '',
+    valid_until TEXT NOT NULL DEFAULT '',
+    min_temp_c REAL,
+    max_temp_c REAL
 );
 
 CREATE TABLE IF NOT EXISTS yolo_user_curation_logs (
@@ -234,6 +241,11 @@ CURATION_V2_COLUMNS: tuple[tuple[str, str], ...] = (
     ("solo_difficulty", "INTEGER NOT NULL DEFAULT 2 CHECK(solo_difficulty BETWEEN 1 AND 5)"),
     ("social_fit", "TEXT NOT NULL DEFAULT 'ALL' CHECK(social_fit IN ('ALL', 'I', 'E'))"),
     ("pace_fit", "TEXT NOT NULL DEFAULT 'ALL' CHECK(pace_fit IN ('ALL', 'J', 'P'))"),
+    # 운영 기간 (YYYY-MM-DD | MM-DD) & 체감온도 범위
+    ("valid_from", "TEXT NOT NULL DEFAULT ''"),
+    ("valid_until", "TEXT NOT NULL DEFAULT ''"),
+    ("min_temp_c", "REAL"),
+    ("max_temp_c", "REAL"),
 )
 
 # Phase A / Phase B additive columns on `yolo_users` (legacy DB auto-migration in `init_db()`)
@@ -690,11 +702,12 @@ class YoloDatabase:
                     setting, location_name, location_area_code, cost_or_duration, action_url,
                     is_fallback, fallback_for, priority, is_active, emoji, created_at,
                     hero_image_url, hero_image_alt, solo_secrets, map_naver_url, map_kakao_url,
-                    time_slot, solo_difficulty, social_fit, pace_fit
+                    time_slot, solo_difficulty, social_fit, pace_fit,
+                    valid_from, valid_until, min_temp_c, max_temp_c
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
@@ -720,7 +733,11 @@ class YoloDatabase:
                     time_slot = excluded.time_slot,
                     solo_difficulty = excluded.solo_difficulty,
                     social_fit = excluded.social_fit,
-                    pace_fit = excluded.pace_fit
+                    pace_fit = excluded.pace_fit,
+                    valid_from = excluded.valid_from,
+                    valid_until = excluded.valid_until,
+                    min_temp_c = excluded.min_temp_c,
+                    max_temp_c = excluded.max_temp_c
                 """,
                 (
                     curation.id,
@@ -749,6 +766,10 @@ class YoloDatabase:
                     int(curation.solo_difficulty),
                     curation.social_fit,
                     curation.pace_fit,
+                    curation.valid_from,
+                    curation.valid_until,
+                    curation.min_temp_c,
+                    curation.max_temp_c,
                 ),
             )
             conn.execute(
@@ -891,6 +912,46 @@ class YoloDatabase:
             # from the old INDOOR activity value; seed data performs explicit
             # updates when a more specific setting is known.
             setting_val = SettingType.HOME
+        valid_from_val = str(r["valid_from"] or "") if "valid_from" in keys else ""
+        valid_until_val = str(r["valid_until"] or "") if "valid_until" in keys else ""
+        min_temp_val = (
+            float(r["min_temp_c"]) if "min_temp_c" in keys and r["min_temp_c"] is not None else None
+        )
+        max_temp_val = (
+            float(r["max_temp_c"]) if "max_temp_c" in keys and r["max_temp_c"] is not None else None
+        )
+        try:
+            return self._curation_from_parts(
+                r, cid, arc_rows, tag_rows, gallery_rows, timeline_rows, budget_rows,
+                mbti_rows, howto_rows, check_rows, setting_val, diff_val, s_fit_val, p_fit_val,
+                valid_from_val, valid_until_val, min_temp_val, max_temp_val,
+            )
+        except ValueError as exc:
+            # Fail-closed per row: a malformed date window / temp range hides only this curation.
+            logger.warning("[YOLO db] skipping invalid curation %s: %s", cid, exc)
+            return None
+
+    @staticmethod
+    def _curation_from_parts(
+        r: sqlite3.Row,
+        cid: str,
+        arc_rows: Sequence[sqlite3.Row],
+        tag_rows: Sequence[sqlite3.Row],
+        gallery_rows: Sequence[sqlite3.Row],
+        timeline_rows: Sequence[sqlite3.Row],
+        budget_rows: Sequence[sqlite3.Row],
+        mbti_rows: Sequence[sqlite3.Row],
+        howto_rows: Sequence[sqlite3.Row],
+        check_rows: Sequence[sqlite3.Row],
+        setting_val: SettingType,
+        diff_val: int,
+        s_fit_val: str,
+        p_fit_val: str,
+        valid_from_val: str,
+        valid_until_val: str,
+        min_temp_val: Optional[float],
+        max_temp_val: Optional[float],
+    ) -> YoloCuration:
         return YoloCuration(
             id=cid,
             title=str(r["title"]),
@@ -941,6 +1002,10 @@ class YoloDatabase:
             mbti_tags=tuple(str(m["mbti"]) for m in mbti_rows),
             how_to_steps=tuple(str(h["content"]) for h in howto_rows),
             checklist=tuple(str(c["content"]) for c in check_rows),
+            valid_from=valid_from_val,
+            valid_until=valid_until_val,
+            min_temp_c=min_temp_val,
+            max_temp_c=max_temp_val,
         )
 
     def get_curation(self, curation_id: str) -> Optional[YoloCuration]:

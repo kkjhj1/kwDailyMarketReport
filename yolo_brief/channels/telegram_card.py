@@ -24,7 +24,7 @@ from yolo_brief.models import (
     YoloCuration,
     YoloUserProfile,
 )
-from yolo_brief.weather_engine import evaluate_weather_gate
+from yolo_brief.weather_engine import evaluate_weather_gate, get_temp_advice_ko
 
 MAX_VISIBLE_CHARS = 1800
 MAX_HTML_CHARS = 3500
@@ -84,6 +84,15 @@ _SLOT_BUTTON_LABELS: dict[TimeSlot, str] = {
 
 def area_label(area_code: str) -> str:
     return AREA_NAMES.get(str(area_code), "서울·수도권")
+
+
+def format_temp_suffix(feels_like_c: Optional[float]) -> str:
+    """` ｜ 🌡 체감 N°C · advice` (escaped) or "" when the feels-like temperature is unknown ([DATA-01])."""
+    if feels_like_c is None:
+        return ""
+    advice = get_temp_advice_ko(feels_like_c)
+    text = f"체감 {float(feels_like_c):.0f}°C" + (f" · {advice}" if advice else "")
+    return f" ｜ 🌡 <b>{html.escape(text)}</b>"
 
 
 def build_item_action_rows(match: Optional[MatchResult]) -> list[list[dict[str, str]]]:
@@ -405,15 +414,16 @@ def render_curation_card(
     esc_season = html.escape(match.season.label)
     esc_area = html.escape(area_label)
 
+    temp_suffix = format_temp_suffix(match.feels_like_c)
     if match.fallback_applied:
         title_line = "☔ <b>이번 주 나홀로 욜로 · 실내 스마트 대체</b>"
-        weather_line = f"🌧 날씨: <b>{esc_reason}</b> (실내 대체 가동)"
+        weather_line = f"🌧 날씨: <b>{esc_reason}</b> (실내 대체 가동){temp_suffix}"
     elif match.is_severe_weather:
         title_line = "⚠️ <b>이번 주 나홀로 욜로 · 기상 주의</b>"
-        weather_line = f"🌧 날씨: <b>{esc_reason}</b>"
+        weather_line = f"🌧 날씨: <b>{esc_reason}</b>{temp_suffix}"
     else:
         title_line = f"✨ <b>이번 주 나홀로 욜로 · {esc_season} 큐레이션</b>"
-        weather_line = f"🌤 날씨: <b>{esc_reason}</b> ({esc_area})"
+        weather_line = f"🌤 날씨: <b>{esc_reason}</b> ({esc_area}){temp_suffix}"
 
     slot_suffix = (
         f" ｜ ⏱ <b>{html.escape(match.time_slot.label)}</b>"
@@ -573,8 +583,11 @@ def render_guide_card(
         f"📘 <b>1인 실행 코치 · {curation.emoji} {esc_title}</b>",
         f"🎚 난이도: <b>{esc_diff}</b> ｜ 🧩 <b>{mbti_str}</b> ({social_label}·{pace_label})",
         f"📍 {esc_loc} ｜ ⏱ {esc_cost}",
-        TG_DIVIDER,
     ]
+    guide_temp = format_temp_suffix(snapshot.feels_like_c if snapshot is not None else None)
+    if guide_temp:
+        lines.append(guide_temp.lstrip(" ｜"))
+    lines.append(TG_DIVIDER)
 
     if curation.how_to_steps:
         lines.append("👣 <b>혼자 처음 할 때 3단계 행동 요령</b>")

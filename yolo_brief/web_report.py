@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 import html
 from pathlib import Path
 from typing import Optional, Sequence
@@ -18,10 +18,16 @@ from yolo_brief.models import (
     SoloArchetype,
     WeatherSnapshot,
     YoloCuration,
+    is_curation_valid_on,
+    is_temp_in_range,
 )
-from yolo_brief.weather_engine import evaluate_weather_gate, get_kst_season
+from yolo_brief.weather_engine import evaluate_weather_gate, get_kst_season, get_temp_advice_ko
 
 DEFAULT_REPORT_PATH = Path("reports") / "yolo_latest.html"
+
+# Render modes: live weather gated vs. weather-less offline catalog.
+MODE_LIVE_SAFE = "LIVE_SAFE"
+MODE_OFFLINE_CATALOG = "OFFLINE_CATALOG"
 
 BUDGET_CATEGORY_LABELS: dict[str, str] = {
     "transport": "🚆 교통",
@@ -159,14 +165,19 @@ class YoloWebReportGenerator:
         curations: Sequence[YoloCuration],
         season: Season,
         is_severe: bool,
+        ref_date: Optional[date] = None,
+        feels_like_c: Optional[float] = None,
     ) -> list[YoloCuration]:
-        """Season filter + [INV-02] outdoor block, regular items first then by priority."""
+        """Season + operating-date window + feels-like range filter + [INV-02] outdoor block,
+        regular items first then by priority. `feels_like_c=None` never excludes ([DATA-01])."""
         selected = [
             c
             for c in curations
             if c.is_active
             and c.solo_tags
             and c.season in (season, Season.ALL)
+            and (ref_date is None or is_curation_valid_on(c, ref_date))
+            and is_temp_in_range(c, feels_like_c)
             and not (is_severe and c.activity_mode == ActivityMode.OUTDOOR)
         ]
         if is_severe:
@@ -180,23 +191,51 @@ class YoloWebReportGenerator:
         season: Optional[Season] = None,
         weather_snapshot: Optional[WeatherSnapshot] = None,
         generated_at: Optional[datetime] = None,
+        mode: str = MODE_OFFLINE_CATALOG,
     ) -> str:
+        """Renders the magazine.
+
+        - `OFFLINE_CATALOG` (no snapshot): full seasonal catalog + "날씨 확인 필요" banner.
+        - `LIVE_SAFE` (implied whenever a snapshot is given): [INV-02] gate, feels-like range
+          filter, and temperature advice. `LIVE_SAFE` without a snapshot fails safe to UNKNOWN.
+        """
+        mode = str(mode or "").strip().upper()
+        if mode not in (MODE_LIVE_SAFE, MODE_OFFLINE_CATALOG):
+            raise ValueError(f"Unsupported web report mode: {mode!r}")
+        if weather_snapshot is not None:
+            mode = MODE_LIVE_SAFE
+
         target_season = season or get_kst_season()
         now = generated_at or datetime.now(KST)
+        ref_day = now.astimezone(KST).date() if now.tzinfo is not None else now.date()
 
         is_severe = False
-        weather_html = ""
-        if weather_snapshot is not None:
+        feels: Optional[float] = None
+        if mode == MODE_OFFLINE_CATALOG:
+            weather_html = (
+                '<p class="weather">🌤️ <b>날씨 확인 필요</b> · '
+                "출발 전 기상·공식 운영정보를 확인하세요</p>"
+            )
+        else:
             is_severe, _, reason = evaluate_weather_gate(weather_snapshot)
+            feels = weather_snapshot.feels_like_c if weather_snapshot is not None else None
+            temp_txt = ""
+            if feels is not None:
+                advice = get_temp_advice_ko(feels)
+                temp_txt = f" · 🌡 체감 {feels:.0f}°C" + (f" ({advice})" if advice else "")
             if is_severe:
                 weather_html = (
-                    f'<p class="weather severe">☔ <b>{_e(reason)}</b> · '
+                    f'<p class="weather severe">☔ <b>{_e(reason)}</b>{_e(temp_txt)} · '
                     "야외 코스를 숨기고 실내 스마트 대체 코스를 먼저 보여드려요.</p>"
                 )
             else:
-                weather_html = f'<p class="weather">🌤 <b>{_e(reason)}</b> · 야외 코스 활동 양호</p>'
+                weather_html = (
+                    f'<p class="weather">🌤 <b>{_e(reason)}</b>{_e(temp_txt)} · 야외 코스 활동 양호</p>'
+                )
 
-        items = self.select_curations(curations, target_season, is_severe)
+        items = self.select_curations(
+            curations, target_season, is_severe, ref_date=ref_day, feels_like_c=feels
+        )
 
         tab_html = ['<button type="button" class="tab" data-filter="ALL"><span class="em">✨</span>전체</button>']
         for arc in SoloArchetype:

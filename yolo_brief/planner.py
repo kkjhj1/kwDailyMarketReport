@@ -23,8 +23,15 @@ from yolo_brief.models import (
     WeatherSnapshot,
     YoloCuration,
     YoloUserProfile,
+    is_curation_valid_on,
+    is_temp_in_range,
 )
-from yolo_brief.weather_engine import evaluate_weather_gate, get_kst_season
+from yolo_brief.weather_engine import (
+    evaluate_weather_gate,
+    get_kst_season,
+    get_kst_today,
+    temperature_bonus,
+)
 
 
 class BudgetTier(str, Enum):
@@ -294,13 +301,20 @@ def _rank_plan(
     items: Sequence[YoloCuration],
     user: YoloUserProfile,
     user_stats: Optional[Mapping[str, Mapping[str, Any]]],
+    feels_like_c: Optional[float] = None,
 ) -> list[YoloCuration]:
     stats = user_stats or {}
 
     def key(item: YoloCuration) -> tuple[float, int, str]:
         profile_bonus = 1 if user.archetype and user.archetype in item.archetypes else 0
         seen = int((stats.get(item.id) or {}).get("seen_30d_count") or 0)
-        return (-(float(item.priority) + profile_bonus * 20 - min(seen, 3) * 8), -item.priority, item.id)
+        score = (
+            float(item.priority)
+            + profile_bonus * 20
+            - min(seen, 3) * 8
+            + temperature_bonus(item, feels_like_c)
+        )
+        return (-score, -item.priority, item.id)
 
     return sorted(items, key=key)
 
@@ -321,12 +335,19 @@ def plan_curations(
     forced = severe and query.setting == SettingFilter.OUT_ONLY
     effective_setting = SettingFilter.ALL if forced else query.setting
     season = get_kst_season(ref_date)
+    ref_day = get_kst_today(ref_date)
+    feels = snapshot.feels_like_c if snapshot is not None else None
 
     base: list[YoloCuration] = []
     for curation in curations:
         if not curation.is_active or not curation.solo_tags:
             continue
         if curation.season not in (season, Season.ALL):
+            continue
+        # Operating date window & feels-like range: hard gates, never relaxed.
+        if not is_curation_valid_on(curation, ref_day):
+            continue
+        if not is_temp_in_range(curation, feels):
             continue
         if user.archetype is not None and not any(
             arc in curation.archetypes for arc in (user.archetype, user.secondary_archetype)
@@ -348,7 +369,7 @@ def plan_curations(
             pool = [c for c in pool if _mood_matches(c, query.mood)]
         if use_slot and query.time_slot != TimeSlot.ALL:
             pool = [c for c in pool if c.time_slot in (query.time_slot, TimeSlot.ALL)]
-        return _rank_plan(pool, user, user_stats)[:take]
+        return _rank_plan(pool, user, user_stats, feels_like_c=feels)[:take]
 
     target = min(3, take)
     items = select(use_mood=True, use_slot=True)

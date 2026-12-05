@@ -212,10 +212,11 @@ class ExhaustivePortalBotMenuTests(unittest.TestCase):
             if cb_data == "cat:view:BIZ":
                 self.assertIn("현재 준비 중인 카테고리입니다", called_text)
             if cb_data == "cat:view:LIFE":
-                for hidden in ("silver_bot", "yolo_bot"):
-                    markup = self.client.edit_message_text.call_args[1]["reply_markup"]
-                    cbs = [b.get("callback_data", "") for row in markup["inline_keyboard"] for b in row]
-                    self.assertFalse(any(hidden in cb for cb in cbs), hidden)
+                markup = self.client.edit_message_text.call_args[1]["reply_markup"]
+                cbs = [b.get("callback_data", "") for row in markup["inline_keyboard"] for b in row]
+                # silver_bot is public (1095caa); yolo_bot remains hidden WIP
+                self.assertTrue(any("silver_bot" in cb for cb in cbs), "silver_bot")
+                self.assertFalse(any("yolo_bot" in cb for cb in cbs), "yolo_bot")
 
     # -------------------------------------------------------------
     # 3. Subscription Flow & 2-Step In-Place Confirmation
