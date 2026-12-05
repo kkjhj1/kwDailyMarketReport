@@ -190,6 +190,7 @@ def build_more_keyboard(user: YoloUserProfile) -> dict[str, Any]:
             _btn(fb_label, f"yolo:cfg:fb:{fb_next}"),
             _btn("🌧️ 우천 대체", "yolo:view:rain"),
         ],
+        [_btn("🎬 집콕·OTT", "yo:menu")],
         [
             _btn("🎯 주 성향 변경", "yolo:menu"),
             _btn("🔕 구독 해지", "yolo:unsub:ask"),
@@ -226,6 +227,7 @@ def render_help_card(user: Optional[YoloUserProfile] = None) -> tuple[str, dict[
         TG_DIVIDER,
         "🏄 <code>/weekend</code> — 이번 주 내 성향 맞춤 추천 3개",
         "🎯 <code>/plan 2시간 1만원 집</code> — 조건 맞춤 플랜",
+        "🎬 <code>/ott</code> — 내 OTT에서 오늘 볼 3편",
         "   · 예산: 무료 / 1만원 / 3만원",
         "   · 시간: 2시간 / 반나절 / 하루",
         "   · 공간: 집콕 / 외출",
@@ -780,3 +782,286 @@ def render_profile_card(user: YoloUserProfile) -> tuple[str, dict[str, Any]]:
         "👇 <i>혼자 레벨(Lv.1~5)과 MBTI를 선택하면 내 성향에 딱 맞는 난이도와 코스가 우선 추천됩니다.</i>",
     ]
     return "\n".join(lines), build_profile_keyboard(user)
+
+
+# ===========================================================================
+# 집콕·OTT 3-slot recommender cards (`yo:*`, all callbacks <= 64B)
+# ===========================================================================
+OTT_BACK_TO_MORE = "yolo:more"
+OTT_STALE_TEXT = "제공 여부 확인 필요"
+OTT_SEARCH_LINK_TEXT = "검색 결과 확인"
+
+
+def _ott_fit(full_html: str, slim_html: str) -> str:
+    """[TG-01] Use `slim_html` when `full_html` exceeds the limits; last-resort fixed text."""
+    for candidate in (full_html, slim_html):
+        vis, raw = measure_message(candidate)
+        if vis <= MAX_VISIBLE_CHARS and raw <= MAX_HTML_CHARS:
+            return candidate
+    return "🎬 <b>집콕·OTT</b>\n추천을 불러왔어요. 아래 버튼으로 확인해 주세요."
+
+
+def _ott_platform_text(codes: Sequence[str]) -> str:
+    from yolo_brief.ott import PLATFORM_LABELS
+
+    names = [PLATFORM_LABELS[c] for c in codes if c in PLATFORM_LABELS]
+    return " · ".join(names) if names else "미선택"
+
+
+def ott_availability_line(
+    availability: Any,
+    selected_platforms: Sequence[str],
+    now: Optional[Any] = None,
+) -> str:
+    """Fresh -> `📺 <b>넷플릭스</b> (12/05 확인)`; expired/unknown -> "제공 여부 확인 필요" + search link.
+    The search link is labelled as a search result, never as an official OTT page."""
+    from yolo_brief.models import KST
+
+    if availability is not None and availability.is_fresh(now):
+        shown = [p for p in availability.platforms if p in set(selected_platforms)] or list(availability.platforms)
+        checked = availability.checked_at_dt
+        when = f" <i>({checked.astimezone(KST).strftime('%m/%d')} 확인)</i>" if checked is not None else ""
+        return f"📺 <b>{html.escape(_ott_platform_text(shown))}</b>{when}"
+    url = str(getattr(availability, "search_url", "") or "")
+    if url.startswith("https://") and len(url) <= 500:
+        safe = html.escape(url, quote=True)
+        return f"📺 {OTT_STALE_TEXT} · <a href=\"{safe}\">{OTT_SEARCH_LINK_TEXT}</a>"
+    return f"📺 {OTT_STALE_TEXT}"
+
+
+def _ott_runtime_text(content: Any) -> str:
+    if content.is_series:
+        return f"회당 {int(content.runtime_min)}분 · 시리즈"
+    return f"{int(content.runtime_min)}분"
+
+
+def render_ott_platform_card(
+    selected: Sequence[str], warn_empty: bool = False
+) -> tuple[str, dict[str, Any]]:
+    """Step 1: platform multi-select (`yo:p:<code>` toggle, `yo:p:go` next)."""
+    from yolo_brief.ott import PLATFORM_CODES, PLATFORM_LABELS
+
+    chosen = [c for c in PLATFORM_CODES if c in set(selected)]
+    lines = [
+        "🎬 <b>집콕·OTT · 1단계 내 OTT 고르기</b>",
+        TG_DIVIDER,
+        "구독 중인 OTT를 모두 눌러주세요 (여러 개 선택 가능).",
+        f"선택: <b>{html.escape(_ott_platform_text(chosen))}</b>",
+    ]
+    if warn_empty:
+        lines.append("⚠️ <b>OTT를 1개 이상 골라야 다음 단계로 넘어갈 수 있어요.</b>")
+    lines.append("ℹ️ <i>고른 OTT 밖의 작품은 절대 섞지 않아요.</i>")
+    rows: list[list[dict[str, str]]] = []
+    row: list[dict[str, str]] = []
+    for code in PLATFORM_CODES:
+        label = PLATFORM_LABELS[code]
+        row.append(_btn(f"✅ {label}" if code in chosen else label, f"yo:p:{code}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([_btn("▶ 다음: 인생작 고르기", "yo:p:go")])
+    rows.append([_btn("↩️ 설정·더보기", OTT_BACK_TO_MORE)])
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
+def render_ott_anchor_card(
+    user: YoloUserProfile, anchors: Sequence[Any]
+) -> tuple[str, dict[str, Any]]:
+    """Step 2: pick one anchor title (`yo:a:<id>`) or skip (`yo:a:skip`)."""
+    current = next((a for a in anchors if a.id == user.ott_anchor_id), None)
+    lines = [
+        "🎬 <b>집콕·OTT · 2단계 인생작 고르기</b>",
+        TG_DIVIDER,
+        "재밌게 본 작품을 하나 고르면 비슷한 결로 찾아드려요.",
+        f"현재 기준작: <b>{html.escape(current.title) if current else '없음'}</b>",
+    ]
+    rows: list[list[dict[str, str]]] = []
+    row: list[dict[str, str]] = []
+    for anchor in anchors:
+        cb = f"yo:a:{anchor.id}"
+        if len(cb.encode("utf-8")) > MAX_CALLBACK_BYTES:
+            continue
+        row.append(_btn(anchor.anchor_label, cb))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([_btn("⏭ 건너뛰기", "yo:a:skip")])
+    rows.append([_btn("↩️ 이전 단계", "yo:cfg")])
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
+def render_ott_mood_card(user: YoloUserProfile) -> tuple[str, dict[str, Any]]:
+    """Step 3: mood (`yo:m:<code>`) x runtime (`yo:t:<code>`), then `yo:go`."""
+    from yolo_brief.ott import MOOD_CODES, MOOD_LABELS, RUNTIME_CODES, RUNTIME_LABELS
+
+    mood = user.ott_mood if user.ott_mood in MOOD_CODES else ""
+    runtime = user.ott_runtime if user.ott_runtime in RUNTIME_CODES else "all"
+    lines = [
+        "🎬 <b>집콕·OTT · 3단계 오늘 기분 · 러닝타임</b>",
+        TG_DIVIDER,
+        f"기분: <b>{html.escape(MOOD_LABELS.get(mood, '아무거나'))}</b>",
+        f"러닝타임: <b>{html.escape(RUNTIME_LABELS[runtime])}</b>",
+        "ℹ️ <i>짧게 = 90분 이내 단편(부족하면 120분까지), 시리즈 = 연속물·장편</i>",
+    ]
+    mood_btns = [
+        _btn(f"✔{MOOD_LABELS[m]}" if m == mood else MOOD_LABELS[m], f"yo:m:{m}") for m in MOOD_CODES
+    ]
+    rows: list[list[dict[str, str]]] = [mood_btns[i:i + 2] for i in range(0, len(mood_btns), 2)]
+    rows.append(
+        [_btn(f"✔{RUNTIME_LABELS[r]}" if r == runtime else RUNTIME_LABELS[r], f"yo:t:{r}") for r in RUNTIME_CODES]
+    )
+    rows.append([_btn("🎬 3편 추천 받기", "yo:go")])
+    rows.append([_btn("↩️ 이전 단계", "yo:p:go")])
+    return "\n".join(lines), {"inline_keyboard": rows}
+
+
+def render_ott_card(
+    user: YoloUserProfile,
+    rec: Any,
+    now: Optional[Any] = None,
+    notice: str = "",
+) -> tuple[str, dict[str, Any]]:
+    """3-slot OTT card ([TG-01] limits, [TG-02] escape, `yo:*` <= 64B)."""
+    from yolo_brief.ott import MOOD_LABELS, PICK_LABELS, RUNTIME_LABELS, SHORT_MAX_MIN, SHORT_RELAX_MAX_MIN
+
+    cond = " ｜ ".join(
+        [
+            html.escape(_ott_platform_text(rec.platforms)),
+            html.escape(MOOD_LABELS.get(rec.mood, "기분 무관")),
+            "⏱ " + html.escape(RUNTIME_LABELS.get(rec.runtime, "전체")),
+        ]
+    )
+    head = [
+        "🎬 <b>집콕·OTT · 오늘 혼자 볼 3편</b>",
+        f"📺 {cond}",
+    ]
+    if rec.anchor is not None:
+        head.append(f"🎯 기준작: <b>{html.escape(rec.anchor.title)}</b>")
+    if notice:
+        head.append(f"✅ {html.escape(notice)}")
+    head.append(TG_DIVIDER)
+
+    body: list[str] = []
+    slim_body: list[str] = []
+    picks = list(rec.picks)[:3]
+    if not picks:
+        body.append("고른 OTT·러닝타임에 맞는 작품이 아직 없어요.")
+        body.append("👉 러닝타임을 <b>전체</b>로 바꾸거나 OTT를 추가해 보세요.")
+        slim_body = list(body)
+    for idx, pick in enumerate(picks):
+        c = pick.content
+        badge = _NUMBER_BADGES[idx]
+        title = html.escape(c.title)
+        genres = html.escape(" · ".join(c.genres[:2]))
+        body.append(f"{badge} {html.escape(PICK_LABELS.get(pick.pick_type, ''))} · <b>{title}</b>")
+        body.append(f"⏱ {html.escape(_ott_runtime_text(c))} · {genres} · ★{c.rating:.1f}")
+        body.append(ott_availability_line(pick.availability, rec.platforms, now))
+        if pick.pick_type == "taste" and pick.similar_to:
+            body.append(f"🔗 <i>{html.escape(pick.similar_to)}</i>와 비슷한 결")
+        if pick.pick_type == "mood" and c.pairing_snack:
+            body.append(f"🍿 1인 페어링: {html.escape(c.pairing_snack)}")
+        if idx < len(picks) - 1:
+            body.append("")
+        slim_body.append(f"{badge} <b>{html.escape(c.title[:30])}</b> · {html.escape(_ott_runtime_text(c))}")
+        slim_body.append(ott_availability_line(pick.availability, rec.platforms, now))
+
+    tail: list[str] = []
+    if getattr(rec, "runtime_relaxed", False):
+        tail.append(f"ℹ️ {SHORT_MAX_MIN}분 이내 작품이 부족해 {SHORT_RELAX_MAX_MIN}분까지 넓혔어요.")
+    if getattr(rec, "is_partial", False):
+        tail.append(f"ℹ️ 조건에 맞는 작품이 {len(picks)}편뿐이에요. 다른 OTT 작품으로 채우지 않았어요.")
+    tail.append(TG_DIVIDER)
+    if picks:
+        tail.append("👍 좋아요 · 👀 이미 봄 · 👎 별로 · 💡 추천 이유")
+
+    full_html = "\n".join(head + body + tail)
+    slim_html = "\n".join(head[:2] + [TG_DIVIDER] + slim_body + tail)
+    text = _ott_fit(full_html, slim_html)
+
+    rows: list[list[dict[str, str]]] = []
+    if picks:
+        feedback_rows: list[list[dict[str, str]]] = [[], [], [], []]
+        for idx, pick in enumerate(picks, start=1):
+            cid = pick.content.id
+            cbs = (f"yo:f:{cid}:ok", f"yo:f:{cid}:sn", f"yo:f:{cid}:bd", f"yo:why:{cid}")
+            if any(len(cb.encode("utf-8")) > MAX_CALLBACK_BYTES for cb in cbs):
+                continue  # [TG-04] never emit an oversized callback
+            feedback_rows[0].append(_btn(f"👍 {idx}번", cbs[0]))
+            feedback_rows[1].append(_btn(f"👀 {idx}번", cbs[1]))
+            feedback_rows[2].append(_btn(f"👎 {idx}번", cbs[2]))
+            feedback_rows[3].append(_btn(f"💡 {idx}번", cbs[3]))
+        rows.extend(r for r in feedback_rows if r)
+        rows.append([_btn("🔀 다른 3편", "yo:next"), _btn("⚙️ 취향 수정", "yo:cfg")])
+    else:
+        rows.append([_btn("⏱ 전체 길이로", "yo:t:all"), _btn("⚙️ 취향 수정", "yo:cfg")])
+    rows.append([_btn("↩️ 설정·더보기", OTT_BACK_TO_MORE)])
+    return text, {"inline_keyboard": rows}
+
+
+def render_ott_dislike_reason_card(content: Any) -> tuple[str, dict[str, Any]]:
+    """After `👎`: optional 1-tap reason (`yo:r:<id>:<g|p|m>`)."""
+    lines = [
+        f"👎 <b>{html.escape(content.title)}</b>",
+        "다음부터 비슷한 작품은 덜 보여드릴게요.",
+        TG_DIVIDER,
+        "어떤 점이 별로였나요? <i>(선택)</i>",
+    ]
+    rows: list[list[dict[str, str]]] = []
+    cbs = [f"yo:r:{content.id}:{code}" for code in ("g", "p", "m")]
+    if all(len(cb.encode("utf-8")) <= MAX_CALLBACK_BYTES for cb in cbs):
+        rows.append([_btn("🎭 장르", cbs[0]), _btn("🐢 전개", cbs[1]), _btn("🌧️ 분위기", cbs[2])])
+    rows.append([_btn("⏭ 건너뛰고 추천 보기", "yo:go")])
+    return _ott_fit("\n".join(lines), "👎 반영했어요."), {"inline_keyboard": rows}
+
+
+def render_ott_why_card(
+    content: Any,
+    availability: Any,
+    anchor: Optional[Any] = None,
+    selected_platforms: Sequence[str] = (),
+    now: Optional[Any] = None,
+) -> tuple[str, dict[str, Any]]:
+    """`💡 추천 이유` (`yo:why:<id>`): creators / genres / similar-to-anchor / snack pairing."""
+    from yolo_brief.ott import MOOD_LABELS
+
+    creators = " · ".join(content.creators[:3]) or "정보 없음"
+    lines = [
+        f"💡 <b>추천 이유 · {html.escape(content.title)}</b>",
+        f"🎬 연출·제작: <b>{html.escape(creators)}</b>",
+        f"🏷 장르: {html.escape(' · '.join(content.genres[:3]))}",
+        f"🎚 톤: {html.escape(' · '.join(content.tone_tags[:3]) or '-')}",
+        f"🧭 기분: {html.escape(' · '.join(MOOD_LABELS[m] for m in content.moods if m in MOOD_LABELS))}",
+        f"⏱ {html.escape(_ott_runtime_text(content))} · ★{content.rating:.1f}",
+    ]
+    if anchor is not None and anchor.id != content.id:
+        shared = [g for g in content.genres if g in anchor.genres]
+        shared += [t for t in content.tone_tags if t in anchor.tone_tags]
+        shared += [c for c in content.creators if c in anchor.creators]
+        if shared:
+            lines.append(
+                f"🔗 기준작 <b>{html.escape(anchor.title)}</b>과 닮은 점: {html.escape(' · '.join(shared[:4]))}"
+            )
+        else:
+            lines.append(f"🧭 기준작 <b>{html.escape(anchor.title)}</b>과 결이 다른 새로운 발견")
+    if content.pairing_snack:
+        lines.append(f"🍿 1인 페어링: {html.escape(content.pairing_snack)}")
+    if content.solo_note:
+        lines.append(f"🧍 {html.escape(content.solo_note)}")
+    lines.append(TG_DIVIDER)
+    lines.append(ott_availability_line(availability, selected_platforms, now))
+    slim = "\n".join(
+        [
+            f"💡 <b>추천 이유 · {html.escape(content.title[:30])}</b>",
+            ott_availability_line(availability, selected_platforms, now),
+        ]
+    )
+    rows: list[list[dict[str, str]]] = []
+    cbs = (f"yo:f:{content.id}:ok", f"yo:f:{content.id}:sn", f"yo:f:{content.id}:bd")
+    if all(len(cb.encode("utf-8")) <= MAX_CALLBACK_BYTES for cb in cbs):
+        rows.append([_btn("👍 좋아요", cbs[0]), _btn("👀 봤어요", cbs[1]), _btn("👎 별로", cbs[2])])
+    rows.append([_btn("↩️ 추천으로", "yo:go")])
+    return _ott_fit("\n".join(lines), slim), {"inline_keyboard": rows}

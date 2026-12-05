@@ -2769,7 +2769,7 @@ class DynamicBotManager:
         )
 
     def _dispatch_yolo_bot_update(self, bot_token: str, item: dict[str, Any], opener=None) -> tuple[bool, str]:
-        """Dispatches domain-specific YOLO Bot callbacks (`yolo:`) and commands to YoloInteractiveBot."""
+        """Dispatches domain-specific YOLO Bot callbacks (`yolo:` / 집콕·OTT `yo:`) and commands to YoloInteractiveBot."""
         try:
             from pathlib import Path
             from yolo_brief.channels.telegram import YoloTelegramChannel
@@ -2788,12 +2788,13 @@ class DynamicBotManager:
             if "callback_query" in item:
                 cq = item["callback_query"]
                 cb_data = str(cq.get("data") or "")
-                if cb_data.startswith("yolo:"):
+                if cb_data.startswith(("yolo:", "yo:")):
                     sender = cq.get("from", {}) or {}
                     msg = cq.get("message", {}) or {}
                     chat = msg.get("chat", {}) or sender
                     chat_id = str(chat.get("id") or sender.get("id") or "")
-                    if chat_id and not cb_data.startswith("yolo:set:"):
+                    # `yo:*` (집콕·OTT) works without an archetype: never auto-assign one for it.
+                    if chat_id and not cb_data.startswith(("yolo:set:", "yo:")):
                         yolo_user = yolo_db.get_user(chat_id)
                         if yolo_user is None or yolo_user.archetype is None:
                             user_targets = getattr(self.router, "_user_targets", None) or {}
@@ -2809,7 +2810,7 @@ class DynamicBotManager:
                 msg = item["message"]
                 text = (msg.get("text") or "").strip()
                 cmd = text.split()[0].lower().split("@")[0] if text else ""
-                if cmd in ("/weekend", "/yolo", "/plan", "/help"):
+                if cmd in ("/weekend", "/yolo", "/plan", "/ott", "/help"):
                     yolo_channel = YoloTelegramChannel(token=bot_token, opener=opener)
                     yolo_bot = self._build_yolo_interactive_bot(YoloInteractiveBot, yolo_db, yolo_channel)
                     yolo_bot.handle_update(item)

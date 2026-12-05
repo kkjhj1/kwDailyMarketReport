@@ -568,6 +568,11 @@ class YoloUserProfile:
     secondary_archetype: Optional[SoloArchetype] = None
     social_energy: Optional[str] = None
     pace_style: Optional[str] = None
+    # === 집콕·OTT 3-slot 추천 설정 (additive; 빈 값 = 미설정) ===
+    ott_platforms: str = ""      # comma-joined platform codes, e.g. "nf,tv"
+    ott_anchor_id: str = ""      # anchor OttContent id ("" = skipped/unset)
+    ott_mood: str = ""           # light | immerse | heal | dopamine | ""
+    ott_runtime: str = "all"     # short | series | all
     created_at: str = field(default_factory=lambda: datetime.now(KST).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(KST).isoformat())
 

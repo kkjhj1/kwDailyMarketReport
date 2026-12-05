@@ -21,6 +21,12 @@ from yolo_brief.channels.telegram_card import (
     render_help_card,
     render_more_card,
     render_onboarding_card,
+    render_ott_anchor_card,
+    render_ott_card,
+    render_ott_dislike_reason_card,
+    render_ott_mood_card,
+    render_ott_platform_card,
+    render_ott_why_card,
     render_plan_card,
     render_profile_card,
     render_saved_locker_card,
@@ -46,6 +52,18 @@ from yolo_brief.models import (
     WeatherClass,
     WeatherSnapshot,
     YoloUserProfile,
+)
+from yolo_brief.ott import (
+    DISLIKE_REASON_LABELS,
+    DISLIKE_REASONS,
+    MOOD_CODES,
+    PLATFORM_CODES,
+    RUNTIME_CODES,
+    OttCatalog,
+    format_platforms,
+    get_default_catalog,
+    parse_platforms,
+    recommend_ott_3slots,
 )
 from yolo_brief.storage.db import YoloDatabase
 from yolo_brief.weather_client import get_default_weather_client, unknown_snapshot
@@ -116,8 +134,13 @@ class YoloInteractiveBot:
         weather_client: Optional[Any] = None,
         on_archetype_changed: Optional[Callable[[str, SoloArchetype], None]] = None,
         on_unsubscribe: Optional[Callable[[str], bool]] = None,
+        ott_catalog: Optional[OttCatalog] = None,
+        ott_clock: Optional[Callable[[], datetime]] = None,
     ) -> None:
         self.db = db
+        # 집콕·OTT: offline curated catalog by default (zero network); clock injectable for TTL tests.
+        self._ott_catalog_value = ott_catalog
+        self._ott_clock = ott_clock
         # Phase D platform hooks (None in the standalone `yolo_bot_runner.py`):
         # - on_archetype_changed: keeps the platform router's target cache in sync.
         # - on_unsubscribe: cancels the platform subscription (SSOT); returns True on
@@ -233,6 +256,10 @@ class YoloInteractiveBot:
             card_html, markup = render_help_card(user)
             return self.channel.send_message(chat_id, card_html, reply_markup=markup)
 
+        if command == "/ott":
+            user = self.db.get_user(chat_id) or self.db.upsert_onboarding_user(chat_id)
+            return self._ott_entry(user, message_id=None)
+
         if text.startswith("/start") or text.startswith("/menu"):
             user = self.db.upsert_onboarding_user(chat_id)
             card_html, markup = render_onboarding_card(user)
@@ -306,6 +333,10 @@ class YoloInteractiveBot:
         except ValueError:
             logger.warning("Rejected oversized callback_data: %r", data)
             return None
+
+        # 0. 집콕·OTT 3-slot recommender (`yo:*`); the ACK above already ran before any DB work.
+        if data.startswith("yo:"):
+            return self._handle_ott_callback(chat_id, message_id, data)
 
         # 1. Archetype selection (`yolo:set:<ARCHETYPE>`)
         if data in ALLOWED_ARCHETYPE_CALLBACKS:
@@ -581,6 +612,182 @@ class YoloInteractiveBot:
             return self._edit_curation_card(
                 user, message_id, weather_override=weather_override, ref_date=ref_date
             )
+
+        return None
+
+    # ------------------------------------------------------------------
+    # 집콕·OTT 3-slot recommender (`/ott`, `yo:*`)
+    # ------------------------------------------------------------------
+    def _ott_catalog(self) -> OttCatalog:
+        if self._ott_catalog_value is None:
+            self._ott_catalog_value = get_default_catalog()
+        return self._ott_catalog_value
+
+    def _ott_now(self) -> datetime:
+        return self._ott_clock() if self._ott_clock is not None else datetime.now(KST)
+
+    def _ott_reply(
+        self,
+        chat_id: str,
+        message_id: Any,
+        card_html: str,
+        markup: dict[str, Any],
+        shown_ids: Optional[list[str]] = None,
+    ) -> Optional[dict[str, Any]]:
+        if message_id is None:
+            resp = self.channel.send_message(chat_id, card_html, reply_markup=markup)
+        else:
+            resp = self.channel.safe_edit_or_send(chat_id, message_id, card_html, reply_markup=markup)
+        if shown_ids and resp is not None and resp.get("ok", True):
+            self.db.log_ott_shown(chat_id, shown_ids)
+        return resp
+
+    def _ott_recommendation(
+        self,
+        user: YoloUserProfile,
+        message_id: Any,
+        rotate: bool = False,
+        notice: str = "",
+    ) -> Optional[dict[str, Any]]:
+        if not parse_platforms(user.ott_platforms):
+            card_html, markup = render_ott_platform_card((), warn_empty=True)
+            return self._ott_reply(user.chat_id, message_id, card_html, markup)
+        stats = self.db.get_user_ott_stats(user.chat_id)
+        soft = [cid for batch in stats.get("recent_shown", []) for cid in batch] if rotate else []
+        rec = recommend_ott_3slots(
+            user.ott_platforms,
+            mood=user.ott_mood,
+            runtime=user.ott_runtime,
+            anchor_id=user.ott_anchor_id,
+            stats=stats,
+            soft_exclude_ids=soft,
+            catalog=self._ott_catalog(),
+        )
+        card_html, markup = render_ott_card(user, rec, now=self._ott_now(), notice=notice)
+        return self._ott_reply(
+            user.chat_id, message_id, card_html, markup, shown_ids=[p.content.id for p in rec.picks]
+        )
+
+    def _ott_entry(self, user: YoloUserProfile, message_id: Any) -> Optional[dict[str, Any]]:
+        """Configured -> 3-slot card directly (with `⚙️ 취향 수정`); otherwise step 1 platform picker."""
+        if parse_platforms(user.ott_platforms):
+            return self._ott_recommendation(user, message_id)
+        card_html, markup = render_ott_platform_card(())
+        return self._ott_reply(user.chat_id, message_id, card_html, markup)
+
+    def _handle_ott_callback(
+        self, chat_id: str, message_id: Any, data: str
+    ) -> Optional[dict[str, Any]]:
+        """`yo:*` router. Every value is allowlist-validated before the first DB call."""
+        parts = data.split(":")
+        head = parts[1] if len(parts) > 1 else ""
+        catalog = self._ott_catalog()
+
+        # --- validation (no DB) -------------------------------------------------
+        if data in ("yo:menu", "yo:cfg", "yo:go", "yo:next", "yo:p:go", "yo:a:skip"):
+            pass
+        elif head == "p" and len(parts) == 3 and parts[2] in PLATFORM_CODES:
+            pass
+        elif head == "a" and len(parts) == 3 and parts[2] in {a.id for a in catalog.anchors()}:
+            pass
+        elif head == "m" and len(parts) == 3 and parts[2] in MOOD_CODES:
+            pass
+        elif head == "t" and len(parts) == 3 and parts[2] in RUNTIME_CODES:
+            pass
+        elif head == "f" and len(parts) == 4 and catalog.get(parts[2]) and parts[3] in ("ok", "sn", "bd"):
+            pass
+        elif head == "r" and len(parts) == 4 and catalog.get(parts[2]) and parts[3] in DISLIKE_REASONS:
+            pass
+        elif head == "why" and len(parts) == 3 and catalog.get(parts[2]):
+            pass
+        else:
+            logger.warning("Rejected unknown OTT callback_data: %r", data)
+            return None
+
+        user = self.db.get_user(chat_id) or self.db.upsert_onboarding_user(chat_id)
+
+        if data == "yo:menu":
+            return self._ott_entry(user, message_id)
+
+        if data == "yo:cfg":
+            card_html, markup = render_ott_platform_card(parse_platforms(user.ott_platforms))
+            return self._ott_reply(chat_id, message_id, card_html, markup)
+
+        if data == "yo:p:go":
+            if not parse_platforms(user.ott_platforms):
+                card_html, markup = render_ott_platform_card((), warn_empty=True)
+                return self._ott_reply(chat_id, message_id, card_html, markup)
+            card_html, markup = render_ott_anchor_card(user, catalog.anchors())
+            return self._ott_reply(chat_id, message_id, card_html, markup)
+
+        if head == "p":
+            current = set(parse_platforms(user.ott_platforms))
+            current ^= {parts[2]}
+            user = self.db.set_user_ott_prefs(chat_id, platforms=format_platforms(current))
+            card_html, markup = render_ott_platform_card(parse_platforms(user.ott_platforms))
+            return self._ott_reply(chat_id, message_id, card_html, markup)
+
+        if head == "a":
+            anchor_id = "" if parts[2] == "skip" else parts[2]
+            user = self.db.set_user_ott_prefs(chat_id, anchor_id=anchor_id)
+            card_html, markup = render_ott_mood_card(user)
+            return self._ott_reply(chat_id, message_id, card_html, markup)
+
+        if head == "m":
+            user = self.db.set_user_ott_prefs(chat_id, mood=parts[2])
+            card_html, markup = render_ott_mood_card(user)
+            return self._ott_reply(chat_id, message_id, card_html, markup)
+
+        if head == "t":
+            user = self.db.set_user_ott_prefs(chat_id, runtime=parts[2])
+            card_html, markup = render_ott_mood_card(user)
+            return self._ott_reply(chat_id, message_id, card_html, markup)
+
+        if data == "yo:go":
+            return self._ott_recommendation(user, message_id)
+
+        if data == "yo:next":
+            return self._ott_recommendation(user, message_id, rotate=True)
+
+        if head == "f":
+            content = catalog.get(parts[2])
+            if content is None:  # validated above; defensive only
+                return None
+            verdict = parts[3]
+            if verdict == "bd":
+                self.db.log_ott_feedback(chat_id, content.id, "DISLIKED")
+                card_html, markup = render_ott_dislike_reason_card(content)
+                return self._ott_reply(chat_id, message_id, card_html, markup)
+            if verdict == "ok":
+                self.db.log_ott_feedback(chat_id, content.id, "LIKED")
+                notice = "좋아요를 취향에 반영했어요."
+            else:
+                self.db.log_ott_feedback(chat_id, content.id, "SEEN")
+                notice = "이미 본 작품은 빼고 다시 골랐어요."
+            return self._ott_recommendation(user, message_id, notice=notice)
+
+        if head == "r":
+            content = catalog.get(parts[2])
+            if content is None:
+                return None
+            reason = DISLIKE_REASONS[parts[3]]
+            self.db.log_ott_feedback(chat_id, content.id, "DISLIKED", reason=reason)
+            notice = f"'{DISLIKE_REASON_LABELS[reason]}' 이유를 반영했어요."
+            return self._ott_recommendation(user, message_id, notice=notice)
+
+        if head == "why":
+            content = catalog.get(parts[2])
+            if content is None:
+                return None
+            anchor =catalog.get(user.ott_anchor_id) if user.ott_anchor_id else None
+            card_html, markup = render_ott_why_card(
+                content,
+                catalog.availability.get(content.id),
+                anchor=anchor,
+                selected_platforms=parse_platforms(user.ott_platforms),
+                now=self._ott_now(),
+            )
+            return self._ott_reply(chat_id, message_id, card_html, markup)
 
         return None
 

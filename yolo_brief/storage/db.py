@@ -212,6 +212,22 @@ CREATE TABLE IF NOT EXISTS yolo_dispatch_logs (
     UNIQUE(chat_id, week_key, dispatch_type)
 );
 
+CREATE TABLE IF NOT EXISTS yolo_ott_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL,
+    content_id TEXT NOT NULL,
+    action TEXT NOT NULL
+        CHECK(action IN ('LIKED', 'SEEN', 'DISLIKED', 'SHOWN')),
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_yolo_ott_logs_chat_time
+ON yolo_ott_logs (chat_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_yolo_ott_logs_chat_content
+ON yolo_ott_logs (chat_id, content_id, id DESC);
+
 CREATE INDEX IF NOT EXISTS idx_yolo_curation_filter
 ON yolo_curations (is_active, season, weather_class, activity_mode, priority);
 
@@ -263,7 +279,20 @@ USER_PHASE_A_COLUMNS: tuple[tuple[str, str], ...] = (
     ),
     ("social_energy", "TEXT NULL CHECK(social_energy IN ('I', 'E') OR social_energy IS NULL)"),
     ("pace_style", "TEXT NULL CHECK(pace_style IN ('J', 'P') OR pace_style IS NULL)"),
+    # 집콕·OTT 3-slot recommender preferences (additive)
+    ("ott_platforms", "TEXT NOT NULL DEFAULT ''"),
+    ("ott_anchor_id", "TEXT NOT NULL DEFAULT ''"),
+    ("ott_mood", "TEXT NOT NULL DEFAULT ''"),
+    ("ott_runtime", "TEXT NOT NULL DEFAULT 'all'"),
 )
+
+# 집콕·OTT feedback actions (`SHOWN` = rendered batch, used for `yo:next` rotation)
+OTT_FEEDBACK_ACTIONS: frozenset[str] = frozenset({"LIKED", "SEEN", "DISLIKED"})
+OTT_LOG_ACTIONS: frozenset[str] = OTT_FEEDBACK_ACTIONS | {"SHOWN"}
+OTT_VALID_REASONS: frozenset[str] = frozenset({"", "genre", "pace", "mood"})
+OTT_VALID_MOODS: frozenset[str] = frozenset({"", "light", "immerse", "heal", "dopamine"})
+OTT_VALID_RUNTIMES: frozenset[str] = frozenset({"short", "series", "all"})
+OTT_VALID_PLATFORMS: tuple[str, ...] = ("nf", "tv", "cp", "dp", "yt")
 
 CURATION_ACTIONS: frozenset[str] = frozenset({"SEEN", "SAVED", "DONE", "SKIP"})
 # Rotation stats look-back: SEEN count window / "recent SAVED" window / max history scanned
@@ -455,6 +484,10 @@ class YoloDatabase:
             secondary_archetype=SoloArchetype(sec_raw) if sec_raw else None,
             social_energy=str(se_raw) if se_raw else None,
             pace_style=str(ps_raw) if ps_raw else None,
+            ott_platforms=str(row["ott_platforms"] or "") if "ott_platforms" in keys else "",
+            ott_anchor_id=str(row["ott_anchor_id"] or "") if "ott_anchor_id" in keys else "",
+            ott_mood=str(row["ott_mood"] or "") if "ott_mood" in keys else "",
+            ott_runtime=str(row["ott_runtime"] or "all") if "ott_runtime" in keys else "all",
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
         )
@@ -660,6 +693,170 @@ class YoloDatabase:
                 (sec.value if sec else None, now, cid),
             )
         return self.get_user(cid)  # type: ignore[return-value]
+
+    # ------------------------------------------------------------------
+    # 집콕·OTT preferences & feedback
+    # ------------------------------------------------------------------
+    def set_user_ott_prefs(
+        self,
+        chat_id: str,
+        *,
+        platforms: Optional[str | Iterable[str]] = None,
+        anchor_id: Optional[str] = None,
+        mood: Optional[str] = None,
+        runtime: Optional[str] = None,
+    ) -> YoloUserProfile:
+        """Updates only the given OTT prefs (None = keep). Never touches archetype/profile_state."""
+        cid = str(chat_id).strip()
+        if self.get_user(cid) is None:
+            self.upsert_onboarding_user(cid)
+        sets: list[str] = []
+        params: list[Any] = []
+        if platforms is not None:
+            items = platforms.split(",") if isinstance(platforms, str) else list(platforms)
+            picked = {str(p).strip().lower() for p in items}
+            sets.append("ott_platforms = ?")
+            params.append(",".join(p for p in OTT_VALID_PLATFORMS if p in picked))
+        if anchor_id is not None:
+            aid = str(anchor_id).strip()
+            if len(aid) > 20:
+                raise ValueError(f"Invalid ott anchor_id: {anchor_id!r}")
+            sets.append("ott_anchor_id = ?")
+            params.append(aid)
+        if mood is not None:
+            m = str(mood).strip()
+            if m not in OTT_VALID_MOODS:
+                raise ValueError(f"Invalid ott mood: {mood!r}")
+            sets.append("ott_mood = ?")
+            params.append(m)
+        if runtime is not None:
+            rt = str(runtime).strip()
+            if rt not in OTT_VALID_RUNTIMES:
+                raise ValueError(f"Invalid ott runtime: {runtime!r}")
+            sets.append("ott_runtime = ?")
+            params.append(rt)
+        if sets:
+            sets.append("updated_at = ?")
+            params.extend([_now_iso(), cid])
+            with self._connect() as conn:
+                conn.execute(f"UPDATE yolo_users SET {', '.join(sets)} WHERE chat_id = ?", tuple(params))
+        return self.get_user(cid)  # type: ignore[return-value]
+
+    def log_ott_feedback(
+        self,
+        chat_id: str,
+        content_id: str,
+        action: str,
+        reason: str = "",
+        now: Optional[datetime] = None,
+    ) -> bool:
+        """Records LIKED / SEEN / DISLIKED idempotently.
+
+        Repeated identical clicks never add a row: when the latest feedback for `(chat, content)` already
+        has the same action, only a new non-empty reason is written onto that row. Returns True when the
+        DB changed, False for a pure duplicate."""
+        act = str(action).strip().upper()
+        if act not in OTT_FEEDBACK_ACTIONS:
+            raise ValueError(f"Invalid OTT feedback action: {action!r}")
+        rsn = str(reason or "").strip()
+        if rsn not in OTT_VALID_REASONS:
+            raise ValueError(f"Invalid OTT feedback reason: {reason!r}")
+        cid = str(chat_id).strip()
+        content = str(content_id).strip()
+        if not cid or not content:
+            raise ValueError("chat_id and content_id must not be empty")
+        created_at = _to_kst(now).isoformat()
+        with self._connect() as conn:
+            latest = conn.execute(
+                """
+                SELECT id, action, reason FROM yolo_ott_logs
+                WHERE chat_id = ? AND content_id = ? AND action IN ('LIKED', 'SEEN', 'DISLIKED')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (cid, content),
+            ).fetchone()
+            if latest is not None and str(latest["action"]) == act:
+                if rsn and rsn != str(latest["reason"] or ""):
+                    conn.execute("UPDATE yolo_ott_logs SET reason = ? WHERE id = ?", (rsn, int(latest["id"])))
+                    return True
+                return False
+            conn.execute(
+                """
+                INSERT INTO yolo_ott_logs (chat_id, content_id, action, reason, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (cid, content, act, rsn, created_at),
+            )
+            return True
+
+    def log_ott_shown(
+        self, chat_id: str, content_ids: Sequence[str], now: Optional[datetime] = None
+    ) -> Optional[str]:
+        """Records one rendered 3-slot batch (`SHOWN`, shared batch token in `reason`)."""
+        cid = str(chat_id).strip()
+        ids = [str(x).strip() for x in content_ids if str(x).strip()]
+        if not cid or not ids:
+            return None
+        token = f"batch:{uuid.uuid4().hex[:12]}"
+        created_at = _to_kst(now).isoformat()
+        with self._connect() as conn:
+            for content in ids:
+                conn.execute(
+                    """
+                    INSERT INTO yolo_ott_logs (chat_id, content_id, action, reason, created_at)
+                    VALUES (?, ?, 'SHOWN', ?, ?)
+                    """,
+                    (cid, content, token, created_at),
+                )
+        return token
+
+    def get_user_ott_stats(self, chat_id: str, shown_batches: int = 2) -> dict[str, Any]:
+        """Latest-state OTT feedback per title + recent shown batches.
+
+        Returns `{"liked": [ids], "seen": [ids], "disliked": {id: reason}, "recent_shown": [[ids], ...]}`.
+        Only the newest LIKED/SEEN/DISLIKED row per title counts, so repeated clicks never double-count."""
+        cid = str(chat_id).strip()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT content_id, action, reason FROM yolo_ott_logs
+                WHERE chat_id = ? AND action IN ('LIKED', 'SEEN', 'DISLIKED')
+                ORDER BY id DESC
+                """,
+                (cid,),
+            ).fetchall()
+            shown_rows = conn.execute(
+                """
+                SELECT content_id, reason FROM yolo_ott_logs
+                WHERE chat_id = ? AND action = 'SHOWN'
+                ORDER BY id DESC LIMIT ?
+                """,
+                (cid, max(1, int(shown_batches)) * 3),
+            ).fetchall()
+        latest: dict[str, tuple[str, str]] = {}
+        for r in rows:
+            content = str(r["content_id"])
+            if content not in latest:
+                latest[content] = (str(r["action"]), str(r["reason"] or ""))
+        liked = [k for k, (a, _) in latest.items() if a == "LIKED"]
+        seen = [k for k, (a, _) in latest.items() if a == "SEEN"]
+        disliked = {k: rsn for k, (a, rsn) in latest.items() if a == "DISLIKED"}
+        batches: dict[str, list[str]] = {}
+        order: list[str] = []
+        for r in shown_rows:
+            token = str(r["reason"] or "")
+            if token not in batches:
+                if len(order) >= max(1, int(shown_batches)):
+                    break
+                batches[token] = []
+                order.append(token)
+            batches[token].append(str(r["content_id"]))
+        return {
+            "liked": liked,
+            "seen": seen,
+            "disliked": disliked,
+            "recent_shown": [list(reversed(batches[t])) for t in order],
+        }
 
     def unsubscribe_user(self, chat_id: str) -> YoloUserProfile:
         cid = str(chat_id).strip()
