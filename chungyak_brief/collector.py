@@ -344,7 +344,9 @@ class ChungyakCollector:
         fetch_mdl_json: Optional[FetchJson] = None,
         mdl_per_page: int = 1000,
         mdl_max_pages: int = 30,
+        detail_max_pages: int = 20,
     ) -> None:
+        self.detail_max_pages = max(1, int(detail_max_pages))
         self.fetch_json = fetch_json or default_fetch_json
         # 주택형별 상세 shares API_BASE with the detail endpoints, so it defaults to the (possibly injected) fetch_json.
         self.fetch_mdl_json = fetch_mdl_json or self.fetch_json
@@ -358,7 +360,7 @@ class ChungyakCollector:
             self.fetch_cmpet_json = fetch_json
         else:
             self.fetch_cmpet_json = default_cmpet_fetch_json
-        self.per_page = per_page
+        self.per_page = max(1, int(per_page))
         self.cmpet_per_page = cmpet_per_page
 
     def fetch_competition_index(self) -> dict[CmpetKey, Decimal]:
@@ -458,23 +460,51 @@ class ChungyakCollector:
         base = ["APT", "REMNDR", "OPT"]
         return base + (["URBTY_OFCTL"] if include_officetel else [])
 
-    def fetch(self, since: Optional[date] = None, include_officetel: bool = False) -> list[ChungyakNotice]:
-        notices: list[ChungyakNotice] = []
-        for source in self.sources(include_officetel):
-            params: dict[str, Any] = {"page": 1, "perPage": self.per_page, "returnType": "JSON"}
+    def _fetch_detail_source(self, source: str, since: Optional[date]) -> list[ChungyakNotice]:
+        """All pages of one Detail endpoint (bounded by `detail_max_pages`). Each row is a self-contained notice, so
+        an error on page N keeps pages 1..N-1 (Fail-Open) and stops this source; it never crashes the cron tick."""
+        out: list[ChungyakNotice] = []
+        seen: set[CmpetKey] = set()
+        per_page = self.per_page
+        for page in range(1, self.detail_max_pages + 1):
+            params: dict[str, Any] = {"page": page, "perPage": per_page, "returnType": "JSON"}
             if since is not None:
                 params["cond[RCRIT_PBLANC_DE::GTE]"] = since.isoformat()
             try:
                 payload = self.fetch_json(ENDPOINTS[source], params)
-            except Exception as exc:  # network / quota: skip this source, never crash the cron tick
-                logger.warning("청약홈 %s 수집 실패: %s", source, type(exc).__name__)
-                continue
-            for rec in payload.get("data") or []:
+                if not isinstance(payload, dict):
+                    raise ValueError("invalid payload")
+                rows = payload.get("data") or []
+                if not isinstance(rows, list):
+                    raise ValueError("invalid data")
+            except Exception as exc:  # network / quota / bad JSON: keep earlier pages, stop this source
+                logger.warning("청약홈 %s 수집 실패 (page %d): %s", source, page, type(exc).__name__)
+                return out
+            added = 0
+            for rec in rows:
                 if not isinstance(rec, dict):
                     continue
                 notice = parse_record(source, rec)
-                if notice is not None:
-                    notices.append(notice)
+                if notice is None:
+                    continue
+                key = (notice.house_manage_no, notice.pblanc_no)
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append(notice)
+                added += 1
+            total = to_decimal(payload.get("totalCount"))
+            if len(rows) < per_page or (total is not None and page * per_page >= total):
+                return out
+            if added == 0:  # full page with nothing new: the endpoint is not advancing -> stop (no busy loop)
+                return out
+        logger.warning("청약홈 %s 페이지 상한(%d) 도달: 이후 공고 생략", source, self.detail_max_pages)
+        return out
+
+    def fetch(self, since: Optional[date] = None, include_officetel: bool = False) -> list[ChungyakNotice]:
+        notices: list[ChungyakNotice] = []
+        for source in self.sources(include_officetel):
+            notices.extend(self._fetch_detail_source(source, since))
         if notices:
             try:
                 mdl_index = self.fetch_mdl_index((n.house_manage_no, n.pblanc_no) for n in notices)

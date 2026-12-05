@@ -164,6 +164,13 @@ _RE_AREA = re.compile(r"(?<![\d.])(\d{2,3})(?:\.\d+)?\s*(?:㎡|m²|m2|제곱미�
 _RE_BIRTH = re.compile(r"(?<![\d.])(\d{4}|\d{2})\s*년\s*생")
 _RE_SCORE = re.compile(r"가점\s*(\d{1,2})(?![\d.])\s*점?")
 _RE_RAMT = re.compile(r"인정\s*금액\s*(\d{1,6})(?![\d.])\s*만?\s*원?")
+# 민영 예치금(만원; 인정금액과 별개) / 공공 납입 횟수 / 거주기간(년) — "N년"이 통장기간으로 오인되지 않게 먼저 추출
+_RE_DEPOSIT = re.compile(r"예치\s*금?\s*(\d{1,3}(?:,\d{3})+|\d{1,5})(?![\d.,])\s*만?\s*원?")
+_RE_PAYMENT = re.compile(r"(?:납입\s*)?(?<![\d.])(\d{1,3})\s*회")
+_RE_RESIDENCE = re.compile(r"거주\s*(\d{1,2})(?![\d.])\s*년|(?<![\d.])(\d{1,2})\s*년\s*거주")
+DEPOSIT_PARSE_MAX_MANWON = 10000
+PAYMENT_PARSE_MAX = 600
+RESIDENCE_PARSE_MAX_YEARS = 80
 _ACCOUNT_TERMS: tuple[tuple[str, str], ...] = (
     ("주택청약종합저축", "COMPREHENSIVE"), ("종합저축", "COMPREHENSIVE"), ("종합통장", "COMPREHENSIVE"),
     ("청약저축", "SAVINGS"), ("청약예금", "DEPOSIT"), ("청약부금", "INSTALLMENT"),
@@ -195,7 +202,9 @@ def parse_condition_text(text: str) -> dict[str, Any]:
     Keys (present only when recognized): preferred_regions (list[str], [] = 전국), areas (list[str] buckets),
     max_price_eok (Decimal), is_homeless, is_household_head (bool), account_months (int),
     special_types (list[str]), moosunwi_only (True), birth_year (int, "1990년생"), chungyak_score (int, "가점 65"),
-    recognized_amount_manwon (int, "인정금액 1200만"), account_type (str enum value, "청약예금").
+    recognized_amount_manwon (int, "인정금액 1200만"), account_type (str enum value, "청약예금"),
+    deposit_manwon (int, "예치금 1000만"; 인정금액과 별개), payment_count (int, "24회"/"납입 12회"),
+    residence_years (int, "거주 2년"/"2년거주").
     Unrecognized text -> {}.
     """
     raw = str(text or "").strip()
@@ -252,6 +261,21 @@ def parse_condition_text(text: str) -> dict[str, Any]:
     def _ramt(m: re.Match[str]) -> None:
         out["recognized_amount_manwon"] = int(m.group(1))
 
+    def _deposit(m: re.Match[str]) -> None:
+        v = int(m.group(1).replace(",", ""))
+        if 1 <= v <= DEPOSIT_PARSE_MAX_MANWON:
+            out["deposit_manwon"] = v
+
+    def _payment(m: re.Match[str]) -> None:
+        v = int(m.group(1))
+        if 1 <= v <= PAYMENT_PARSE_MAX:
+            out["payment_count"] = v
+
+    def _residence(m: re.Match[str]) -> None:
+        v = int(m.group(1) or m.group(2))
+        if 0 <= v <= RESIDENCE_PARSE_MAX_YEARS:
+            out["residence_years"] = v
+
     for term, code in _ACCOUNT_TERMS:  # longest/most specific first ("주택청약종합저축" before "청약저축")
         if term in work:
             out.setdefault("account_type", code)
@@ -260,6 +284,9 @@ def parse_condition_text(text: str) -> dict[str, Any]:
     _take(_RE_BIRTH, _birth)
     _take(_RE_SCORE, _score)
     _take(_RE_RAMT, _ramt)
+    _take(_RE_DEPOSIT, _deposit)
+    _take(_RE_PAYMENT, _payment)
+    _take(_RE_RESIDENCE, _residence)
 
     areas: set[str] = set()
 
@@ -995,6 +1022,10 @@ class ChungyakInteractiveBot:
         elif action == "ofc":
             profile = self.db.update_profile(chat_id, include_officetel=(arg == "on"))
             view = self.render_settings(profile)
+        elif action == "strict":
+            if arg in ("on", "off"):  # anything else: no write, just re-render
+                profile = self.db.update_profile(chat_id, confirmed_only=(arg == "on"))
+            view = self.render_settings(profile)
         elif action == "reset":
             if arg == "do":
                 self.db.delete_profile(chat_id)  # 맞춤 프로필만 삭제 — 정기알림 구독/필터는 유지
@@ -1038,6 +1069,7 @@ class ChungyakInteractiveBot:
         for key in (
             "max_price_eok", "is_homeless", "is_household_head", "account_months",
             "birth_year", "chungyak_score", "recognized_amount_manwon", "account_type",
+            "deposit_manwon", "payment_count", "residence_years",
         ):
             if key in parsed:
                 fields[key] = parsed[key]
@@ -1227,6 +1259,12 @@ class ChungyakInteractiveBot:
             lines.append(f"🏅 가점 <b>{esc(parsed['chungyak_score'])}점</b>")
         if "recognized_amount_manwon" in parsed:
             lines.append(f"🏛 인정금액(공공) <b>{esc(parsed['recognized_amount_manwon'])}만</b>")
+        if "deposit_manwon" in parsed:
+            lines.append(f"💵 예치금(민영) <b>{esc(parsed['deposit_manwon'])}만</b>")
+        if "payment_count" in parsed:
+            lines.append(f"🧾 납입 <b>{esc(parsed['payment_count'])}회+</b>")
+        if "residence_years" in parsed:
+            lines.append(f"📍 거주 <b>{esc(parsed['residence_years'])}년+</b>")
         has_regular = "areas" in parsed or bool(parsed.get("moosunwi_only"))
         if has_regular:
             lines.append("📰 <i>(정기)</i> 항목은 <b>정기알림에도 적용</b>을 눌러야 바뀌어요.")
@@ -1535,16 +1573,20 @@ class ChungyakInteractiveBot:
         reg_on = self.db.get_regular_sub(profile.chat_id) is True
         alert_on = profile.alerts_on
         ofc_on = profile.include_officetel is True
+        strict_on = profile.confirmed_only is True
         text = "\n".join([
             "🔔 <b>알림 설정</b>",
             f"📰 08:00 정기 다이제스트 <b>{'ON' if reg_on else 'OFF'}</b>",
             f"🎯 맞춤 조건 알림 <b>{'ON' if alert_on else 'OFF'}</b>",
+            f"🎯 맞춤 알림 범위: <b>{'자격확정만' if strict_on else '확인필요 포함'}</b>",
             f"🏢 오피스텔·도시형 포함 <b>{'ON' if ofc_on else 'OFF'}</b>",
             "🌙 22:00~07:30 맞춤 알림은 08:00에 모아 보내요.",
         ])
         kb = [
             [_btn(f"📰 정기 {'끄기' if reg_on else '켜기'}", f"cy:reg:{'off' if reg_on else 'on'}")],
             [_btn(f"🎯 맞춤 {'끄기' if alert_on else '켜기'}", f"cy:alert:{'off' if alert_on else 'on'}")],
+            [_btn("🎯 확인필요도 받기" if strict_on else "🎯 자격확정만 받기",
+                  f"cy:strict:{'off' if strict_on else 'on'}")],
             [_btn(f"🏢 오피스텔 {'제외' if ofc_on else '포함'}", f"cy:ofc:{'off' if ofc_on else 'on'}")],
             [_btn("🧹 조건 초기화", "cy:reset:ask"), _btn("🏠 홈", "cy:home")],
         ]

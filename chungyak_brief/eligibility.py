@@ -27,6 +27,8 @@ from chungyak_brief.models import (
 )
 
 RULES_PATH = Path(__file__).resolve().with_name("rules_2026.json")
+# [DATA-01] 특공 소득·자산 등 세부요건은 입력받지 않으므로 항상 "확인필요" (가짜 커트라인 금지).
+SPECIAL_DETAIL_UNKNOWN = "특공 세부요건(소득·자산 등)"
 _RULES_CACHE: dict[str, Any] | None = None
 
 
@@ -237,11 +239,17 @@ class EligibilityEngine:
         special_ok = bool(special_matches)
         if special_ok:
             reasons.append("특별공급: " + "·".join(special_matches))
+        # [DATA-01] 특공 세부요건(소득·자산·혼인기간 등)은 프로필에 없으므로 절대 충족으로 간주하지 않는다.
+        # 본인 신고 유형 ∩ 공고 유형이 (무주택 미충족으로 배제된 경우를 제외하고) 있으면 확인필요로 남긴다.
+        special_detail_unknown = any(
+            sp_rules.get(code) and not (sp_rules[code].get("requires_homeless") and profile.is_homeless is False)
+            for code in user_sp & notice_sp
+        )
 
         # ---- verdict
         result = self._verdict(
             profile, hard, unknown, reasons, general_fail, general_unknown, priority, required_deposit,
-            special_matches,
+            special_matches, special_detail_unknown,
         )
         result.strategy = self.recommend_strategy(notice, profile, result)
         return result
@@ -257,6 +265,7 @@ class EligibilityEngine:
         priority: str,
         required_deposit: Optional[int],
         special_matches: list[str],
+        special_detail_unknown: bool = False,
     ) -> EligibilityResult:
         special_ok = bool(special_matches)
         if hard:
@@ -279,6 +288,10 @@ class EligibilityEngine:
             )
         # 일반공급이 막혔지만 특별공급 경로가 열린 경우 일반공급 미확인 항목은 무관하다.
         all_unknown = list(unknown) + ([] if (general_fail and special_ok) else list(general_unknown))
+        # 하드 제외·일반공급 탈락(특공 경로 없음)은 위에서 이미 INELIGIBLE 로 반환되었다. 여기까지 온 특공 교집합은
+        # 세부요건 미확인이므로 ELIGIBLE 이 될 수 없다 (일반공급 탈락을 특공이 구제한 경우 포함).
+        if special_detail_unknown and SPECIAL_DETAIL_UNKNOWN not in all_unknown:
+            all_unknown.append(SPECIAL_DETAIL_UNKNOWN)
         if all_unknown or profile.is_empty():
             if profile.is_empty() and "프로필 미입력" not in all_unknown:
                 all_unknown.insert(0, "프로필 미입력")
@@ -342,7 +355,9 @@ class EligibilityEngine:
             if needs_homeless and profile.is_homeless is False:
                 continue
             confirmed = (not needs_homeless) or profile.is_homeless is True
-            sp_unknowns = unknowns if confirmed else tuple(dict.fromkeys(("무주택 여부",) + unknowns))[:3]
+            head = () if confirmed else ("무주택 여부",)
+            detail = (SPECIAL_DETAIL_UNKNOWN,) if SPECIAL_DETAIL_UNKNOWN in result.unknowns else ()
+            sp_unknowns = tuple(dict.fromkeys(head + detail + tuple(result.unknowns)))[:3]
             name = labels.get(code, code)
             return StrategyRecommendation(
                 track=f"SPECIAL:{code}",
@@ -418,9 +433,12 @@ def recommend_strategy(
 
 def should_notify(result: EligibilityResult, profile: UserProfile) -> bool:
     """Custom-match alert policy: ELIGIBLE always; PARTIAL_UNKNOWN only with an explicit region interest
-    (prevents an empty profile from matching every notice nationwide); INELIGIBLE never."""
+    (prevents an empty profile from matching every notice nationwide) and only when the user did not choose
+    `confirmed_only` (자격확정만); INELIGIBLE never."""
     if result.status == EligibilityStatus.ELIGIBLE:
         return True
+    if getattr(profile, "confirmed_only", False) is True:
+        return False
     if result.status == EligibilityStatus.PARTIAL_UNKNOWN:
         return bool(profile.preferred_regions)
     return False

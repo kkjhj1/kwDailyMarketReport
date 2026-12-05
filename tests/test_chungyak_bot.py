@@ -2321,9 +2321,13 @@ class StrategyRecommendationTests(unittest.TestCase):
 
     def test_special_track(self):
         n = make_notice("SP", special_supply_types=["NEWLYWED", "FIRST_LIFE"])
-        s = self.engine.evaluate(n, eligible_profile(special_types=["FIRST_LIFE"])).strategy
+        res = self.engine.evaluate(n, eligible_profile(special_types=["FIRST_LIFE"]))
+        s = res.strategy
         self.assertEqual(s.track, "SPECIAL:FIRST_LIFE")
-        self.assertEqual(s.state, StrategyState.MATCHED)
+        # [DATA-01] 특공 소득·자산 등 세부요건은 입력받지 않음 -> 확인필요, 절대 MATCHED/ELIGIBLE 아님
+        self.assertEqual(res.status, EligibilityStatus.PARTIAL_UNKNOWN)
+        self.assertEqual(s.state, StrategyState.POSSIBLE)
+        self.assertIn("특공 세부요건(소득·자산 등)", s.unknowns)
         self.assertEqual(s.label, "생애최초 특공 우선")
         # homeless unknown -> POSSIBLE, never MATCHED
         s2 = self.engine.evaluate(n, eligible_profile(special_types=["FIRST_LIFE"], is_homeless=None)).strategy
@@ -3741,6 +3745,349 @@ class MdlEnrichmentTests(unittest.TestCase):
                              (1, h0, Decimal("6.75"), Decimal("101.5")))
         finally:
             db.close()
+
+
+# =========================================================================================================
+# Tier 1 + Tier 2 매칭 갭: Detail 페이지네이션 / 오피스텔 옵트인 수집 / confirmed_only / 파서 / 특공 정직성
+# =========================================================================================================
+class _PagedDetailFake:
+    """Detail endpoints serve `n_apt` APT rows page by page (honours page/perPage); everything else empty."""
+
+    def __init__(self, n_apt: int, total_count: bool = True, error_on_page: int | None = None,
+                 ignore_paging: bool = False):
+        self.calls: list[tuple[str, int, int]] = []
+        self.rows = [_detail_rec(i) for i in range(n_apt)]
+        self.total_count = total_count
+        self.error_on_page = error_on_page
+        self.ignore_paging = ignore_paging
+
+    def __call__(self, endpoint: str, params: dict) -> dict:
+        page, per = int(params.get("page") or 1), int(params.get("perPage") or 100)
+        self.calls.append((endpoint, page, per))
+        if endpoint != cy_collector.ENDPOINTS["APT"]:
+            return {"data": []}
+        if self.error_on_page is not None and page == self.error_on_page:
+            raise RuntimeError("quota")
+        rows = self.rows[:per] if self.ignore_paging else self.rows[(page - 1) * per:page * per]
+        payload: dict = {"data": [dict(r) for r in rows]}
+        if self.total_count:
+            payload["totalCount"] = len(self.rows)
+        return payload
+
+    def apt_pages(self) -> list[int]:
+        return [p for ep, p, _ in self.calls if ep == cy_collector.ENDPOINTS["APT"]]
+
+
+class Tier12MatchingGapTests(unittest.TestCase):
+    def setUp(self):
+        ib._DRAFTS.clear()
+        self.stack = contextlib.ExitStack()
+        self.stack.enter_context(patch.object(socket.socket, "connect", side_effect=AssertionError("network used")))
+        self.stack.enter_context(patch("urllib.request.urlopen", side_effect=AssertionError("network used")))
+        self.engine = EligibilityEngine()
+
+    def tearDown(self):
+        ib._DRAFTS.clear()
+        self.stack.close()
+
+    # ---------------------------------------------------------------- 1) Detail pagination
+    def test_detail_paginates_until_short_page(self):
+        fake = _PagedDetailFake(n_apt=25)
+        got = ChungyakCollector(fetch_json=fake, per_page=10).fetch()
+        self.assertEqual(fake.apt_pages(), [1, 2, 3])  # 10 + 10 + 5 (short page) -> stop
+        self.assertEqual(len(got), 25)
+        self.assertEqual(len({n.notice_key for n in got}), 25)
+        # other Detail endpoints answered < perPage on page 1 -> exactly one call each
+        for source in ("REMNDR", "OPT"):
+            self.assertEqual([p for ep, p, _ in fake.calls if ep == cy_collector.ENDPOINTS[source]], [1])
+        self.assertTrue(all(per == 10 for ep, _p, per in fake.calls if ep in cy_collector.ENDPOINTS.values()))
+
+    def test_detail_stops_on_total_count_and_without_it_on_empty_page(self):
+        exact = _PagedDetailFake(n_apt=20)
+        self.assertEqual(len(ChungyakCollector(fetch_json=exact, per_page=10).fetch()), 20)
+        self.assertEqual(exact.apt_pages(), [1, 2])  # totalCount reached -> no 3rd call
+        no_total = _PagedDetailFake(n_apt=20, total_count=False)
+        self.assertEqual(len(ChungyakCollector(fetch_json=no_total, per_page=10).fetch()), 20)
+        self.assertEqual(no_total.apt_pages(), [1, 2, 3])  # page 3 is empty (< perPage) -> stop
+
+    def test_detail_single_page_mock_is_one_call(self):
+        fake = _MdlFake(n_notices=3)  # legacy-style mock: ignores page, returns < perPage rows
+        self.assertEqual(len(ChungyakCollector(fetch_json=fake).fetch()), 3)
+        self.assertEqual([p for ep, p in fake.calls if ep == cy_collector.ENDPOINTS["APT"]], [1])
+
+    def test_detail_page_cap_error_and_non_advancing_endpoint(self):
+        capped = _PagedDetailFake(n_apt=50)
+        with self.assertLogs("chungyak_brief.collector", level="WARNING"):
+            got = ChungyakCollector(fetch_json=capped, per_page=10, detail_max_pages=2).fetch()
+        self.assertEqual((capped.apt_pages(), len(got)), ([1, 2], 20))
+        broken = _PagedDetailFake(n_apt=30, error_on_page=2)
+        with self.assertLogs("chungyak_brief.collector", level="WARNING"):
+            got = ChungyakCollector(fetch_json=broken, per_page=10).fetch()
+        self.assertEqual(len(got), 10)  # page 1 kept (Fail-Open), page 2 failed -> source stops
+        self.assertEqual(broken.apt_pages(), [1, 2])
+        stuck = _PagedDetailFake(n_apt=10, total_count=False, ignore_paging=True)  # always returns page 1
+        got = ChungyakCollector(fetch_json=stuck, per_page=10).fetch()
+        self.assertEqual(len(got), 10)
+        self.assertEqual(stuck.apt_pages(), [1, 2])  # full page with nothing new -> stop (no busy loop)
+
+    def test_detail_officetel_source_paginated_only_when_enabled(self):
+        fake = _PagedDetailFake(n_apt=1)
+        ChungyakCollector(fetch_json=fake).fetch(include_officetel=False)
+        self.assertNotIn(cy_collector.ENDPOINTS["URBTY_OFCTL"], [ep for ep, _p, _ in fake.calls])
+        fake2 = _PagedDetailFake(n_apt=1)
+        ChungyakCollector(fetch_json=fake2).fetch(include_officetel=True)
+        self.assertIn(cy_collector.ENDPOINTS["URBTY_OFCTL"], [ep for ep, _p, _ in fake2.calls])
+
+    def test_list_open_notices_has_no_arbitrary_cap(self):
+        db = ChungyakDatabase(":memory:")
+        try:
+            for i in range(205):
+                db.upsert_notice(make_notice(f"OPEN{i:03d}"))
+            db.upsert_notice(make_notice("CLOSED", receipt_end=date(2026, 11, 1)))
+            today = date(2026, 12, 1)
+            self.assertEqual(len(db.list_open_notices(today)), 205)
+            self.assertEqual(len(db.list_open_notices(today, limit=None)), 205)
+            self.assertEqual(len(db.list_open_notices(today, limit=7)), 7)
+            self.assertEqual(len(db.list_open_notices(today, limit=0)), 205)  # non-positive -> no LIMIT
+        finally:
+            db.close()
+
+    # ---------------------------------------------------------------- 2) officetel opt-in drives collection
+    def test_has_any_officetel_opt_in(self):
+        db = ChungyakDatabase(":memory:")
+        try:
+            self.assertFalse(db.has_any_officetel_opt_in())
+            db.update_profile("a", include_officetel=False)
+            db.ensure_profile("b")
+            self.assertFalse(db.has_any_officetel_opt_in())
+            db.update_profile("c", include_officetel=True)
+            self.assertTrue(db.has_any_officetel_opt_in())
+        finally:
+            db.close()
+
+    def test_runner_collect_wires_officetel_opt_in(self):
+        import chungyak_bot_runner as runner
+
+        class _FakeCollector:
+            seen: list[bool] = []
+
+            def fetch(self, since=None, include_officetel=False):
+                _FakeCollector.seen.append(include_officetel)
+                return []
+
+            store = staticmethod(ChungyakCollector.store)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "chungyak_brief.sqlite3"
+            argv = ["--collect", "--db-path", str(db_path), "--alerts-db", str(Path(tmp) / "alerts.sqlite3")]
+            with patch.object(runner, "ChungyakCollector", _FakeCollector), \
+                    patch.object(runner, "_load_env_file", lambda: None), \
+                    patch.dict(os.environ, {"CHUNGYAK_INCLUDE_OFFICETEL": ""}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(runner.main(argv), 0)  # no opt-in yet -> False
+                db = ChungyakDatabase(db_path)
+                try:
+                    db.update_profile("u1", include_officetel=True)
+                finally:
+                    db.close()
+                self.assertEqual(runner.main(argv), 0)  # profile opt-in -> True
+                db = ChungyakDatabase(db_path)
+                try:
+                    db.update_profile("u1", include_officetel=False)
+                finally:
+                    db.close()
+                with patch.dict(os.environ, {"CHUNGYAK_INCLUDE_OFFICETEL": "1"}):
+                    self.assertEqual(runner.main(argv), 0)  # env override -> True
+        self.assertEqual(_FakeCollector.seen, [False, True, True])
+
+    # ---------------------------------------------------------------- 3) confirmed_only
+    def test_confirmed_only_blocks_partial_unknown(self):
+        partial = self.engine.evaluate(make_notice("CO"), eligible_profile(account_months=None,
+                                                                           preferred_regions=["경기"]))
+        self.assertEqual(partial.status, EligibilityStatus.PARTIAL_UNKNOWN)
+        loose = eligible_profile(preferred_regions=["경기"])
+        strict = eligible_profile(preferred_regions=["경기"], confirmed_only=True)
+        self.assertIs(loose.confirmed_only, False)  # default = 확인필요 포함 (backward compatible)
+        self.assertTrue(should_notify(partial, loose))
+        self.assertFalse(should_notify(partial, strict))
+        ok = self.engine.evaluate(make_notice("CO"), strict)
+        self.assertEqual(ok.status, EligibilityStatus.ELIGIBLE)
+        self.assertTrue(should_notify(ok, strict))
+        bad = self.engine.evaluate(make_notice("CO"), eligible_profile(max_price_eok=Decimal("1")))
+        self.assertFalse(should_notify(bad, strict))
+        self.assertFalse(should_notify(bad, loose))
+
+    def test_confirmed_only_column_migrates_and_roundtrips(self):
+        from chungyak_brief.storage.db import PROFILE_FLAG_MIGRATIONS
+
+        self.assertEqual([c for c, _ in PROFILE_FLAG_MIGRATIONS], ["confirmed_only"])
+        self.assertIn("NOT NULL DEFAULT 0", PROFILE_FLAG_MIGRATIONS[0][1])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "chungyak_brief.sqlite3"
+            conn = sqlite3.connect(path)
+            try:
+                conn.execute("""CREATE TABLE chungyak_user_profiles (chat_id TEXT PRIMARY KEY, residence_sido TEXT,
+                    residence_sigungu TEXT, residence_years INTEGER, is_homeless INTEGER, is_household_head INTEGER,
+                    account_months INTEGER, deposit_manwon INTEGER, payment_count INTEGER, preferred_regions TEXT,
+                    max_price_eok TEXT, desired_area_m2 TEXT, special_types TEXT, include_officetel INTEGER,
+                    custom_alert_enabled INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+                conn.execute("INSERT INTO chungyak_user_profiles (chat_id, created_at, updated_at) VALUES ('7','t','t')")
+                conn.commit()
+            finally:
+                conn.close()
+            for _ in range(2):  # idempotent
+                ChungyakDatabase(path).close()
+            db = ChungyakDatabase(path)
+            try:
+                self.assertIs(db.get_profile("7").confirmed_only, False)  # legacy row -> 확인필요 포함
+                self.assertIs(db.update_profile("7", confirmed_only=True).confirmed_only, True)
+                self.assertIs(db.update_profile("7", confirmed_only=None).confirmed_only, False)  # never NULL
+                self.assertTrue(db.get_profile("7").is_empty())  # policy flag is not an answer field
+            finally:
+                db.close()
+
+    def test_admin_reader_exposes_confirmed_only_with_old_db_fallback(self):
+        from market_brief.storage.db import MarketBriefDatabase
+
+        with tempfile.TemporaryDirectory() as tmp:
+            alerts = Path(tmp) / "alerts.sqlite3"
+            sidecar = Path(tmp) / "chungyak_brief.sqlite3"
+            conn = sqlite3.connect(sidecar)
+            try:  # old sidecar: no confirmed_only column
+                conn.execute("""CREATE TABLE chungyak_user_profiles (chat_id TEXT PRIMARY KEY, residence_sido TEXT,
+                    residence_sigungu TEXT, residence_years INTEGER, is_homeless INTEGER, is_household_head INTEGER,
+                    account_months INTEGER, deposit_manwon INTEGER, payment_count INTEGER, preferred_regions TEXT,
+                    max_price_eok TEXT, desired_area_m2 TEXT, special_types TEXT, include_officetel INTEGER,
+                    custom_alert_enabled INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+                conn.execute("INSERT INTO chungyak_user_profiles (chat_id, created_at, updated_at) "
+                             "VALUES ('111111111', 't', 't')")
+                conn.commit()
+            finally:
+                conn.close()
+            mdb = MarketBriefDatabase(str(alerts))
+            self.assertIs(mdb.list_chungyak_user_profiles()[0]["confirmed_only"], False)
+            db = ChungyakDatabase(sidecar)  # bot-side migration
+            try:
+                db.update_profile("111111111", confirmed_only=True)
+            finally:
+                db.close()
+            self.assertIs(mdb.list_chungyak_user_profiles()[0]["confirmed_only"], True)
+
+    def test_strict_toggle_callback_ascii_64b_and_persists(self):
+        db = ChungyakDatabase(":memory:")
+        channel = ChungyakTelegramChannel(token="", dry_run=True)
+        bot = ChungyakInteractiveBot(db=db, channel=channel, include_samples=True,
+                                     today_provider=lambda: date(2026, 11, 24))
+        try:
+            def press(data: str) -> dict:
+                bot.handle_update({"callback_query": {"id": "q", "data": data,
+                                                      "message": {"chat": {"id": "u1"}, "message_id": 7}}})
+                return [p for m, p in channel.call_log if m in ("editMessageText", "sendMessage")][-1]
+
+            text, kb = bot.render_settings(db.ensure_profile("u1"))
+            datas = [b["callback_data"] for row in kb["inline_keyboard"] for b in row]
+            self.assertIn("cy:strict:on", datas)
+            self.assertIn("🎯 맞춤 알림 범위: <b>확인필요 포함</b>", text)
+            view = press("cy:strict:on")
+            self.assertIs(db.get_profile("u1").confirmed_only, True)
+            self.assertIn("🎯 맞춤 알림 범위: <b>자격확정만</b>", view["text"])
+            datas = [b["callback_data"] for row in view["reply_markup"]["inline_keyboard"] for b in row]
+            self.assertIn("cy:strict:off", datas)
+            for data in datas + ["cy:strict:on", "cy:strict:off"]:
+                self.assertTrue(callback_ok(data) and len(data.encode("ascii")) <= 64, data)
+            self.assertTrue(within_limits(view["text"]))
+            press("cy:strict:bogus")  # unknown arg -> no write
+            self.assertIs(db.get_profile("u1").confirmed_only, True)
+            press("cy:strict:off")
+            self.assertIs(db.get_profile("u1").confirmed_only, False)
+        finally:
+            db.close()
+
+    # ---------------------------------------------------------------- 4) free-text parser parity
+    def test_parser_deposit_payment_residence(self):
+        got = parse_condition_text("서울 예치금 1000만 24회 거주 2년 인정금액 1200만")
+        self.assertEqual((got["deposit_manwon"], got["payment_count"], got["residence_years"],
+                          got["recognized_amount_manwon"]), (1000, 24, 2, 1200))
+        self.assertNotIn("account_months", got)  # "거주 2년" is residence, never 통장 24개월
+        self.assertNotIn("areas", got)  # 1000 / 24 are not areas
+        self.assertEqual(parse_condition_text("예치 600만원")["deposit_manwon"], 600)
+        self.assertEqual(parse_condition_text("예치금 1,500만원")["deposit_manwon"], 1500)
+        self.assertEqual(parse_condition_text("납입 12회")["payment_count"], 12)
+        self.assertEqual(parse_condition_text("2년거주")["residence_years"], 2)
+        self.assertEqual(parse_condition_text("3년 거주 2년")["residence_years"], 3)
+        self.assertEqual(parse_condition_text("3년 거주 2년")["account_months"], 24)  # remaining "2년" = 통장
+        self.assertNotIn("deposit_manwon", parse_condition_text("인정금액 900만"))
+        self.assertNotIn("payment_count", parse_condition_text("1240회"))
+
+    def test_parser_new_fields_preview_escaped_and_saved_only_on_confirm(self):
+        db = ChungyakDatabase(":memory:")
+        channel = ChungyakTelegramChannel(token="", dry_run=True)
+        bot = ChungyakInteractiveBot(db=db, channel=channel, include_samples=True,
+                                     today_provider=lambda: date(2026, 11, 24), draft_clock=lambda: 1000.0)
+        try:
+            msg = "예치금 1000만 24회 거주 2년 <script>alert(1)</script>"
+            self.assertEqual(bot.handle_update({"message": {"chat": {"id": "u1", "type": "private"}, "text": msg}}),
+                             "draft")
+            self.assertIsNone(db.get_profile("u1"))  # zero DB writes before [✅ 저장]
+            preview = [p for m, p in channel.call_log if m == "sendMessage"][-1]
+            self.assertNotIn("<script>", preview["text"])
+            self.assertIn("&lt;script&gt;", preview["text"])
+            for frag in ("예치금(민영) <b>1000만</b>", "납입 <b>24회+</b>", "거주 <b>2년+</b>"):
+                self.assertIn(frag, preview["text"])
+            self.assertTrue(within_limits(preview["text"]))
+            save = preview["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+            self.assertTrue(save.startswith("cy:save:") and callback_ok(save))
+            bot.handle_update({"callback_query": {"id": "q", "data": save,
+                                                  "message": {"chat": {"id": "u1"}, "message_id": 7}}})
+            p = db.get_profile("u1")
+            self.assertEqual((p.deposit_manwon, p.payment_count, p.residence_years), (1000, 24, 2))
+            self.assertIsNone(p.recognized_amount_manwon)  # 예치금 != 인정금액
+            self.assertIsNone(p.account_months)
+        finally:
+            db.close()
+
+    # ---------------------------------------------------------------- 5) [DATA-01] special-supply honesty
+    def test_special_supply_match_is_partial_unknown_never_eligible(self):
+        n = make_notice("SPX", special_supply_types=["NEWLYWED"])
+        res = self.engine.evaluate(n, eligible_profile(special_types=["NEWLYWED"]))
+        self.assertEqual(res.status, EligibilityStatus.PARTIAL_UNKNOWN)
+        self.assertIn("특공 세부요건(소득·자산 등)", res.unknowns)
+        self.assertEqual(res.strategy.state, StrategyState.POSSIBLE)
+        self.assertIn("특공 세부요건(소득·자산 등)", res.strategy.unknowns)
+        self.assertFalse(should_notify(res, eligible_profile(special_types=["NEWLYWED"], confirmed_only=True)))
+        # no intersection -> general path unchanged (ELIGIBLE, no special unknown)
+        plain = self.engine.evaluate(n, eligible_profile(special_types=["YOUTH"]))
+        self.assertEqual(plain.status, EligibilityStatus.ELIGIBLE)
+        self.assertNotIn("특공 세부요건(소득·자산 등)", plain.unknowns)
+
+    def test_special_supply_rescues_general_only_fail_as_partial_not_eligible(self):
+        n = make_notice("SPR", special_supply_types=["NEWLYWED"])
+        for general_fail in ({"deposit_manwon": 100}, {"account_months": 6}):
+            with self.subTest(fail=general_fail):
+                res = self.engine.evaluate(n, eligible_profile(special_types=["NEWLYWED"], **general_fail))
+                self.assertEqual(res.status, EligibilityStatus.PARTIAL_UNKNOWN)
+                self.assertIn("특공 세부요건(소득·자산 등)", res.unknowns)
+                self.assertNotEqual(res.strategy.state, StrategyState.MATCHED)
+
+    def test_special_supply_never_overrides_hard_ineligible(self):
+        n = make_notice("SPH", special_supply_types=["NEWLYWED"])
+        public = make_notice("SPP", notice_key="PUBLIC:SPP:SPP", notice_type=NoticeType.PUBLIC,
+                             special_supply_types=["NEWLYWED"])
+        for notice, hard in ((n, {"max_price_eok": Decimal("1")}), (n, {"preferred_regions": ["부산"]}),
+                             (public, {"is_homeless": False})):  # 공공 = 무주택 필수 (rules homeless_required_types)
+            with self.subTest(hard=hard):
+                res = self.engine.evaluate(notice, eligible_profile(special_types=["NEWLYWED"], **hard))
+                self.assertEqual(res.status, EligibilityStatus.INELIGIBLE)
+                self.assertNotIn("특공 세부요건(소득·자산 등)", res.unknowns)
+                self.assertEqual(res.strategy.state, StrategyState.NOT_APPLICABLE)
+        # 유주택이면 무주택 필수 특공 경로 자체가 없음 -> 특공 확인필요 미부여, 민영 일반공급 판정은 그대로
+        owner = self.engine.evaluate(n, eligible_profile(special_types=["NEWLYWED"], is_homeless=False))
+        self.assertEqual(owner.status, EligibilityStatus.ELIGIBLE)
+        self.assertNotIn("특공 세부요건(소득·자산 등)", owner.unknowns)
+        # no special path (not homeless) + general fail -> still INELIGIBLE
+        res = self.engine.evaluate(n, eligible_profile(special_types=["NEWLYWED"], is_homeless=None,
+                                                       account_months=6))
+        self.assertEqual(res.status, EligibilityStatus.INELIGIBLE)
 
 
 if __name__ == "__main__":

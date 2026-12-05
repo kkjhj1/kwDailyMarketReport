@@ -2115,6 +2115,14 @@ class MarketBriefDatabase:
     def _tri_bool(value: Any) -> bool | None:
         return None if value is None else bool(value)
 
+    @staticmethod
+    def _chungyak_flag(value: Any) -> bool:
+        """NOT NULL 0/1 policy flag (e.g. `confirmed_only`): missing column / NULL / corrupt -> False."""
+        try:
+            return value is not None and int(value) == 1
+        except (TypeError, ValueError):
+            return False
+
     def _chungyak_query(self, table: str, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         """Runs one read-only query on the chungyak sidecar; [] when the file / table is absent or unreadable."""
         conn = self._open_readonly_sidecar(self.CHUNGYAK_DB_FILE)
@@ -2614,6 +2622,8 @@ class MarketBriefDatabase:
                 "special_types": specials,
                 "include_officetel": self._tri_bool(r.get("include_officetel")),
                 "custom_alert_enabled": r.get("custom_alert_enabled") is None or bool(r.get("custom_alert_enabled")),
+                # 맞춤 알림 범위 (True = 자격확정만). 구 DB(컬럼 없음)/손상 값 -> False (확인필요 포함).
+                "confirmed_only": self._chungyak_flag(r.get("confirmed_only")),
                 **ext,
                 "answered_fields": answered,
                 "is_empty": answered == 0,
