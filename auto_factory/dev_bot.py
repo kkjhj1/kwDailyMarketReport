@@ -55,6 +55,8 @@ from typing import Any, Callable, Iterable, Mapping
 
 from .db import (
     ACTIVE_STATES,
+    BULK_DISCARD_STATES,
+    MAX_BULK_DISCARD,
     ActionRejected,
     CoordinatorDB,
     CoordinatorError,
@@ -78,6 +80,7 @@ from .projects import (
     ProjectRegistry,
     ProjectRegistryError,
     ProjectSpec,
+    _git,
     inspect_project_git,
     load_registry,
     registry_fingerprint,
@@ -123,7 +126,9 @@ STATELESS_TASK_CB_RE = re.compile(r"^af2\|([vl])\|([A-Za-z0-9][A-Za-z0-9._-]{0,5
 AF3_PREFIX = "af3"
 AF3_CALLBACK_RE = re.compile(r"^af3\|([A-Za-z0-9_]{1,8})\|([A-Za-z0-9_-]{1,48})$")
 AF3_NAV_TARGETS = frozenset({"hub", "tasks", "sess", "bots", "help", "proj", "board", "blog"})
-AF3_TOKEN_OPS = frozenset({"PZ", "RS", "TC", "sk", "SK", "BS", "BD", "BH"})
+# BK = bulk discard of a rendered BLOCKED snapshot (prompt: stateless `bk`); ES = create a task
+# from a recommended edit scope (prompt is the plain-text reply card).
+AF3_TOKEN_OPS = frozenset({"PZ", "RS", "TC", "sk", "SK", "BS", "BD", "BH", "BK", "ES"})
 # Multi-project management plane (Phase A). Stateless views: pp=projects page, pf=focus project,
 # ps=scan page, bp=backlog page, bs=backlog start prompt. BS/BD/BH consume single-use tokens.
 AF3_PROJECT_VIEW_OPS = frozenset({"pp", "pf", "ps", "bp", "bs"})
@@ -550,6 +555,148 @@ def classify_live_query(text: str) -> str | None:
     return "tasks"
 
 
+# ============================================= edit-scope suggestion (read-only)
+HUB_GIT_TIMEOUT = 1.5  # hub dirty check / `git ls-files`: fail-soft, never blocks /menu
+MAX_SUGGESTED_PATHS = 5
+MAX_TRACKED_FILES = 5000
+# Keyword -> preset alias (home project only). Korean cues match as substrings, ASCII cues as words.
+PRESET_KEYWORDS: Mapping[str, tuple[str, ...]] = {
+    "travel": ("트래블", "항공", "환율", "여행", "travel", "flight"),
+    "brief": ("시황", "브리핑", "증시", "briefing"),
+    "kids": ("키즈", "해열제", "소아과", "어린이", "kids"),
+    "admission": ("입시", "대학", "수시", "정시모집", "admission"),
+    "silver": ("실버", "어르신", "복지", "silver"),
+    "yolo": ("욜로", "1인", "날씨", "yolo"),
+    "portal": ("포털", "허브", "구독", "portal"),
+}
+# Text that contains a keyword without meaning that bot (e.g. GitHub = 깃허브 ⊃ 허브).
+_KEYWORD_NOISE = ("깃허브", "github", "키보드")
+_SUGGEST_BANNED_TOP = frozenset({"data", "reports", "holdout_eval", "tests", "test", ".git", ".github"})
+_SUGGEST_SKIP_STEMS = frozenset({"__init__", "__main__", "setup", "conftest"})
+_ASCII_WORD_RE = re.compile(r"[a-z0-9_]+")
+
+
+def match_preset_keywords(text: str, unlocked_presets: Iterable[str]) -> list[str]:
+    """Unlocked preset aliases whose keywords occur in `text` (registry order, no duplicates)."""
+    low = (text or "").lower()
+    for noise in _KEYWORD_NOISE:
+        low = low.replace(noise, " ")
+    words = set(_ASCII_WORD_RE.findall(low))
+    unlocked = frozenset(unlocked_presets)
+    hits: list[str] = []
+    for alias, cues in PRESET_KEYWORDS.items():
+        if alias not in PRESETS or alias not in unlocked:
+            continue
+        if any((c in words) if c.isascii() else (c in low) for c in cues):
+            hits.append(alias)
+    return hits
+
+
+def is_safe_suggested_path(rel_path: str, project: ProjectSpec, protected: Iterable[str] = PROTECTED_PATHS) -> bool:
+    """Pure (lexical) gate for an auto-suggested write path: an ASCII relative `.py` file that is
+    never protected / forbidden / env / DB / data / reports / holdout / tests / runner / admin."""
+    if not isinstance(rel_path, str) or not rel_path or len(rel_path) > 200:
+        return False
+    if not rel_path.endswith(".py") or not _PATH_CHARS_RE.match(rel_path):
+        return False
+    segs = rel_path.split("/")
+    if any(s in ("", ".", "..") or s.startswith((".", "-")) for s in segs):
+        return False
+    low = rel_path.lower()
+    lsegs = low.split("/")
+    name = lsegs[-1]
+    if any(".env" in s or ".sqlite" in s or ".db" in s for s in lsegs):
+        return False
+    if lsegs[0] in _SUGGEST_BANNED_TOP or "tests" in lsegs[:-1]:
+        return False
+    if name.startswith("test_") or name.endswith("_test.py") or name == "conftest.py":
+        return False
+    if name.endswith("bot_runner.py") or name == "admin_server.py":
+        return False
+    if is_forbidden(rel_path) or is_forbidden(rel_path + "/"):
+        return False
+    for prot in tuple(protected) + tuple(project.protected_paths) + ("AGENTS.md",):
+        p = prot.rstrip("/").lower()
+        if p and (low == p or low.startswith(p + "/")):
+            return False
+    return True
+
+
+def suggest_scope(
+    clean_text: str,
+    focus_project: ProjectSpec,
+    unlocked_presets: frozenset[str],
+    tracked_py_files: Iterable[str] = (),
+    protected: Iterable[str] = PROTECTED_PATHS,
+) -> dict[str, Any] | None:
+    """Read-only edit-scope recommendation for a bot-free edit message, or None (no safe match).
+
+    1. Home project only: exactly ONE unlocked preset keyword match -> that preset's code-registry
+       scope. Two or more matches are ambiguous and never auto-picked (None).
+    2. Otherwise (any writable git project): tracked `.py` files whose path / file stem / module dir
+       is named in the text, filtered through `is_safe_suggested_path`. More than
+       MAX_SUGGESTED_PATHS equally good candidates is too broad (None).
+    Nothing is created here; the caller shows a confirmation card first.
+    """
+    if not isinstance(clean_text, str) or not clean_text.strip() or not isinstance(focus_project, ProjectSpec):
+        return None
+    if not focus_project.writable or risk_exceeds("L2", focus_project.max_risk):
+        return None
+    if focus_project.project_id == DEFAULT_PROJECT_ID:
+        hits = match_preset_keywords(clean_text, unlocked_presets)
+        if len(hits) == 1:
+            preset = PRESETS[hits[0]]
+            return {"match_kind": "preset", "alias": preset.alias, "allowed_paths": list(preset.allowed_paths),
+                    "acceptance_tests": list(preset.tests)}
+        if len(hits) > 1:
+            return None
+    low = clean_text.lower()
+    words = set(_ASCII_WORD_RE.findall(low))
+    best: dict[str, int] = {}
+    for n, rel in enumerate(tracked_py_files):
+        if n >= MAX_TRACKED_FILES:
+            break
+        if not is_safe_suggested_path(rel, focus_project, protected):
+            continue
+        segs = rel.lower().split("/")
+        stem = segs[-1][:-3]
+        if stem in _SUGGEST_SKIP_STEMS:
+            continue
+        if rel.lower() in low:
+            score = 3
+        elif len(stem) >= 3 and (stem in words or f"{stem}.py" in low):
+            score = 2
+        elif any(len(d) >= 4 and d in words for d in segs[:-1]):
+            score = 1
+        else:
+            continue
+        best[rel] = max(score, best.get(rel, 0))
+    if not best:
+        return None
+    top = max(best.values())
+    picked = sorted(r for r, s in best.items() if s == top)
+    if len(picked) > MAX_SUGGESTED_PATHS:
+        return None  # too broad to recommend safely
+    return {"match_kind": "path", "alias": None, "allowed_paths": picked,
+            "acceptance_tests": list(focus_project.default_tests)}
+
+
+def _default_git_dirty(root: Path) -> int | None:
+    """Number of `git status --porcelain` lines (None on error). Bounded by HUB_GIT_TIMEOUT."""
+    st = _git(Path(root), "status", "--porcelain", timeout=HUB_GIT_TIMEOUT)
+    if st.returncode != 0:
+        return None
+    return sum(1 for line in st.stdout.splitlines() if line.strip())
+
+
+def _default_tracked_py_files(project: ProjectSpec) -> list[str]:
+    """`git ls-files *.py` of the project (bounded by HUB_GIT_TIMEOUT and MAX_TRACKED_FILES)."""
+    st = _git(project.root_path, "ls-files", "-z", "--", "*.py", timeout=HUB_GIT_TIMEOUT)
+    if st.returncode != 0:
+        return []
+    return [x for x in st.stdout.split("\0") if x][:MAX_TRACKED_FILES]
+
+
 # ================================================================ formatting
 class MessageTooLong(ValueError):
     pass
@@ -620,6 +767,7 @@ _STATE_STEP_KO: dict[str, str] = {
 # States whose card should explain *why* the task stopped (plain Korean, 1 line).
 _REASON_STATES = frozenset({"BLOCKED", "GUARDRAIL_BLOCKED", "FAILED"})
 _DISCARD_HINT_STATES = frozenset({"BLOCKED", "GUARDRAIL_BLOCKED"})
+_INBOX_AWAITING_STATES = frozenset({"AWAITING_START_AUTH", "SINGLE_PROVIDER_REVIEW_REQUIRED", "AWAITING_MERGE"})
 _REASON_MAX = 90
 _PATHLIKE_RE = re.compile(r"(?:[A-Za-z]:)?(?:[\\/][^\s\\/'\"]+){1,}[\\/]?|[^\s'\"]+[\\/][^\s'\"]+")
 _REASON_RULES: tuple[tuple[Callable[[str], bool], str], ...] = (
@@ -1388,6 +1536,8 @@ class DevBot:
         projects_env: Mapping[str, str] | None = None,
         project_registry_loader: Callable[[], ProjectRegistry] | None = None,
         workspace_dir: str | os.PathLike | None = None,
+        git_dirty_checker: Callable[[Path], int | bool | None] | None = None,
+        tracked_files_loader: Callable[[ProjectSpec], Iterable[str]] | None = None,
     ):
         if not isinstance(admin_chat_id, int) or isinstance(admin_chat_id, bool) or admin_chat_id == 0:
             raise ConfigError("admin_chat_id must be a non-zero int")
@@ -1430,6 +1580,9 @@ class DevBot:
         self.session_short_sample = float(session_short_sample)
         self._session_cpu: dict[tuple[int, float], tuple[float, float]] = {}
         self.workspace_dir = Path(workspace_dir) if workspace_dir else self.wtm.repo_root.parent
+        # Injectable for fast deterministic tests (defaults run read-only git with a 1.5s timeout).
+        self.git_dirty_checker = git_dirty_checker or _default_git_dirty
+        self.tracked_files_loader = tracked_files_loader or _default_tracked_py_files
 
     def _safe_stop_flag(self, stop_flag: str | os.PathLike | None) -> Path:
         """STOP.flag must be named STOP.flag and live in the repo root or the state dir."""
@@ -1896,8 +2049,12 @@ class DevBot:
             return self._on_live_query(chat_id, int(user_id if user_id is not None else chat_id), live_kind)
         live = self._live_focus(chat_id)
         if live is None:
-            # Bot-free mode: questions go to repo-wide READ-ONLY Q&A; edits stay fail-closed.
+            # Bot-free mode: questions go to repo-wide READ-ONLY Q&A. Edits get a recommended scope
+            # card (zero tasks until ✅ is pressed) or, with no safe match, stay fail-closed.
             if classify_intent(clean) != "ask":
+                uid = int(user_id if user_id is not None else chat_id)
+                if self._suggest_scope_prompt(chat_id, uid, clean, reply_to):
+                    return "text:suggest_scope"
                 self._prompt_pick_bot(chat_id)
                 return "text:no_focus"
             open_qa = sum(1 for r in self.db.list_qa_requests(("PENDING", "RUNNING"))
@@ -1943,6 +2100,70 @@ class DevBot:
         self._send(chat_id, f"\U0001f914 {f.esc(PRESETS[alias].label, 40)}: 질문인가요, 수정 요청인가요?\n"
                             f"{f.i(clean, 300)}", markup, reply_to=reply_to)
         return "text:ambiguous"
+
+    def _tracked_py_files(self, p: ProjectSpec) -> list[str]:
+        try:
+            return list(self.tracked_files_loader(p))[:MAX_TRACKED_FILES]
+        except Exception as exc:  # timeout / git error: no path suggestion (fail soft)
+            self.log(f"tracked files unavailable: {type(exc).__name__}")
+            return []
+
+    def _suggest_scope_prompt(self, chat_id: int, user_id: int, clean: str, reply_to: int | None) -> bool:
+        """Step 1 of 2: show a recommended edit scope + single-use ES token. Creates NO task.
+
+        Returns False (caller falls back to the bot picker) on any doubt: registry error, read-only
+        project, no / ambiguous match, a scope that fails canonical validation, oversize payload.
+        """
+        f = self.fmt
+        try:
+            reg, _err = self._registry_or_error()
+            if reg is None:
+                return False
+            p = self._focused_project(chat_id, reg)
+            if not p.writable or risk_exceeds("L2", p.max_risk):
+                return False
+            preset_hit = p.project_id == DEFAULT_PROJECT_ID and bool(match_preset_keywords(clean, self.unlocked_presets))
+            tracked = () if preset_hit else self._tracked_py_files(p)
+            sug = suggest_scope(clean, p, self.unlocked_presets, tracked, self.protected)
+            if sug is None:
+                return False
+            if sug["match_kind"] == "preset":
+                _, _, paths, spec = self._preset_task_fields(sug["alias"], clean)  # smuggling + path checks
+                tests = list(spec["pytest"])
+            else:
+                paths = self._validate_scope(sug["allowed_paths"], p)  # canonical / symlink / protected
+                if paths != sorted(sug["allowed_paths"]):
+                    return False
+                tests = list(p.default_tests)
+            payload = {"project_id": p.project_id, "risk_level": "L2", "allowed_paths": list(paths),
+                       "acceptance_tests": tests, "request": clean,
+                       "registry_fingerprint": registry_fingerprint(p), "match_kind": sug["match_kind"],
+                       "alias": sug.get("alias")}
+            tok = self.db.issue_af3_token("ES", chat_id, user_id, payload)
+        except (TaskParseError, ValueError) as exc:
+            self.log(f"scope suggestion skipped: {type(exc).__name__}")
+            return False
+        except Exception as exc:  # never break plain-text handling
+            self.log(f"scope suggestion error: {type(exc).__name__}")
+            return False
+        if sug["match_kind"] == "preset":
+            how = f"프리셋 {f.esc(PRESETS[sug['alias']].label, 40)} {f.code(sug['alias'], 22)}"
+        else:
+            how = "파일 이름 일치"
+        lines = [
+            "<b>\U0001f9ed 수정 범위 추천</b>",
+            f.i(clean, 200),
+            f"프로젝트 {f.b(p.label, 32)} · L2 · {how}",
+            f"\U0001f4c2 수정 파일 {len(paths)}개:",
+        ]
+        lines += [f"• {f.code(x, 80)}" for x in paths[:MAX_SUGGESTED_PATHS]]
+        if len(paths) > MAX_SUGGESTED_PATHS:
+            lines.append(f"• … 외 {len(paths) - MAX_SUGGESTED_PATHS}개")
+        lines.append(f"\U0001f9ea 테스트 {len(tests)}개")
+        lines.append("✅ 버튼을 눌러야 작업이 만들어집니다 (10분 유효). 범위가 다르면 ❌ 후 /bots 또는 /task 를 쓰세요.")
+        markup = f.markup([[af3_button("✅ 이 범위로 작업 생성", "ES", tok)], [af3_button("❌ 취소", "nav", "hub")]])
+        self._send(chat_id, "\n".join(lines), markup, reply_to=reply_to)
+        return True
 
     def _cmd_status(self, chat_id: int, arg: str) -> str:
         f = self.fmt
@@ -2468,15 +2689,52 @@ class DevBot:
     def _back_to_hub(self) -> dict[str, str] | None:
         return af3_button("⬅️ 메뉴", "nav", "hub")
 
+    def _hub_git_dirty(self) -> int | None:
+        """Uncommitted-change count of the home repo (None on timeout / error: fail soft)."""
+        try:
+            res = self.git_dirty_checker(self.wtm.repo_root)
+        except Exception as exc:  # incl. subprocess.TimeoutExpired: skip the warning, never block /menu
+            self.log(f"hub git status skipped: {type(exc).__name__}")
+            return None
+        if isinstance(res, bool):
+            return int(res)
+        return res if isinstance(res, int) and res >= 0 else None
+
+    def _hub_inbox_lines(self, open_tasks: list[dict[str, Any]]) -> list[str]:
+        """1–2 actionable lines: what waits for the human + health warnings (circuit / dirty tree)."""
+        awaiting = sum(1 for t in open_tasks if t["state"] in _INBOX_AWAITING_STATES)
+        blocked = sum(1 for t in open_tasks if t["state"] in BULK_DISCARD_STATES)
+        if awaiting or blocked:
+            parts = []
+            if awaiting:
+                parts.append(f"\U0001f514 승인 대기 {awaiting}건")
+            if blocked:
+                parts.append(f"\U0001f7e0 차단 {blocked}건")
+            out = [" · ".join(parts) + " → \U0001f4ca 진행 현황"]
+        else:
+            out = ["✅ 지금 확인할 승인·차단 항목이 없습니다."]
+        health = []
+        try:
+            if self.db.circuit_is_open(CIRCUIT):
+                health.append("⚡ circuit OPEN (AI 호출 일시 차단)")
+        except Exception as exc:
+            self.log(f"hub circuit check skipped: {type(exc).__name__}")
+        dirty = self._hub_git_dirty()
+        if dirty:
+            health.append(f"⚠️ 홈 저장소 미커밋 변경 {dirty}개")
+        if health:
+            out.append(" · ".join(health))
+        return out
+
     def _hub_view(self, chat_id: int, user_id: int) -> tuple[str, dict | None]:
         f = self.fmt
         stopped = self.stop_flag.exists()
         open_tasks = [t for t in self.db.list_tasks() if t["state"] not in TERMINAL_STATES]
-        waiting = sum(1 for t in open_tasks if t["state"] in _STATE_BUTTONS)
         lines = [self._pause_banner()] if stopped else []
+        lines.append("<b>\U0001f3ed auto_factory 개발봇</b>")
+        lines += self._hub_inbox_lines(open_tasks)
         lines += [
-            "<b>\U0001f3ed auto_factory 개발봇</b>",
-            f"진행 중 작업 {len(open_tasks)}개 · 승인 대기 {waiting}개",
+            f"진행 중 작업 {len(open_tasks)}개",
             "아래 버튼으로 바로 조작하세요 (명령 목록: /help).",
         ]
         # Mobile (~360px): max 2 buttons per row, short labels. Bot picking is no longer a hub entry
@@ -2538,6 +2796,11 @@ class DevBot:
         if buttons:
             lines.append("작업을 누르면 실시간 카드(새로고침·로그·🛑 중지)가 열립니다.")
         rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+        n_blocked = sum(1 for t in tasks if t["state"] in BULK_DISCARD_STATES)
+        if n_blocked:  # stateless prompt; the BK token is bound to a fresh snapshot on press
+            bk = af3_button("\U0001f9f9 차단 항목 일괄 정리", "bk", str(min(n_blocked, 999)))
+            if bk:
+                rows.append([bk])
         rows.append([b for b in (af3_button("\U0001f504 새로고침", "nav", "tasks"), self._back_to_hub()) if b])
         return "\n".join(lines), f.markup(rows)
 
@@ -2553,6 +2816,8 @@ class DevBot:
                 return self._af3_pause_prompt(chat_id, user_id, message_id)
             if op == "tc":
                 return self._af3_cancel_prompt(arg, chat_id, user_id, message_id)
+            if op == "bk":
+                return self._af3_bulk_discard_prompt(arg, chat_id, user_id, message_id)
             if op in AF3_PROJECT_VIEW_OPS:
                 return self._af3_project_view(op, arg, chat_id, user_id, message_id)
             if op in ("BD", "BH"):
@@ -2560,7 +2825,8 @@ class DevBot:
             if op in AF3_TOKEN_OPS:
                 handler = {"PZ": self._af3_pause_confirm, "RS": self._af3_resume, "TC": self._af3_cancel_confirm,
                            "sk": self._af3_kill_prompt, "SK": self._af3_kill_confirm,
-                           "BS": self._af3_backlog_start_confirm}[op]
+                           "BS": self._af3_backlog_start_confirm, "BK": self._af3_bulk_discard_confirm,
+                           "ES": self._af3_scope_confirm}[op]
                 return handler(arg, chat_id, user_id, message_id)
         except ActionRejected as exc:
             f = self.fmt
@@ -2677,6 +2943,152 @@ class DevBot:
         self._show(chat_id, message_id, f"{emoji} {f.b(label, 20)} · {f.code(tid, 64)}\n{f.esc(why, 120)}",
                    self._live_markup(tid, state=target))
         return "callback:af3:" + ("cancel_requested" if target == "CANCEL_REQUESTED" else "cancelled")
+
+    # ------------------------------------------------- bulk discard (BLOCKED)
+    def _af3_bulk_discard_prompt(self, arg: str, chat_id: int, user_id: int, message_id: Any) -> str:
+        """Step 1 of 2 (no task mutation): snapshot BLOCKED/GUARDRAIL_BLOCKED (id, state, version)
+        into a single-use BK token. Only this snapshot can ever be discarded by that token."""
+        f = self.fmt
+        if not _PAGE_ARG_RE.match(arg):
+            return "callback:malformed"
+        blocked = self.db.list_tasks(sorted(BULK_DISCARD_STATES))
+        back = af3_button("↩️ 취소", "nav", "tasks")
+        if not blocked:
+            self._show(chat_id, message_id, "✅ 정리할 차단 항목이 없습니다.", f.markup([[back]]))
+            return "callback:af3:bulk:none"
+        batch = blocked[:MAX_BULK_DISCARD]
+        items = [[t["id"], t["state"], int(t["state_version"])] for t in batch]
+        tok = self.db.issue_af3_token("BK", chat_id, user_id, {"items": items})
+        lines = [
+            f"<b>\U0001f9f9 차단 항목 {len(batch)}건 일괄 정리</b>",
+            "아래 작업을 폐기(DISCARDED)합니다. patch 는 보존되며, 지금 이후 새로 차단된 작업은 포함되지 않습니다.",
+        ]
+        reserve = 120
+        for idx, t in enumerate(batch):
+            emoji, label, _ = status_badge(t["state"])
+            line = f"{emoji} {f.code(t['id'], 64)} · {f.esc(label, 12)}"
+            reason = self._task_reason(t)
+            if reason:
+                line += f"\n   └ {f.esc(reason, 60)}"
+            candidate = "\n".join(lines + [line])
+            if f.visible_len(candidate) > f.max_visible - reserve or len(candidate) > f.max_html - reserve:
+                lines.append(f"… 외 {len(batch) - idx}건")
+                break
+            lines.append(line)
+        if len(blocked) > len(batch):
+            lines.append(f"(나머지 {len(blocked) - len(batch)}건은 다음 정리에서 처리)")
+        markup = f.markup([[af3_button(f"⚠️ 차단된 {len(batch)}건 모두 폐기할까요?", "BK", tok)], [back]])
+        shown = self._show(chat_id, message_id, "\n".join(lines), markup)
+        return f"callback:af3:bulk:prompt:{shown}"
+
+    def _discarded_cleanup(self, task: dict[str, Any]) -> bool | None:
+        """Post-commit, idempotent, fail-soft worktree cleanup. None = nothing to clean."""
+        if not (task.get("worktree_path") and task.get("base_sha")):
+            return None
+        try:
+            wtm = self._task_wtm(task)
+            if not same_path(task["worktree_path"], wtm.path_for(task["id"])):
+                raise ProjectContextError("CANDIDATE_PATH_MISMATCH")
+            info = WorktreeInfo(task["id"], task["worktree_path"], wtm.branch_for(task["id"]), task["base_sha"])
+            wtm.cleanup(info, self.artifacts_dir, delete_branch=False)
+            return True
+        except Exception as exc:
+            self.log(f"bulk discard cleanup failed: {type(exc).__name__}")
+            return False
+
+    def _af3_bulk_discard_confirm(self, token: str, chat_id: int, user_id: int, message_id: Any) -> str:
+        """Step 2: token consume + all-or-nothing CAS discard in ONE tx; worktree cleanup after commit."""
+        f = self.fmt
+
+        def effect(c, payload):
+            return self.db.bulk_discard_in_tx(c, payload.get("items"), self._actor(user_id))
+
+        _, done = self.db.consume_af3_token(token, "BK", chat_id, user_id, effect)
+        cleaned = failed = 0
+        for tid in done:
+            try:
+                res = self._discarded_cleanup(self.db.get_task(tid))
+            except Exception:
+                res = False
+            cleaned += res is True
+            failed += res is False
+        lines = [f"\U0001f5d1 차단 항목 {len(done)}건을 폐기했습니다 (patch 보존)."]
+        if cleaned:
+            lines.append(f"작업 공간 정리 {cleaned}건")
+        if failed:
+            lines.append(f"⚠️ 작업 공간 정리 실패 {failed}건 — worktree 는 남겨 두었습니다.")
+        markup = f.markup([[b for b in (af3_button("\U0001f4ca 진행 현황", "nav", "tasks"), self._back_to_hub()) if b]])
+        self._show(chat_id, message_id, "\n".join(lines), markup)
+        return f"callback:af3:bulk:discarded:{len(done)}"
+
+    # ------------------------------------------- recommended edit scope (ES)
+    def _af3_scope_confirm(self, token: str, chat_id: int, user_id: int, message_id: Any) -> str:
+        """Step 2: fresh registry + full scope re-validation + task create in ONE tx; wake after commit."""
+        f = self.fmt
+        reg, err = self._registry_or_error()  # loaded (git calls) BEFORE the write tx opens
+        if reg is None:
+            self._show(chat_id, message_id, *self._registry_error_view(err))
+            return "callback:af3:scope:registry_error"
+
+        def effect(c, payload):
+            pid, kind, request = payload.get("project_id"), payload.get("match_kind"), payload.get("request")
+            paths, tests = payload.get("allowed_paths"), payload.get("acceptance_tests")
+            if (not isinstance(pid, str) or not PROJECT_ID_RE.match(pid) or kind not in ("preset", "path")
+                    or not isinstance(request, str) or payload.get("risk_level") != "L2"
+                    or not isinstance(paths, list) or not paths or len(paths) > MAX_PATHS
+                    or any(not isinstance(x, str) for x in paths)
+                    or not isinstance(tests, list) or any(not isinstance(x, str) for x in tests)):
+                raise ActionRejected("BAD_PAYLOAD")
+            try:
+                if validate_conversational_text(request) != request:
+                    raise ActionRejected("BAD_PAYLOAD")
+            except ValueError:
+                raise ActionRejected("BAD_PAYLOAD") from None
+            project = reg.get(pid)
+            if project is None:
+                raise ActionRejected("PROJECT_UNKNOWN")
+            if project.kind != "git" or project.allow_write is not True:
+                raise ActionRejected("READ_ONLY")
+            if risk_exceeds("L2", project.max_risk):
+                raise ActionRejected("RISK_EXCEEDS")
+            fp = registry_fingerprint(project)
+            if payload.get("registry_fingerprint") != fp:
+                raise ActionRejected("REGISTRY_CHANGED")
+            if kind == "preset":
+                alias = payload.get("alias")
+                if project.project_id != DEFAULT_PROJECT_ID or not isinstance(alias, str):
+                    raise ActionRejected("BAD_PAYLOAD")
+                try:  # same policy as /do: scope ONLY from the code registry, alias still unlocked
+                    _, risk, scope, spec = self._preset_task_fields(alias, request)
+                except TaskParseError as exc:
+                    raise ActionRejected("SCOPE_INVALID", str(exc)[:120]) from None
+                if sorted(scope) != sorted(paths) or list(spec["pytest"]) != tests:
+                    raise ActionRejected("SCOPE_CHANGED")
+            else:
+                if len(paths) > MAX_SUGGESTED_PATHS or not all(
+                        is_safe_suggested_path(x, project, self.protected) for x in paths):
+                    raise ActionRejected("SCOPE_INVALID")
+                try:  # canonical inside root_path, no symlink, never protected / forbidden
+                    scope = self._validate_scope(paths, project)
+                except TaskParseError as exc:
+                    raise ActionRejected("SCOPE_INVALID", str(exc)[:120]) from None
+                if scope != sorted(paths) or tests != list(project.default_tests):
+                    raise ActionRejected("SCOPE_CHANGED")
+                risk, spec = "L2", {"pytest": list(project.default_tests)}
+            tid, created = self.db._create_task_in_tx(
+                c, request, risk, list(scope), spec, project_id=project.project_id, registry_fingerprint=fp)
+            return tid, created, len(scope), len(spec["pytest"])
+
+        _, (tid, created, n_paths, n_tests) = self.db.consume_af3_token(token, "ES", chat_id, user_id, effect)
+        if created:
+            self._fire_wake()  # after commit
+            self._show(chat_id, message_id,
+                       f"\U0001f195 작업 생성 {f.code(tid, 64)} (L2 · 파일 {n_paths}개 · 테스트 {n_tests}개).\n"
+                       "감사(audit) 후 AWAITING_START_AUTH 에서 ▶️ Start 버튼이 도착합니다.")
+            return f"callback:af3:scope:created:{tid}"
+        self._show(chat_id, message_id, f"♻️ 같은 요청의 작업이 이미 있습니다 {f.code(tid, 64)}")
+        self._reply_duplicate(chat_id, tid)
+        return f"callback:af3:scope:duplicate:{tid}"
 
     # ============================================ multi-project (Phase A)
     # Management plane only: views are read-only (registry, scan, git status); the only writes

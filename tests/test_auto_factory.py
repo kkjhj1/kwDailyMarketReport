@@ -3984,12 +3984,17 @@ class TestLiveQuery:
 
 class TestConversationalBot:
     def test_plain_text_without_focus_prompts_bot_pick(self, tmp_path, repo, db):
-        # Bot-free: edits / ambiguous text stay fail-closed (pick a bot), nothing is queued.
+        # Bot-free: ONE preset keyword match -> recommended-scope card (no task until ✅ is pressed);
+        # edits / ambiguous text without a safe match stay fail-closed (pick a bot). Nothing is queued.
         bot, tr = make_bot(tmp_path, repo, db, unlocked_presets={"kids", "yolo"})
         for text in ("해열제 안내 문구 다듬어줘", "해열제 문구"):
-            assert bot.handle_update(upd_msg(text)) == "text:no_focus"
+            assert bot.handle_update(upd_msg(text)) == "text:suggest_scope"
             btns = [b["callback_data"] for row in tr.sent[-1]["reply_markup"]["inline_keyboard"] for b in row]
-            assert btns == [f"af2|p|{encode_preset_token(a)}" for a in ("kids", "yolo")]
+            assert btns[0].startswith("af3|ES|") and btns[1:] == ["af3|nav|hub"]
+        assert db.list_qa_requests() == [] and db.list_tasks() == []
+        assert bot.handle_update(upd_msg("문구 고쳐줘")) == "text:no_focus"
+        btns = [b["callback_data"] for row in tr.sent[-1]["reply_markup"]["inline_keyboard"] for b in row]
+        assert btns == [f"af2|p|{encode_preset_token(a)}" for a in ("kids", "yolo")]
         assert db.list_qa_requests() == [] and db.list_tasks() == []
         bot2, tr2 = make_bot(tmp_path, repo, db)
         assert bot2.handle_update(upd_msg("please fix the typo")) == "text:no_focus"
@@ -4142,7 +4147,8 @@ class TestConversationalBot:
         assert bot.handle_update(upd_msg("/clear")) == "cmd:clear" and db.get_kv(f"focus:{ADMIN}") is None
         r = bot.handle_update(upd_msg("질문?"))  # no focus: repo-wide read-only Q&A
         assert r.startswith("text:ask:queued:") and db.get_qa_request(r.rsplit(":", 1)[1])["preset_alias"] is None
-        assert bot.handle_update(upd_msg("해열제 문구 고쳐줘")) == "text:no_focus"
+        assert bot.handle_update(upd_msg("해열제 문구 고쳐줘")) == "text:suggest_scope"  # card only
+        assert bot.handle_update(upd_msg("문구 고쳐줘")) == "text:no_focus"
         assert len(db.list_qa_requests()) == 4 and db.list_tasks() == []
 
     def test_expired_focus_and_unlocked_change(self, tmp_path, repo):
@@ -6819,3 +6825,392 @@ class TestFriendlyStatus:
         live = tr.sent[-1]["text"]
         assert "요청: 차단될 &lt;요청&gt;" in live and "사유: 금지된 경로" in live and "Liveness:" in live
         _all_html_ok(tr)
+
+
+# ===================================================== DevBot easy-UX pack
+import subprocess as _subprocess  # noqa: E402
+
+from auto_factory.db import BULK_DISCARD_STATES, MAX_BULK_DISCARD  # noqa: E402
+from auto_factory.dev_bot import (  # noqa: E402
+    MAX_SUGGESTED_PATHS,
+    is_safe_suggested_path,
+    match_preset_keywords,
+    suggest_scope,
+)
+
+
+def _force_state(db, tid, state):
+    with db._tx() as con:
+        con.execute("UPDATE tasks SET state=?, state_version=state_version+1 WHERE id=?", (state, tid))
+
+
+class _MutableRegistry:
+    """Injectable registry loader whose home spec can change between prompt and confirm."""
+
+    def __init__(self, repo):
+        self.repo = repo
+        self.set()
+
+    def set(self, allow_write=True, max_risk="L2", tests=("tests/test_calc.py",)):
+        self.reg = ProjectRegistry([_spec(DEFAULT_PROJECT_ID, self.repo, allow_write=allow_write,
+                                          max_risk=max_risk, tests=tests)])
+
+    def __call__(self):
+        return self.reg
+
+
+def _ux_bot(tmp_path, repo, db, files=None, dirty=0, **kw):
+    reg = _MutableRegistry(repo)
+    loads = []
+
+    def loader(p):
+        loads.append(p.project_id)
+        return list(files or [])
+
+    kw.setdefault("git_dirty_checker", lambda root: dirty)
+    kw.setdefault("tracked_files_loader", loader)
+    bot, tr = make_bot(tmp_path, repo, db, project_registry_loader=reg, **kw)
+    bot._test_loads = loads
+    return bot, tr, reg
+
+
+class TestHubInboxBanner:
+    def test_counts_circuit_and_dirty_warning(self, tmp_path, repo, db):
+        bot, tr, _ = _ux_bot(tmp_path, repo, db, dirty=3)
+        a = submit(db, request="awaiting", start=False)
+        _to_state(db, a, "AWAITING_START_AUTH")
+        b1 = submit(db, request="blocked 1", start=False)
+        _blocked(db, b1, "L3 fail-closed")
+        b2 = submit(db, request="guardrail", start=False)
+        _force_state(db, b2, "GUARDRAIL_BLOCKED")
+        for _ in range(3):
+            db.circuit_record(CIRCUIT, False)
+        assert bot.handle_update(upd_msg("/menu")) == "cmd:menu"
+        text = tr.sent[-1]["text"]
+        assert "\U0001f514 승인 대기 1건 · \U0001f7e0 차단 2건" in text
+        assert "⚡ circuit OPEN" in text and "미커밋 변경 3개" in text
+        kb = tr.sent[-1]["reply_markup"]["inline_keyboard"]
+        assert len(kb) == 3 and [b["callback_data"] for b in kb[0]] == ["af3|nav|tasks", "af3|nav|sess"]
+        _assert_mobile_markup(tr.sent[-1])
+        _all_html_ok(tr)
+
+    def test_clean_state_and_pause_banner_stays_first(self, tmp_path, repo, db):
+        bot, tr, _ = _ux_bot(tmp_path, repo, db, dirty=0)
+        bot.handle_update(upd_msg("/menu"))
+        text = tr.sent[-1]["text"]
+        assert "확인할 승인·차단 항목이 없습니다" in text
+        assert "circuit" not in text and "미커밋" not in text
+        bot.handle_update(upd_msg("/kill"))
+        bot.handle_update(upd_msg("/menu"))
+        assert tr.sent[-1]["text"].split("\n")[0].startswith("⏸️ <b>개발봇 일시정지됨</b>")
+
+    def test_git_timeout_and_errors_fail_soft(self, tmp_path, repo, db):
+        def timeout(root):
+            raise _subprocess.TimeoutExpired(["git", "status"], 1.5)
+
+        for checker in (timeout, lambda root: None, lambda root: "junk", lambda root: -1):
+            bot, tr, _ = _ux_bot(tmp_path, repo, db, git_dirty_checker=checker)
+            assert bot.handle_update(upd_msg("/menu")) == "cmd:menu"
+            assert "미커밋" not in tr.sent[-1]["text"]
+            assert len(tr.sent[-1]["reply_markup"]["inline_keyboard"]) == 3
+
+    def test_default_checker_reads_real_repo(self, tmp_path, repo, db):
+        bot, tr = make_bot(tmp_path, repo, db)  # default: real read-only git status (1.5s timeout)
+        bot.handle_update(upd_msg("/menu"))
+        assert "미커밋" not in tr.sent[-1]["text"]
+        (repo / "calc.py").write_text("x = 1\n", encoding="utf-8")
+        bot.handle_update(upd_msg("/menu"))
+        assert "미커밋 변경 1개" in tr.sent[-1]["text"]
+
+
+class TestBulkDiscard:
+    def _setup(self, tmp_path, repo, db, n_blocked=2):
+        bot, tr, _ = _ux_bot(tmp_path, repo, db)
+        blocked = []
+        for i in range(n_blocked):
+            t = submit(db, request=f"blocked {i}", start=False)
+            _blocked(db, t, "L3 fail-closed")
+            blocked.append(t)
+        return bot, tr, blocked
+
+    def test_tasks_view_button_and_two_step_discard(self, tmp_path, repo, db):
+        bot, tr, blocked = self._setup(tmp_path, repo, db)
+        g = submit(db, request="guardrail", start=False)
+        _force_state(db, g, "GUARDRAIL_BLOCKED")
+        blocked.append(g)
+        active = submit(db, request="active one", start=False)
+        _implementing(db, active)
+        awaiting = submit(db, request="awaiting one", start=False)
+        _to_state(db, awaiting, "AWAITING_START_AUTH")
+        merged = submit(db, request="merged one", start=False)
+        _force_state(db, merged, "MERGED")
+        assert bot.handle_update(upd_raw("af3|nav|tasks", message_id=9)) == "callback:af3:tasks:edited"
+        assert "af3|bk|3" in _cbs(tr.edits[-1])
+        _assert_mobile_markup(tr.edits[-1])
+        assert bot.handle_update(upd_raw("af3|bk|3", message_id=9)) == "callback:af3:bulk:prompt:edited"
+        prompt = tr.edits[-1]
+        assert all(db.get_task(t)["state"] in BULK_DISCARD_STATES for t in blocked)  # step 1: no mutation
+        labels = [b["text"] for row in prompt["reply_markup"]["inline_keyboard"] for b in row]
+        assert "⚠️ 차단된 3건 모두 폐기할까요?" in labels and "af3|nav|tasks" in _cbs(prompt)
+        tok = _af3_tok(prompt, "BK")
+        assert bot.handle_update(upd_raw(f"af3|BK|{tok}", message_id=9)) == "callback:af3:bulk:discarded:3"
+        for t in blocked:
+            assert db.get_task(t)["state"] == "DISCARDED"
+            ev = db.events(t)[-1]
+            assert ev["to_state"] == "DISCARDED" and ev["actor"] == f"human:tg:{ADMIN}"
+            assert ev["reason"] == "bulk discard via dev bot"
+        assert db.get_task(active)["state"] == "IMPLEMENTING"
+        assert db.get_task(awaiting)["state"] == "AWAITING_START_AUTH"
+        assert db.get_task(merged)["state"] == "MERGED"
+        assert bot.handle_update(upd_raw(f"af3|BK|{tok}")) == "callback:af3:rejected:REPLAY"
+        bot.handle_update(upd_raw("af3|nav|tasks", message_id=9))
+        assert not any(c.startswith("af3|bk|") for c in _cbs(tr.edits[-1]))
+        assert bot.handle_update(upd_raw("af3|bk|0", message_id=9)) == "callback:af3:bulk:none"
+        assert bot.handle_update(upd_raw("af3|bk|x.y")) == "callback:malformed"
+        _all_html_ok(tr)
+
+    def test_stale_batch_rolls_back_everything(self, tmp_path, repo, db):
+        bot, tr, blocked = self._setup(tmp_path, repo, db, n_blocked=3)
+        bot.handle_update(upd_raw("af3|bk|3", message_id=9))
+        tok = _af3_tok(tr.edits[-1], "BK")
+        # One snapshot item moves on (cancelled elsewhere) between prompt and confirm.
+        v = db.get_task(blocked[1])["state_version"]
+        db.transition(blocked[1], v, "CANCELLED", "human:test", "cancelled elsewhere")
+        assert bot.handle_update(upd_raw(f"af3|BK|{tok}", message_id=9)) == "callback:af3:rejected:STALE_BATCH"
+        assert db.get_task(blocked[0])["state"] == "BLOCKED" and db.get_task(blocked[2])["state"] == "BLOCKED"
+        assert _af3_used(db, tok) is None  # whole tx rolled back, token unused
+        # A version bump on the same state is stale too.
+        bot.handle_update(upd_raw("af3|bk|2", message_id=9))
+        tok2 = _af3_tok(tr.edits[-1], "BK")
+        _force_state(db, blocked[0], "BLOCKED")
+        assert bot.handle_update(upd_raw(f"af3|BK|{tok2}")) == "callback:af3:rejected:STALE_BATCH"
+        assert db.get_task(blocked[2])["state"] == "BLOCKED"
+
+    def test_new_blocked_task_not_swept_in(self, tmp_path, repo, db):
+        bot, tr, blocked = self._setup(tmp_path, repo, db, n_blocked=2)
+        bot.handle_update(upd_raw("af3|bk|2", message_id=9))
+        tok = _af3_tok(tr.edits[-1], "BK")
+        late = submit(db, request="blocked later", start=False)
+        _blocked(db, late, "L3 fail-closed")
+        assert bot.handle_update(upd_raw(f"af3|BK|{tok}")) == "callback:af3:bulk:discarded:2"
+        assert [db.get_task(t)["state"] for t in blocked] == ["DISCARDED", "DISCARDED"]
+        assert db.get_task(late)["state"] == "BLOCKED"
+
+    def test_batch_cap_and_payload_size(self, tmp_path, repo, db):
+        bot, tr, blocked = self._setup(tmp_path, repo, db, n_blocked=MAX_BULK_DISCARD + 3)
+        bot.handle_update(upd_raw(f"af3|bk|{len(blocked)}", message_id=9))
+        prompt = tr.edits[-1]
+        assert "나머지 3건" in prompt["text"]
+        r = bot.handle_update(upd_raw(f"af3|BK|{_af3_tok(prompt, 'BK')}"))
+        assert r == f"callback:af3:bulk:discarded:{MAX_BULK_DISCARD}"
+        assert sum(db.get_task(t)["state"] == "BLOCKED" for t in blocked) == 3
+        _all_html_ok(tr)
+
+    def test_db_rejects_forged_payloads(self, tmp_path, repo, db):
+        active = submit(db, request="active", start=False)
+        _implementing(db, active)
+        b = submit(db, request="blocked", start=False)
+        _blocked(db, b, "x")
+        vb = db.get_task(b)["state_version"]
+        va = db.get_task(active)["state_version"]
+        cases = [
+            ([[active, "IMPLEMENTING", va]], "BAD_PAYLOAD"),  # ACTIVE states are never eligible
+            ([[active, "BLOCKED", va]], "STALE_BATCH"),  # lying about the state does not help
+            ([[b, "MERGED", vb]], "BAD_PAYLOAD"),
+            ([[b, "AWAITING_MERGE", vb]], "BAD_PAYLOAD"),
+            ([[b, "BLOCKED", vb], [b, "BLOCKED", vb]], "BAD_PAYLOAD"),
+            ([[b, "BLOCKED", True]], "BAD_PAYLOAD"),
+            ([["../x", "BLOCKED", 1]], "BAD_PAYLOAD"),
+            ([["tmissing", "BLOCKED", 1]], "STALE_BATCH"),
+            ([], "BAD_PAYLOAD"),
+            ([[b, "BLOCKED", vb]] * (MAX_BULK_DISCARD + 1), "BAD_PAYLOAD"),
+            ("not a list", "BAD_PAYLOAD"),
+        ]
+        for items, code in cases:
+            with pytest.raises(ActionRejected) as ei:
+                with db._tx() as c:
+                    db.bulk_discard_in_tx(c, items, "human:tg:1")
+            assert ei.value.code == code, items
+        with pytest.raises(ActionRejected) as ei:
+            with db._tx() as c:
+                db.bulk_discard_in_tx(c, [[b, "BLOCKED", vb]], "worker")
+        assert ei.value.code == "BAD_ACTOR"
+        assert db.get_task(b)["state"] == "BLOCKED" and db.get_task(active)["state"] == "IMPLEMENTING"
+
+    def test_leased_blocked_task_is_stale(self, tmp_path, repo, db):
+        bot, tr, blocked = self._setup(tmp_path, repo, db, n_blocked=1)
+        bot.handle_update(upd_raw("af3|bk|1", message_id=9))
+        tok = _af3_tok(tr.edits[-1], "BK")
+        assert db.acquire_lease(blocked[0], "nonce-1", None, None, ttl=600)
+        assert bot.handle_update(upd_raw(f"af3|BK|{tok}")) == "callback:af3:rejected:STALE_BATCH"
+        assert db.get_task(blocked[0])["state"] == "BLOCKED"
+
+
+class TestScopeSuggestion:
+    HOME_FILES = [
+        "calc.py", "auto_factory/dev_bot.py", "market_brief/core.py", "reports/calc_report.py", "data/calc_data.py",
+        "tests/test_calc.py", "telegram_bot_runner.py", "yolo_bot_runner.py", "admin_server.py",
+        "holdout_eval/calc_holdout.py", ".github/calc_ci.py", "x.sqlite3.py", ".env.py", "../calc.py",
+        "pkg/tests/helper_calc.py", "conftest.py",
+    ]
+
+    def test_pure_path_gate(self, repo):
+        p = _spec(DEFAULT_PROJECT_ID, repo)
+        assert is_safe_suggested_path("calc.py", p) and is_safe_suggested_path("auto_factory/dev_bot.py", p)
+        for bad in ("market_brief/core.py", "reports/a.py", "data/a.py", "holdout_eval/a.py", ".git/a.py",
+                    ".github/a.py", "tests/test_a.py", "pkg/tests/a.py", "test_x.py", "x_test.py", "conftest.py",
+                    "telegram_bot_runner.py", "yolo_bot_runner.py", "admin_server.py", "AGENTS.md", ".env",
+                    ".env.py", "a/.env.local.py", "x.sqlite3.py", "x.db.py", "../calc.py", "/abs.py",
+                    "C:/x.py", "a\\b.py", "calc.txt", "a//b.py", "-x.py", "dir/", "", "a b.py",
+                    "kids_compass/fever_engine.py"):
+            assert not is_safe_suggested_path(bad, p), bad
+
+    def test_preset_keyword_matching(self, repo):
+        home = _spec(DEFAULT_PROJECT_ID, repo)
+        s = suggest_scope("해열제 안내 문구 다듬어줘", home, frozenset({"kids", "yolo"}))
+        assert s["match_kind"] == "preset" and s["alias"] == "kids"
+        assert s["allowed_paths"] == list(PRESETS["kids"].allowed_paths)
+        assert s["acceptance_tests"] == list(PRESETS["kids"].tests)
+        assert suggest_scope("해열제 문구", home, frozenset({"yolo"})) is None  # locked preset never matches
+        assert suggest_scope("해열제랑 날씨 문구 고쳐줘", home, frozenset({"kids", "yolo"})) is None  # ambiguous
+        assert match_preset_keywords("깃허브 액션 고쳐줘", frozenset({"portal"})) == []
+        other_root = repo.parent / "zz_other"
+        other_root.mkdir()
+        other = _spec("other", other_root, tests=("tests/test_calc.py",))
+        assert suggest_scope("해열제 문구", other, frozenset({"kids"})) is None  # presets: home only
+        assert suggest_scope("해열제 문구", _spec(DEFAULT_PROJECT_ID, repo, allow_write=False),
+                             frozenset({"kids"})) is None
+        assert suggest_scope("해열제 문구", _spec(DEFAULT_PROJECT_ID, repo, max_risk="L1"),
+                             frozenset({"kids"})) is None
+
+    def test_path_matching_never_suggests_protected(self, repo):
+        home = _spec(DEFAULT_PROJECT_ID, repo, tests=("tests/test_calc.py",))
+        text = ("calc core calc_report calc_data test_calc telegram_bot_runner yolo_bot_runner admin_server "
+                "calc_holdout calc_ci helper_calc conftest 고쳐줘")
+        s = suggest_scope(text, home, frozenset(), self.HOME_FILES)
+        assert s == {"match_kind": "path", "alias": None, "allowed_paths": ["calc.py"],
+                     "acceptance_tests": ["tests/test_calc.py"]}
+        s = suggest_scope("dev_bot.py 메뉴 문구 고쳐줘", home, frozenset(), self.HOME_FILES)
+        assert s["allowed_paths"] == ["auto_factory/dev_bot.py"]
+        assert suggest_scope("문구 고쳐줘", home, frozenset(), self.HOME_FILES) is None
+        assert suggest_scope("please fix the typo", home, frozenset(), self.HOME_FILES) is None
+        many = [f"pkg{i}/models.py" for i in range(MAX_SUGGESTED_PATHS + 1)]
+        assert suggest_scope("models 고쳐줘", home, frozenset(), many) is None  # too broad
+
+    def test_no_task_before_confirm_then_preset_task(self, tmp_path, repo, db):
+        woke = []
+        bot, tr, _ = _ux_bot(tmp_path, repo, db, unlocked_presets={"kids"}, on_wake=lambda: woke.append(1))
+        assert bot.handle_update(upd_msg("해열제 안내 문구 다듬어줘")) == "text:suggest_scope"
+        card = tr.sent[-1]
+        assert db.list_tasks() == [] and woke == [] and bot._test_loads == []  # preset hit: no git ls-files
+        assert card["reply_to_message_id"] == _UPD[0]
+        assert "수정 범위 추천" in card["text"] and "kids_compass/fever_engine.py" in card["text"]
+        _assert_mobile_markup(card)
+        tok = _af3_tok(card, "ES")
+        r = bot.handle_update(upd_raw(f"af3|ES|{tok}", message_id=11))
+        assert r.startswith("callback:af3:scope:created:") and woke == [1]
+        t = db.get_task(r.rsplit(":", 1)[1])
+        kids = PRESETS["kids"]
+        assert t["risk_level"] == "L2" and sorted(t["allowed_paths"]) == sorted(kids.allowed_paths)
+        assert t["acceptance_spec"] == {"pytest": list(kids.tests), "preset": "kids",
+                                        "preset_policy": PRESET_POLICY_VERSION}
+        assert t["project_id"] == DEFAULT_PROJECT_ID and t["registry_fingerprint"]
+        assert bot.handle_update(upd_raw(f"af3|ES|{tok}")) == "callback:af3:rejected:REPLAY"
+        assert bot.handle_update(upd_msg("/do kids 해열제 안내 문구 다듬어줘")) == f"cmd:do:duplicate:{t['id']}"
+        assert len(db.list_tasks()) == 1
+        _all_html_ok(tr)
+
+    def test_path_suggestion_creates_scoped_task(self, tmp_path, repo, db):
+        bot, tr, _ = _ux_bot(tmp_path, repo, db, files=self.HOME_FILES)
+        assert bot.handle_update(upd_msg("calc 덧셈 버그 고쳐줘")) == "text:suggest_scope"
+        assert bot._test_loads == [DEFAULT_PROJECT_ID] and db.list_tasks() == []
+        card = tr.sent[-1]
+        assert "<code>calc.py</code>" in card["text"] and "market_brief/core.py" not in card["text"]
+        assert "수정 파일 1개" in card["text"]
+        r = bot.handle_update(upd_raw(f"af3|ES|{_af3_tok(card, 'ES')}"))
+        t = db.get_task(r.rsplit(":", 1)[1])
+        assert t["allowed_paths"] == ["calc.py"] and t["acceptance_spec"] == {"pytest": ["tests/test_calc.py"]}
+        assert t["risk_level"] == "L2" and len(t["registry_fingerprint"]) == 64
+
+    def test_real_git_ls_files_default_loader(self, tmp_path, repo, db):
+        bot, tr = make_bot(tmp_path, repo, db)  # default loader: git ls-files *.py (1.5s timeout)
+        assert bot.handle_update(upd_msg("calc 덧셈 버그 고쳐줘")) == "text:suggest_scope"
+        assert "calc.py" in tr.sent[-1]["text"] and db.list_tasks() == []
+        assert bot.handle_update(upd_msg("please fix the typo")) == "text:no_focus"
+
+    def test_loader_failure_falls_back(self, tmp_path, repo, db):
+        def boom(p):
+            raise _subprocess.TimeoutExpired(["git", "ls-files"], 1.5)
+
+        bot, tr, _ = _ux_bot(tmp_path, repo, db, tracked_files_loader=boom)
+        assert bot.handle_update(upd_msg("calc 고쳐줘")) == "text:no_focus" and db.list_tasks() == []
+
+    def test_confirm_rejects_registry_changes(self, tmp_path, repo, db):
+        for change, code in ((dict(allow_write=False), "READ_ONLY"), (dict(max_risk="L1"), "RISK_EXCEEDS"),
+                             (dict(tests=("tests/test_other.py",)), "REGISTRY_CHANGED")):
+            bot, tr, reg = _ux_bot(tmp_path, repo, db, files=self.HOME_FILES)
+            assert bot.handle_update(upd_msg("calc 덧셈 버그 고쳐줘")) == "text:suggest_scope"
+            tok = _af3_tok(tr.sent[-1], "ES")
+            reg.set(**change)
+            assert bot.handle_update(upd_raw(f"af3|ES|{tok}")) == f"callback:af3:rejected:{code}"
+            assert db.list_tasks() == [] and _af3_used(db, tok) is None
+
+    def test_confirm_rejects_relocked_preset_and_tampered_payload(self, tmp_path, repo, db):
+        bot, tr, reg = _ux_bot(tmp_path, repo, db, unlocked_presets={"kids"})
+        assert bot.handle_update(upd_msg("해열제 문구 고쳐줘")) == "text:suggest_scope"
+        tok = _af3_tok(tr.sent[-1], "ES")
+        bot2, _, _ = _ux_bot(tmp_path, repo, db, unlocked_presets={"yolo"})
+        assert bot2.handle_update(upd_raw(f"af3|ES|{tok}")) == "callback:af3:rejected:SCOPE_INVALID"
+        fp = registry_fingerprint(reg().get(DEFAULT_PROJECT_ID))
+        base = {"project_id": DEFAULT_PROJECT_ID, "risk_level": "L2", "allowed_paths": ["calc.py"],
+                "acceptance_tests": ["tests/test_calc.py"], "request": "calc 고쳐줘", "registry_fingerprint": fp,
+                "match_kind": "path", "alias": None}
+        forged = [
+            (dict(allowed_paths=["market_brief/core.py"]), "SCOPE_INVALID"),
+            (dict(allowed_paths=["reports/x.py"]), "SCOPE_INVALID"),
+            (dict(allowed_paths=[".env"]), "SCOPE_INVALID"),
+            (dict(allowed_paths=["../calc.py"]), "SCOPE_INVALID"),
+            (dict(allowed_paths=["telegram_bot_runner.py"]), "SCOPE_INVALID"),
+            (dict(allowed_paths=[f"m{i}.py" for i in range(MAX_SUGGESTED_PATHS + 1)]), "SCOPE_INVALID"),
+            (dict(acceptance_tests=[]), "SCOPE_CHANGED"),
+            (dict(risk_level="L3"), "BAD_PAYLOAD"),
+            (dict(request="x --tests=a.py"), "BAD_PAYLOAD"),
+            (dict(match_kind="other"), "BAD_PAYLOAD"),
+            (dict(project_id="nope"), "PROJECT_UNKNOWN"),
+            (dict(match_kind="preset", alias="kids", allowed_paths=["calc.py"]), "SCOPE_INVALID"),
+            (dict(registry_fingerprint="0" * 64), "REGISTRY_CHANGED"),
+        ]
+        for patch, code in forged:
+            tok = db.issue_af3_token("ES", ADMIN, ADMIN, dict(base, **patch))
+            assert bot2.handle_update(upd_raw(f"af3|ES|{tok}")) == f"callback:af3:rejected:{code}", patch
+        assert db.list_tasks() == []
+
+    def test_symlinked_suggestion_rejected(self, tmp_path, repo, db):
+        target = tmp_path / "outside.py"
+        target.write_text("x = 1\n", encoding="utf-8")
+        link = repo / "linked.py"
+        try:
+            link.symlink_to(target)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks unavailable")
+        bot, tr, _ = _ux_bot(tmp_path, repo, db, files=["linked.py"])
+        assert bot.handle_update(upd_msg("linked 고쳐줘")) == "text:no_focus" and db.list_tasks() == []
+
+    def test_read_only_focus_and_ask_untouched(self, tmp_path, repo, db):
+        bot, tr, reg = _ux_bot(tmp_path, repo, db, unlocked_presets={"kids"}, files=self.HOME_FILES)
+        reg.set(allow_write=False)
+        assert bot.handle_update(upd_msg("해열제 문구 고쳐줘")) == "text:no_focus"
+        assert bot.handle_update(upd_msg("calc 고쳐줘")) == "text:no_focus"
+        assert bot.handle_update(upd_msg("calc 는 어디에 있어?")).startswith("text:ask:queued:")
+        assert db.list_tasks() == []
+
+    def test_card_limits_long_request(self, tmp_path, repo, db):
+        bot, tr, _ = _ux_bot(tmp_path, repo, db, unlocked_presets={"travel"})
+        long_req = "항공 " + "가" * 670 + " 고쳐줘"  # close to the 2048-byte request cap
+        assert 2000 < len(long_req.encode("utf-8")) <= 2048
+        assert bot.handle_update(upd_msg(long_req)) == "text:suggest_scope"
+        card = tr.sent[-1]
+        assert "외 8개" in card["text"]  # travel has 13 paths; at most 5 are listed
+        _all_html_ok(tr)
+        r = bot.handle_update(upd_raw(f"af3|ES|{_af3_tok(card, 'ES')}"))
+        assert db.get_task(r.rsplit(":", 1)[1])["request"] == long_req

@@ -111,7 +111,12 @@ ACTION_TTL = 3600.0
 # `af3|<op>|<token>` one-time action tokens (hub pause/resume, task cancel, session kill).
 AF3_OP_RE = re.compile(r"^[A-Za-z0-9_]{1,8}$")
 AF3_TTL = 600.0
-MAX_AF3_PAYLOAD = 1024
+# Room for a bulk-discard snapshot / a scope-suggestion (ES) payload carrying a max-size (2048 UTF-8
+# bytes) request: ensure_ascii escapes Hangul to 6 chars, so the worst case is ~5.2 KB.
+MAX_AF3_PAYLOAD = 8192
+# Bulk discard (`af3|BK`): only these human-gated stop states may ever be swept, capped per batch.
+BULK_DISCARD_STATES = frozenset({"BLOCKED", "GUARDRAIL_BLOCKED"})
+MAX_BULK_DISCARD = 15
 # Non-terminal states without a running worker step: a cancel with no live lease ends them at once.
 CANCEL_DIRECT_STATES = frozenset(
     {"RECEIVED", "PREFLIGHTED", "CLASSIFIED", "PLANNING", "AUDITED", "PLAN_READY", "AWAITING_START_AUTH",
@@ -2430,6 +2435,43 @@ class CoordinatorDB:
                 raise ActionRejected("BAD_PAYLOAD")
             result = effect(c, payload) if effect is not None else None
             return payload, result
+
+    def bulk_discard_in_tx(self, c: sqlite3.Connection, items: Any, actor: str) -> list[str]:
+        """All-or-nothing discard of a rendered snapshot `[[task_id, state, state_version], ...]`.
+
+        Runs inside the caller's `BEGIN IMMEDIATE` tx (normally `consume_af3_token`'s). EVERY item
+        must still match its snapshot (state + version), be in BULK_DISCARD_STATES and hold no live
+        lease; otherwise ActionRejected("STALE_BATCH") rolls the whole batch back. Only the listed ids
+        are touched, so tasks blocked after the snapshot are never swept in. Each transition goes
+        through `_transition_in_tx` (events + outbox recorded). Returns the discarded ids.
+        """
+        if not isinstance(items, list) or not items or len(items) > MAX_BULK_DISCARD:
+            raise ActionRejected("BAD_PAYLOAD", "bulk discard batch is empty or too large")
+        if not isinstance(actor, str) or not actor.startswith("human"):
+            raise ActionRejected("BAD_ACTOR", "bulk discard requires a human actor")
+        parsed: list[tuple[str, str, int]] = []
+        for it in items:
+            if not isinstance(it, list) or len(it) != 3:
+                raise ActionRejected("BAD_PAYLOAD")
+            tid, st, ver = it
+            if (not isinstance(tid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", tid)
+                    or st not in BULK_DISCARD_STATES or not isinstance(ver, int) or isinstance(ver, bool)):
+                raise ActionRejected("BAD_PAYLOAD")
+            parsed.append((tid, st, ver))
+        if len({tid for tid, _, _ in parsed}) != len(parsed):
+            raise ActionRejected("BAD_PAYLOAD", "duplicate task id")
+        now = self.clock()
+        for tid, st, ver in parsed:  # verify the WHOLE batch before the first write
+            row = c.execute("SELECT state, state_version FROM tasks WHERE id=?", (tid,)).fetchone()
+            if row is None:
+                raise ActionRejected("STALE_BATCH", f"{tid} is missing")
+            if (row["state"], int(row["state_version"])) != (st, ver):
+                raise ActionRejected("STALE_BATCH", f"{tid} is now {row['state']} v{row['state_version']}")
+            if self._lease_active_in_tx(c, tid, now):
+                raise ActionRejected("STALE_BATCH", f"{tid} holds a live lease")
+        for tid, _, ver in parsed:
+            self._transition_in_tx(c, tid, ver, "DISCARDED", actor, "bulk discard via dev bot")
+        return [tid for tid, _, _ in parsed]
 
     def _lease_active_in_tx(self, c: sqlite3.Connection, task_id: str, now: float) -> bool:
         row = c.execute("SELECT expires_at FROM leases WHERE task_id=?", (task_id,)).fetchone()
