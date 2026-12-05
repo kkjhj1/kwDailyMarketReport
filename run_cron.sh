@@ -65,6 +65,12 @@ case "$TASK" in
         # 정시 윈도우(08:00 <= now < 08:15) 판정은 chungyak 서비스가 강제 — 윈도우 밖 보상 발송 금지 [PROD-LIVE]
         "$APP_DIR/venv/bin/python" chungyak_bot_runner.py --dispatch --confirm-live --trigger CRON_TICK >> "$LOG_FILE" 2>&1
         ;;
+    silver_weekly)
+        "$APP_DIR/venv/bin/python" silver_bot_runner.py --dispatch-weekly >> "$LOG_FILE" 2>&1
+        ;;
+    yolo_weekly)
+        "$APP_DIR/venv/bin/python" yolo_bot_runner.py --dispatch-weekly >> "$LOG_FILE" 2>&1
+        ;;
     *)
         echo "Unknown task: $TASK" >> "$LOG_FILE"
         exit 1

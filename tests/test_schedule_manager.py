@@ -116,7 +116,7 @@ class CronCompilerTests(unittest.TestCase):
         keys = list(TASK_CATALOG)
         self.assertEqual(keys.index("chungyak_collect"), keys.index("kids_dday") + 1)
         self.assertEqual(keys.index("chungyak_dispatch"), keys.index("chungyak_collect") + 1)
-        self.assertEqual(keys.index("market_auto"), keys.index("chungyak_dispatch") + 1)
+        self.assertEqual(keys.index("silver_weekly"), keys.index("chungyak_dispatch") + 1)
 
         script = (Path(__file__).resolve().parents[1] / "run_cron.sh").read_text(encoding="utf-8")
         self.assertIn("    chungyak_collect)", script)
@@ -124,6 +124,46 @@ class CronCompilerTests(unittest.TestCase):
         self.assertIn("    chungyak_dispatch)", script)
         self.assertIn("chungyak_bot_runner.py --dispatch --confirm-live --trigger CRON_TICK >>", script)
         self.assertLess(script.index("chungyak_dispatch)"), script.index("    *)"))
+
+    def test_silver_and_yolo_weekly_friday_defaults_and_run_cron_cases(self):
+        expected = {
+            "silver_weekly": ("silver_bot", ("18:00",), "0 18 * * 5", "silver_bot_runner.py --dispatch-weekly >>"),
+            "yolo_weekly": ("yolo_bot", ("12:00",), "0 12 * * 5", "yolo_bot_runner.py --dispatch-weekly >>"),
+        }
+        script = (Path(__file__).resolve().parents[1] / "run_cron.sh").read_text(encoding="utf-8")
+        for task_id, (bot_id, times, expr, cmd) in expected.items():
+            spec = TASK_CATALOG[task_id]
+            self.assertEqual(spec.bot_id, bot_id)
+            self.assertEqual(spec.days_mode, "CUSTOM")
+            self.assertEqual(spec.weekdays, (5,))  # cron Friday
+            self.assertEqual(spec.default_times, times)
+            self.assertEqual(spec.priority, 9)
+            self.assertTrue(spec.editable)
+            cfg = sm.default_config(spec, enabled=True)
+            self.assertEqual(sm.compile_cron_exprs(cfg), [expr])
+            self.assertEqual(
+                compile_cron_lines(task_id, cfg, APP_DIR), [f"{expr} {APP_DIR}/run_cron.sh {task_id}"]
+            )
+            self.assertIn(f"    {task_id})", script)
+            self.assertIn(cmd, script)
+            self.assertLess(script.index(f"    {task_id})"), script.index("    *)"))
+        # Wed 2026-11-11 -> next Friday 2026-11-13
+        self.assertEqual(next_runs_kst(["0 18 * * 5"], FIXED_NOW, 1), ["2026-11-13 (Fri) 18:00 KST"])
+        self.assertEqual(next_runs_kst(["0 12 * * 5"], FIXED_NOW, 1), ["2026-11-13 (Fri) 12:00 KST"])
+        keys = list(TASK_CATALOG)
+        self.assertEqual(keys.index("yolo_weekly"), keys.index("silver_weekly") + 1)
+        self.assertEqual(keys.index("market_auto"), keys.index("yolo_weekly") + 1)
+        # Managed block renders both in priority order (stable after chungyak_dispatch, before market_auto).
+        configs = {t: sm.default_config(TASK_CATALOG[t], enabled=True) for t in ("market_auto", "yolo_weekly", "silver_weekly", "chungyak_dispatch")}
+        block = sm.render_managed_block(configs, APP_DIR)
+        tasks_in_block = [ln.rsplit(" ", 1)[-1] for ln in block if "run_cron.sh" in ln and not ln.lstrip().startswith("#")]
+        self.assertEqual(tasks_in_block, ["chungyak_dispatch", "silver_weekly", "yolo_weekly", "market_auto", "market_auto"])
+        # Live import round-trip recognises the Friday lines as managed tasks.
+        parsed = parse_crontab("\n".join(block) + "\n")
+        self.assertEqual(parsed.state, "MANAGED")
+        imported = parsed.imported_configs()
+        self.assertEqual(imported["silver_weekly"]["weekdays"], [5])
+        self.assertEqual(imported["yolo_weekly"]["times_kst"], ["12:00"])
 
     def test_admission_policy_task_registered_and_run_cron_case(self):
         spec = TASK_CATALOG["admission_policy"]
@@ -294,6 +334,21 @@ class MigrationTests(_ManagerCase):
         self.assertEqual(res["status"], "APPLIED", res)
         self.assertFalse(res["executed_now"])
         self.assertIn(f"5 8 * * * {APP_DIR}/run_cron.sh chungyak_dispatch", self.driver.text.splitlines())
+
+    def test_silver_and_yolo_weekly_save_never_executes(self):
+        tasks = {task["task_id"]: task for task in self.mgr.get_overview()["tasks"]}
+        self.assertEqual(tasks["silver_weekly"]["default_weekdays"], [5])
+        self.assertEqual(tasks["yolo_weekly"]["default_times"], ["12:00"])
+        with patch.object(sm.subprocess, "run", side_effect=AssertionError("subprocess forbidden")):
+            res = self.mgr.apply("silver_weekly", _payload(["18:00"], "CUSTOM", [5]), confirm_migration=True)
+            self.assertEqual(res["status"], "APPLIED", res)
+            self.assertFalse(res["executed_now"])
+            res = self.mgr.apply("yolo_weekly", _payload(["12:00"], "CUSTOM", [5]))
+        self.assertEqual(res["status"], "APPLIED", res)
+        self.assertFalse(res["executed_now"])
+        lines = self.driver.text.splitlines()
+        self.assertIn(f"0 18 * * 5 {APP_DIR}/run_cron.sh silver_weekly", lines)
+        self.assertIn(f"0 12 * * 5 {APP_DIR}/run_cron.sh yolo_weekly", lines)
 
     def test_put_requires_confirm_migration(self):
         res = self.mgr.apply("travel_watches", _payload(["08:00", "13:00", "19:00"]))

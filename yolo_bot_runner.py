@@ -229,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--db-path",
-        default=os.environ.get("YOLO_DB_PATH", str(BASE_DIR / "yolo_bot.sqlite3")),
+        default=os.environ.get("YOLO_DB_PATH", str(BASE_DIR / "yolo_brief.sqlite3")),
         help="Path to SQLite database file (ignored in --demo)",
     )
     args = parser.parse_args(argv)
