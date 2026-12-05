@@ -7,14 +7,20 @@
 - The service key is read from env (`CHUNGYAK_API_KEY` -> `DATA_GO_KR_SERVICE_KEY`) and never logged.
 - 경쟁률 (ApplyhomeInfoCmpetRtSvc) is fetched once per batch and is Fail-Open: missing key / API error leaves
   `max_cmpet_rate=None, cmpet_summary=""`. These fields never enter `content_hash`.
+- 주택형별 상세 (`MDL_ENDPOINTS`) is fetched once per endpoint per batch (paginated, no N+1) and fills
+  `min_price_eok` (LTTOT_TOP_AMOUNT 만원 -> 억 Decimal) / `min_area_m2` / `max_area_m2` (HOUSE_TY, SUPLY_AR).
+  Fail-Open: a failing endpoint leaves the Detail values (normally None) so the DB keeps its stored price/area.
+  Price/area are outside `content_hash`. `parse_record()` / `sample_notices()` never touch the network.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 import json
 import logging
 import os
+import re
 from typing import Any, Callable, Iterable, Optional
 import urllib.parse
 import urllib.request
@@ -48,8 +54,84 @@ CMPET_ENDPOINTS: dict[str, str] = {
     "REMNDR": "getRemndrLttotPblancCmpet",
 }
 
+# 주택형별 상세 (분양가 LTTOT_TOP_AMOUNT 만원, 주택형 HOUSE_TY / 공급면적 SUPLY_AR) under the same API_BASE.
+# Fetched once per endpoint per `fetch()` batch (paginated, never per notice), joined by (HOUSE_MANAGE_NO, PBLANC_NO).
+MDL_ENDPOINTS: tuple[str, ...] = ("getAPTLttotPblancMdl", "getRemndrLttotPblancMdl")
+MANWON_PER_EOK = Decimal("10000")
+_LEADING_NUMBER_RE = re.compile(r"\s*(\d+(?:\.\d+)?)")
+
 FetchJson = Callable[[str, dict[str, Any]], dict[str, Any]]
 CmpetKey = tuple[str, str]
+
+
+@dataclass
+class MdlSummary:
+    """Per-notice aggregate of 주택형별 rows (Decimal only)."""
+
+    min_price_eok: Optional[Decimal] = None
+    min_area_m2: Optional[Decimal] = None
+    max_area_m2: Optional[Decimal] = None
+
+    def add(self, price: Optional[Decimal], area: Optional[Decimal]) -> None:
+        if price is not None and (self.min_price_eok is None or price < self.min_price_eok):
+            self.min_price_eok = price
+        if area is not None:
+            if self.min_area_m2 is None or area < self.min_area_m2:
+                self.min_area_m2 = area
+            if self.max_area_m2 is None or area > self.max_area_m2:
+                self.max_area_m2 = area
+
+    def merge(self, other: "MdlSummary") -> None:
+        self.add(other.min_price_eok, other.min_area_m2)
+        self.add(None, other.max_area_m2)
+
+
+def parse_mdl_price_eok(value: Any) -> Optional[Decimal]:
+    """LTTOT_TOP_AMOUNT (만원, "52,000" / " 52000 ") -> 억 Decimal. `<= 0`, "-", non-numeric, NaN/Inf -> None."""
+    if value is None or isinstance(value, bool):
+        return None
+    manwon = to_decimal(str(value).replace(" ", ""))
+    if manwon is None or manwon <= 0:
+        return None
+    return Decimal(str(manwon)) / MANWON_PER_EOK
+
+
+def _positive_decimal(text: str) -> Optional[Decimal]:
+    dec = to_decimal(text)
+    return dec if dec is not None and dec > 0 else None
+
+
+def parse_mdl_area(rec: dict[str, Any]) -> Optional[Decimal]:
+    """Leading number of HOUSE_TY ("055.0000A" -> 55.0000, "084.9903C" -> 84.9903); else SUPLY_AR. Positive only."""
+    house_ty = rec.get("HOUSE_TY")
+    if house_ty is not None and not isinstance(house_ty, bool):
+        m = _LEADING_NUMBER_RE.match(str(house_ty))
+        if m:
+            area = _positive_decimal(m.group(1))
+            if area is not None:
+                return area
+    suply = rec.get("SUPLY_AR")
+    if suply is None or isinstance(suply, bool):
+        return None
+    return _positive_decimal(str(suply))
+
+
+def build_mdl_index(records: Iterable[Any]) -> dict[CmpetKey, MdlSummary]:
+    """(HOUSE_MANAGE_NO, PBLANC_NO) -> MdlSummary. Rows without both keys are skipped (never keyed by name)."""
+    index: dict[CmpetKey, MdlSummary] = {}
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        manage_no = _s(rec, "HOUSE_MANAGE_NO")
+        pblanc_no = _s(rec, "PBLANC_NO")
+        if not manage_no or not pblanc_no:
+            continue
+        price = parse_mdl_price_eok(rec.get("LTTOT_TOP_AMOUNT"))
+        area = parse_mdl_area(rec)
+        if price is None and area is None:
+            continue
+        index.setdefault((manage_no, pblanc_no), MdlSummary()).add(price, area)
+    return index
 
 
 def get_service_key() -> str:
@@ -259,8 +341,15 @@ class ChungyakCollector:
         *,
         fetch_cmpet_json: Optional[FetchJson] = None,
         cmpet_per_page: int = 1000,
+        fetch_mdl_json: Optional[FetchJson] = None,
+        mdl_per_page: int = 1000,
+        mdl_max_pages: int = 30,
     ) -> None:
         self.fetch_json = fetch_json or default_fetch_json
+        # 주택형별 상세 shares API_BASE with the detail endpoints, so it defaults to the (possibly injected) fetch_json.
+        self.fetch_mdl_json = fetch_mdl_json or self.fetch_json
+        self.mdl_per_page = max(1, int(mdl_per_page))
+        self.mdl_max_pages = max(1, int(mdl_max_pages))
         # An injected `fetch_json` also serves the 경쟁률 endpoints (distinct endpoint names) unless a dedicated
         # fetcher is given, so a fake fetcher can never fall through to the real network.
         if fetch_cmpet_json is not None:
@@ -305,6 +394,66 @@ class ChungyakCollector:
             n.max_cmpet_rate = rate
             n.cmpet_summary = format_cmpet_summary(rate)
 
+    def _fetch_mdl_endpoint(self, endpoint: str, wanted: set[CmpetKey]) -> dict[CmpetKey, MdlSummary]:
+        """All pages of one Mdl endpoint (bounded by `mdl_max_pages`). Any error -> raises (caller Fail-Open drops
+        the whole endpoint so a partial page set never yields a wrong min/max)."""
+        index: dict[CmpetKey, MdlSummary] = {}
+        last_page_keys: set[CmpetKey] = set()
+        for page in range(1, self.mdl_max_pages + 1):
+            params: dict[str, Any] = {"page": page, "perPage": self.mdl_per_page, "returnType": "JSON"}
+            payload = self.fetch_mdl_json(endpoint, params)
+            if not isinstance(payload, dict):
+                raise ValueError("invalid payload")
+            rows = payload.get("data") or []
+            if not isinstance(rows, list):
+                raise ValueError("invalid data")
+            part = build_mdl_index(rows)
+            last_page_keys = set(part)
+            for key, summary in part.items():
+                if key in wanted:
+                    index.setdefault(key, MdlSummary()).merge(summary)
+            total = to_decimal(payload.get("totalCount"))
+            if len(rows) < self.mdl_per_page or (total is not None and page * self.mdl_per_page >= total):
+                return index
+        # Page cap hit with more rows remaining: a notice on the last page may continue on the next one, so its
+        # aggregate could be partial -> drop those keys (they keep Detail/DB values).
+        logger.warning("청약홈 주택형 %s 페이지 상한(%d) 도달: 일부 공고 분양가 보강 생략", endpoint, self.mdl_max_pages)
+        for key in last_page_keys:
+            index.pop(key, None)
+        return index
+
+    def fetch_mdl_index(self, wanted: Iterable[CmpetKey]) -> dict[CmpetKey, MdlSummary]:
+        """Batch 주택형별 상세 for `wanted` keys: one paginated pass per endpoint, independent of notice count.
+        Fail-Open: a failing endpoint contributes nothing (stored DB price/area are then preserved by upsert)."""
+        wanted_set = set(wanted)
+        index: dict[CmpetKey, MdlSummary] = {}
+        if not wanted_set:
+            return index
+        for endpoint in MDL_ENDPOINTS:
+            try:
+                part = self._fetch_mdl_endpoint(endpoint, wanted_set)
+            except Exception as exc:  # network / quota / bad JSON: Fail-Open, never crash the cron tick
+                logger.warning("청약홈 주택형 %s 수집 실패 (Fail-Open): %s", endpoint, type(exc).__name__)
+                continue
+            for key, summary in part.items():
+                index.setdefault(key, MdlSummary()).merge(summary)
+        return index
+
+    @staticmethod
+    def apply_mdl(notices: Iterable[ChungyakNotice], index: dict[CmpetKey, MdlSummary]) -> None:
+        """Overrides price/area only with values Mdl actually provided; otherwise keeps the Detail values (usually
+        None -> upsert preserves the stored DB values). content_hash is unaffected (price/area are outside it)."""
+        for n in notices:
+            summary = index.get((n.house_manage_no, n.pblanc_no))
+            if summary is None:
+                continue
+            if summary.min_price_eok is not None:
+                n.min_price_eok = summary.min_price_eok
+            if summary.min_area_m2 is not None:
+                n.min_area_m2 = summary.min_area_m2
+            if summary.max_area_m2 is not None:
+                n.max_area_m2 = summary.max_area_m2
+
     def sources(self, include_officetel: bool = False) -> list[str]:
         base = ["APT", "REMNDR", "OPT"]
         return base + (["URBTY_OFCTL"] if include_officetel else [])
@@ -327,6 +476,12 @@ class ChungyakCollector:
                 if notice is not None:
                     notices.append(notice)
         if notices:
+            try:
+                mdl_index = self.fetch_mdl_index((n.house_manage_no, n.pblanc_no) for n in notices)
+            except Exception as exc:  # defensive: Mdl enrichment must never block notice collection
+                logger.warning("청약홈 주택형 처리 실패 (Fail-Open): %s", type(exc).__name__)
+                mdl_index = {}
+            self.apply_mdl(notices, mdl_index)
             try:
                 index = self.fetch_competition_index()
             except Exception as exc:  # defensive: competition data must never block notice collection

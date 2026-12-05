@@ -286,7 +286,9 @@ class ChungyakNotice:
     def hash_payload(self) -> dict[str, Any]:
         """Canonical, deterministic subset used for amendment (정정공고) detection.
 
-        Never add `max_cmpet_rate` / `cmpet_summary` / `move_in_ym` here (volatile / additive sidecar data)."""
+        Never add `max_cmpet_rate` / `cmpet_summary` / `move_in_ym` here (volatile / additive sidecar data).
+        `min_price_eok` / `min_area_m2` / `max_area_m2` are enrichment from the 주택형별 상세(Mdl) batch and are
+        likewise EXCLUDED, so Mdl backfills / Mdl outages never produce false AMENDED alerts."""
         return {
             "notice_type": self.notice_type.value,
             "house_type": self.house_type.value,
@@ -300,16 +302,45 @@ class ChungyakNotice:
             "receipt_end": self.receipt_end.isoformat() if self.receipt_end else None,
             "winner_date": self.winner_date.isoformat() if self.winner_date else None,
             "homepage_url": self.homepage_url.strip(),
-            "min_area_m2": decimal_text(self.min_area_m2),
-            "max_area_m2": decimal_text(self.max_area_m2),
-            "min_price_eok": decimal_text(self.min_price_eok),
             "is_regulated": self.is_regulated,
             "special_supply_types": sorted(set(self.special_supply_types)),
         }
 
-    def compute_content_hash(self) -> str:
-        canonical = json.dumps(self.hash_payload(), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    @staticmethod
+    def _digest(payload: dict[str, Any]) -> str:
+        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def legacy_hash_payload(
+        self,
+        *,
+        min_price_eok: Optional[Decimal] = None,
+        min_area_m2: Optional[Decimal] = None,
+        max_area_m2: Optional[Decimal] = None,
+    ) -> dict[str, Any]:
+        """Pre-Mdl hash payload (included price/area). Used only to recognise rows stored with the old hash.
+
+        The price/area values are supplied by the caller (normally the values stored alongside the old hash)."""
+        return {
+            **self.hash_payload(),
+            "min_area_m2": decimal_text(min_area_m2),
+            "max_area_m2": decimal_text(max_area_m2),
+            "min_price_eok": decimal_text(min_price_eok),
+        }
+
+    def compute_legacy_hash(
+        self,
+        *,
+        min_price_eok: Optional[Decimal] = None,
+        min_area_m2: Optional[Decimal] = None,
+        max_area_m2: Optional[Decimal] = None,
+    ) -> str:
+        return self._digest(self.legacy_hash_payload(
+            min_price_eok=min_price_eok, min_area_m2=min_area_m2, max_area_m2=max_area_m2,
+        ))
+
+    def compute_content_hash(self) -> str:
+        return self._digest(self.hash_payload())
 
     def ensure_hash(self) -> "ChungyakNotice":
         self.content_hash = self.compute_content_hash()
