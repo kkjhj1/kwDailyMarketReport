@@ -9,7 +9,7 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Any, Callable, Iterable, Mapping, Optional
 from urllib.parse import quote, urlsplit
@@ -21,7 +21,8 @@ from kids_compass.models import AgeGroup, BookingEvent, ExperienceCategory, Expe
 
 SEOUL_OPENAPI = "SEOUL_OPENAPI"
 KCISA_OPENAPI = "KCISA_OPENAPI"
-MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+SEOUL_PAGE_SIZE = 200
 DEFAULT_TIMEOUT = 10
 DEFAULT_MAX_PAGES = 5
 
@@ -30,8 +31,7 @@ SEOUL_ENDPOINTS = (
     "http://openapi.seoul.go.kr:8088/{key}/json/ListPublicReservationEducation/{start}/{end}/",
 )
 KCISA_ENDPOINTS = (
-    "https://apis.data.go.kr/B553457/period2/getList?serviceKey={key}&pageNo={page}&numOfRows=100&resultType=json",
-    "https://apis.data.go.kr/B553457/area2/getList?serviceKey={key}&pageNo={page}&numOfRows=100&resultType=json",
+    "https://apis.data.go.kr/B553457/cultureinfo/period2?serviceKey={key}&pageNo={page}&numOfRows=100&from={from_ymd}&to={to_ymd}",
 )
 
 _BLACKLIST = (
@@ -230,7 +230,7 @@ def _xml_to_record(element: ET.Element) -> dict[str, str]:
 
 def _parse_payload(payload: bytes) -> list[dict[str, Any]]:
     if len(payload) > MAX_RESPONSE_BYTES:
-        raise ValueError("OpenAPI response exceeds 2MB")
+        raise ValueError("OpenAPI response exceeds 4MB")
     stripped = payload.lstrip()
     if stripped.startswith(b"<"):
         root = ET.fromstring(payload)
@@ -339,15 +339,20 @@ class OpenAPICollector:
         all_rows: list[dict[str, Any]] = []
         complete = True
         errors: list[str] = []
+        if source == KCISA_OPENAPI:
+            today = datetime.now().date()
+            from_ymd = today.strftime("%Y%m%d")
+            to_ymd = (today + timedelta(days=60)).strftime("%Y%m%d")
         for template in templates:
             endpoint_rows: list[dict[str, Any]] = []
             endpoint_ok = False
             for page in range(1, self.max_pages + 1):
                 if source == SEOUL_OPENAPI:
-                    start, end = (page - 1) * 1000 + 1, page * 1000
+                    start, end = (page - 1) * SEOUL_PAGE_SIZE + 1, page * SEOUL_PAGE_SIZE
                     url = template.format(key=quote(key, safe=""), start=start, end=end)
                 else:
-                    url = template.format(key=quote(key, safe=""), page=page)
+                    encoded_key = key if "%" in key else quote(key, safe="")
+                    url = template.format(key=encoded_key, page=page, from_ymd=from_ymd, to_ymd=to_ymd)
                 try:
                     rows = _parse_payload(self._request(url))
                     endpoint_ok = True
@@ -356,7 +361,7 @@ class OpenAPICollector:
                     errors.append(_safe_error(exc))
                     break
                 endpoint_rows.extend(rows)
-                if not rows or len(rows) < (1000 if source == SEOUL_OPENAPI else 100):
+                if not rows or len(rows) < (SEOUL_PAGE_SIZE if source == SEOUL_OPENAPI else 100):
                     break
             if endpoint_ok:
                 all_rows.extend(endpoint_rows)
