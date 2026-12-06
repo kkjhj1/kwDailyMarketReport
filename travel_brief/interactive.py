@@ -689,7 +689,7 @@ class TravelInteractiveHandler:
                 ],
         ]
         if scope != "ALL":
-            rows[1].append({"text": "🛂 공항·경보·날씨", "callback_data": f"trv:c:info:{scope}"})
+            rows.insert(1, [{"text": "🛂 공항·경보·날씨", "callback_data": f"trv:c:info:{scope}"}])
         rows.extend([
             [{"text": "🔍 권역·도시", "callback_data": "trv:c:guide"}, {"text": NAV_HOME, "callback_data": "trv:m:home"}],
             [{"text": "📊 6개월 특가 웹 리포트 ↗", "url": self.report_url}],
@@ -891,10 +891,10 @@ class TravelInteractiveHandler:
         buttons = [city_btn(c) for c in chunk]
         rows: list[list[dict[str, Any]]] = _adaptive_button_rows(buttons, CITY_PAGE_COLS)
         if mode == "s" and chunk:
-            rows.append([
+            rows.extend(_adaptive_button_rows([
                 {"text": f"🛂 {self.catalog.get(c).meta.name if self.catalog.get(c) else c}", "callback_data": f"trv:c:info:{c}"}
                 for c in chunk[:3]
-            ])
+            ], 2))
         page_cb = (lambda p: f"trv:srg:{region}:{p}") if mode == "s" else (lambda p: f"trv:w:rg:{region}:{p}")
         nav: list[dict[str, Any]] = []
         if page > 0:

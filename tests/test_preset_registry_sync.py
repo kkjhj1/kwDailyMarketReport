@@ -15,6 +15,7 @@ _PACKAGE_TO_PRESET = {
     "travel_brief": "travel",
     "chungyak_brief": "chungyak",
     "admission_brief": "admission",
+    "silver_care": "silver",
 }
 
 _BOT_ID_TO_PRESET = {
@@ -23,12 +24,12 @@ _BOT_ID_TO_PRESET = {
     "kids_bot": "kids",
     "chungyak_bot": "chungyak",
     "admission_bot": "admission",
+    "silver_bot": "silver",
 }
 
 # Product presets with no SCHEMA_SOURCES / ADMIN_SYNC_REGISTRY footprint, each with a justification.
 _DOCUMENTED_EXCEPTIONS = {
     "portal": "portal_hub UI hub (menu/subscription routing); owns no bot DB tables of its own",
-    "silver": "silver_care (not yet in SCHEMA_SOURCES / ADMIN_SYNC_REGISTRY; tracked in USER_CONTEXT_REGISTRY)",
     "yolo": "yolo_brief (not yet in SCHEMA_SOURCES / ADMIN_SYNC_REGISTRY; tracked in USER_CONTEXT_REGISTRY)",
 }
 

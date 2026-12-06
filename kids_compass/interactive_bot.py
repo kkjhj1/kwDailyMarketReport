@@ -764,11 +764,10 @@ def dispatch_due_dose_timers(
     for uid, group in grouped.items():
         named_timers = [(child_name, timer) for timer, child_name in group]
         text = format_multi_dose_timers_push_html(named_timers)
-        rows = [
-            [_btn(f"✅ {child_name} 열 내렸어요", cb("fvr", "tc", timer.child_id)),
-             _btn("🌙 달빛병원", cb("hsp"))]
-            for timer, child_name in group
-        ]
+        rows = []
+        for timer, child_name in group:
+            rows.append([_btn(f"✅ {child_name} 열 내렸어요", cb("fvr", "tc", timer.child_id))])
+            rows.append([_btn("🌙 달빛병원", cb("hsp"))])
         status, error = "SENT", None
         try:
             channel.send_message(uid, text, reply_markup=_kb(rows))

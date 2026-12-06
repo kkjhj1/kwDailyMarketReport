@@ -32,7 +32,7 @@ def test_no_key_does_not_call_network_or_write_db():
     db = KidsCompassDatabase(":memory:")
     calls = []
     before = db.conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-    result = OpenAPICollector(db, opener=lambda *args, **kwargs: calls.append(args)).collect_all()
+    result = OpenAPICollector(db, opener=lambda *args, **kwargs: calls.append(args), environ={}).collect_all()
     after = db.conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
     assert result[SEOUL_OPENAPI]["status"] == "SKIPPED_NO_KEY"
     assert result[KCISA_OPENAPI]["status"] == "SKIPPED_NO_KEY"

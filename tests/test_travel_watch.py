@@ -381,7 +381,7 @@ def test_alert_card_escaped_short_and_callbacks():
     for code, include_list in (("CTS", False), ("CTS", True), ("@JP", False), ("@JP", True)):
         k = build_watch_alert_keyboard(code, mk_deal(code="CTS", price=300_000), include_list=include_list)
         buttons = [b for row in k["inline_keyboard"] for b in row]
-        assert {"text": "✅ 예약완료·알림끄기", "callback_data": f"trv:w:x:{code}"} in buttons
+        assert {"text": "✅ 예약완료", "callback_data": f"trv:w:x:{code}"} in buttons
         assert {"text": "⏸️ 잠시 중지", "callback_data": f"trv:w:pw:{code}"} in buttons
         assert all(len(cb.encode("utf-8")) <= 64 for cb in all_callbacks(k))
         assert not any("알림 끄기" in b["text"] for b in buttons)
@@ -1957,9 +1957,15 @@ def test_onboarding_card_introduces_both_tracks(handler):
 # ----------------------------------------------------------------------
 def test_slim_result_keyboard_four_rows_preserves_contract(handler, mem_db):
     for scope, chat in (("ALL", None), ("ALL", "c1"), ("FUK", "c1"), ("CTS", "c1")):
-        rows = handler.build_inline_keyboard(scope, chat_id=chat)["inline_keyboard"]
-        assert len(rows) == 4
+        kb = handler.build_inline_keyboard(scope, chat_id=chat)
+        rows = kb["inline_keyboard"]
+        has_info = any(cb.startswith("trv:c:info:") for cb in all_callbacks(kb))
+        assert has_info == (scope != "ALL")
+        assert len(rows) == (5 if has_info else 4)
         assert rows[0] == [{"text": "🔄 최신 특가 새로고침", "callback_data": f"trv:r:{scope}"}]
+        if has_info:
+            # dedicated 1-column row right below refresh (keeps the 360px row width <= 30u)
+            assert rows[1] == [{"text": "🛂 공항·경보·날씨", "callback_data": f"trv:c:info:{scope}"}]
         assert rows[-3][1] == {"text": "⚙️ 정기발송 설정", "callback_data": "trv:m:settings"}
         assert rows[-2] == [{"text": "🔍 권역·도시", "callback_data": "trv:c:guide"},
                             {"text": "🏠 홈", "callback_data": "trv:m:home"}]
