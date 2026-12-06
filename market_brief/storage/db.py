@@ -2695,6 +2695,111 @@ class MarketBriefDatabase:
 
     _CHUNGYAK_ACCOUNT_TYPES = ("COMPREHENSIVE", "SAVINGS", "DEPOSIT", "INSTALLMENT")
 
+    # -------------------------------------------------------------------------
+    # SilverCare (sidecar `silver_care.sqlite3`) — read-only overview. Never instantiates SilverCareDatabase
+    # (that would CREATE/ALTER tables). Missing file / table / column -> zero counts, never an error. No chat ids.
+    # -------------------------------------------------------------------------
+    SILVER_DB_FILE = "silver_care.sqlite3"
+
+    def get_silver_overview(self, recent_limit: int = 10) -> dict[str, Any]:
+        recent_limit = max(1, min(int(recent_limit or 10), 50))
+        out: dict[str, Any] = {
+            "available": False,
+            "benefits": {"active": 0, "curated": 0, "gov24": 0, "review_required": 0, "duplicate": 0},
+            "parents": {"total": 0, "age_only": 0, "regional": 0, "with_birth_month": 0, "chats": 0},
+            "missions": {},
+            "bookmarks": 0,
+            "exclusions": {"total": 0, "by_reason": {}},
+            "events": {"pending": 0, "dispatched": 0, "by_type": {}},
+            "dispatch": [],
+            "latest_sync": None,
+            "recent_gov24": [],
+        }
+        conn = self._open_readonly_sidecar(self.SILVER_DB_FILE)
+        if conn is None:
+            return out
+        try:
+            out["available"] = True
+            if self._table_exists(conn, "silver_benefits"):
+                cols = self._table_columns(conn, "silver_benefits")
+                b = out["benefits"]
+                b["active"] = conn.execute("SELECT COUNT(*) FROM silver_benefits WHERE is_active = 1").fetchone()[0]
+                if "source" in cols:
+                    for src, key in (("CURATED", "curated"), ("GOV24_API", "gov24")):
+                        b[key] = conn.execute(
+                            "SELECT COUNT(*) FROM silver_benefits WHERE is_active = 1 AND source = ?", (src,)
+                        ).fetchone()[0]
+                    rows = conn.execute(
+                        "SELECT id, title, region_code, jurisdiction_type, application_end, deadline_confidence, "
+                        "review_status, is_active, first_seen_at FROM silver_benefits WHERE source = 'GOV24_API' "
+                        "ORDER BY first_seen_at DESC, id DESC LIMIT ?", (recent_limit,)
+                    ).fetchall()
+                    out["recent_gov24"] = [dict(r) for r in rows]
+                else:
+                    b["curated"] = b["active"]
+                if "review_status" in cols:
+                    for st, key in (("REVIEW_REQUIRED", "review_required"), ("DUPLICATE", "duplicate")):
+                        b[key] = conn.execute(
+                            "SELECT COUNT(*) FROM silver_benefits WHERE review_status = ?", (st,)
+                        ).fetchone()[0]
+            if self._table_exists(conn, "silver_parents"):
+                cols = self._table_columns(conn, "silver_parents")
+                p = out["parents"]
+                p["total"] = conn.execute("SELECT COUNT(*) FROM silver_parents").fetchone()[0]
+                p["chats"] = conn.execute("SELECT COUNT(DISTINCT chat_id) FROM silver_parents").fetchone()[0]
+                p["age_only"] = conn.execute(
+                    "SELECT COUNT(*) FROM silver_parents WHERE alias = '' AND sido_code = 'ALL'"
+                ).fetchone()[0]
+                p["regional"] = conn.execute(
+                    "SELECT COUNT(*) FROM silver_parents WHERE alias = '' AND sido_code != 'ALL'"
+                ).fetchone()[0]
+                if "birth_month" in cols:
+                    p["with_birth_month"] = conn.execute(
+                        "SELECT COUNT(*) FROM silver_parents WHERE birth_month BETWEEN 1 AND 12"
+                    ).fetchone()[0]
+            if self._table_exists(conn, "silver_missions"):
+                out["missions"] = {
+                    str(r[0]): r[1] for r in conn.execute(
+                        "SELECT status, COUNT(*) FROM silver_missions GROUP BY status ORDER BY status"
+                    ).fetchall()
+                }
+            if self._table_exists(conn, "silver_bookmarks"):
+                out["bookmarks"] = conn.execute("SELECT COUNT(*) FROM silver_bookmarks").fetchone()[0]
+            if self._table_exists(conn, "silver_benefit_exclusions"):
+                by_reason = {
+                    str(r[0]): r[1] for r in conn.execute(
+                        "SELECT reason_code, COUNT(*) FROM silver_benefit_exclusions GROUP BY reason_code"
+                    ).fetchall()
+                }
+                out["exclusions"] = {"total": sum(by_reason.values()), "by_reason": by_reason}
+            if self._table_exists(conn, "silver_notification_events"):
+                ev = out["events"]
+                for status, key in (("PENDING", "pending"), ("DISPATCHED", "dispatched")):
+                    ev[key] = conn.execute(
+                        "SELECT COUNT(*) FROM silver_notification_events WHERE status = ?", (status,)
+                    ).fetchone()[0]
+                ev["by_type"] = {
+                    str(r[0]): r[1] for r in conn.execute(
+                        "SELECT event_type, COUNT(*) FROM silver_notification_events GROUP BY event_type"
+                    ).fetchall()
+                }
+            if self._table_exists(conn, "silver_dispatch_log"):
+                rows = conn.execute(
+                    "SELECT dispatch_key, MAX(sent_at) AS last_sent_at, COUNT(*) AS total, "
+                    "SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END) AS success "
+                    "FROM silver_dispatch_log GROUP BY dispatch_key ORDER BY last_sent_at DESC LIMIT ?",
+                    (recent_limit,),
+                ).fetchall()
+                out["dispatch"] = [dict(r) for r in rows]
+            if self._table_exists(conn, "silver_gov24_sync_runs"):
+                row = conn.execute("SELECT * FROM silver_gov24_sync_runs ORDER BY id DESC LIMIT 1").fetchone()
+                out["latest_sync"] = dict(row) if row else None
+        except sqlite3.Error:
+            return {**out, "available": False}
+        finally:
+            conn.close()
+        return out
+
     @classmethod
     def _chungyak_profile_ext(cls, r: dict[str, Any]) -> dict[str, Any]:
         """맞춤 프로필 확장 컬럼 (old sidecar without the columns -> None). Invalid values -> None."""

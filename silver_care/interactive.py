@@ -3,6 +3,8 @@
 Flow: 메인 메뉴 ➔ [1-클릭] 연령대 (만 65세 이상 / 만 60~64세) — 호칭·지역 설문 없음
       ➔ 자녀 대리신청 1순위 미션 카드 (최대 5개 순환)
          ➔ 대리신청 키트 / 통화 대본 / 안심 카톡 / 진행 상태
+         ➔ [✖ 해당없음 · 다시 안 보기] 영구 제외 (SC:exc) → 다음 미션
+         ➔ [📍 우리 지역 공고도 받기] 시·도(SC:lset) → 생월(SC:bmth) → 출생연도(SC:byr) → 지자체 공고·연령 알림
       ➔ [📚 전체 혜택 목록] 후보 리스트 ➔ 혜택 상세 ➔ 통화 대본 / 카톡 전송문 / 찜하기
 
 [TG-04] callback_data = 'SC:<action>[:<args>]' (ASCII, <= 64 bytes). answerCallbackQuery is always
@@ -40,12 +42,14 @@ from silver_care.matching import BASIC_PENSION_ID, MAX_MISSIONS, rank_missions
 from silver_care.models import (
     AGE_BAND_PROBE_AGE,
     SIDO_NAMES,
+    ExclusionReason,
     LivingType,
     MissionStatus,
     ParentProfile,
     age_band_birth_year,
     age_band_of,
     normalize_sido_code,
+    sido_name,
 )
 from silver_care.storage.db import SilverCareDatabase
 
@@ -157,6 +161,10 @@ def build_list_keyboard(parent: ParentProfile, matches: list, page: int) -> dict
     return _kb(rows)
 
 
+EXCLUDE_LABEL = "✖ 해당없음 · 다시 안 보기"
+LOCAL_UPGRADE_LABEL = "📍 우리 지역 공고도 받기"
+
+
 def build_detail_keyboard(
     pid: int, bid: int, page: int, bookmarked: bool, report_url: str = ""
 ) -> dict[str, Any]:
@@ -165,11 +173,14 @@ def build_detail_keyboard(
         [_btn("📞 통화 대본", cb("t", pid, bid, page)), _btn("💌 카톡 전송문", cb("k", pid, bid, page))],
         [{"text": "📊 부모님 복지 상세 리포트 ↗", "url": url}],
         [_btn("⭐ 찜 해제" if bookmarked else "⭐ 찜하기", cb("b", pid, bid, page))],
+        [_btn(EXCLUDE_LABEL, cb("exc", pid, bid, page))],
         [_btn("◀ 목록", cb("all", pid, page)), _btn(NAV_HOME, cb("m"))],
     ])
 
 
-def build_mission_keyboard(pid: int, bid: int, index: int, total: int, report_url: str = "") -> dict[str, Any]:
+def build_mission_keyboard(
+    pid: int, bid: int, index: int, total: int, report_url: str = "", age_only: bool = False
+) -> dict[str, Any]:
     rows = [
         [_btn("🎒 대리신청 준비물", cb("prx", pid, bid))],
         [{"text": "📊 상세 웹 리포트 ↗", "url": report_url or DEFAULT_REPORT_URL}],
@@ -178,11 +189,39 @@ def build_mission_keyboard(pid: int, bid: int, index: int, total: int, report_ur
     ]
     if bid == BASIC_PENSION_ID:
         rows.append([_btn("✔ 이미 기초연금 받으심 (건너뛰기)", cb("skp", pid, bid))])
+    rows.append([_btn(EXCLUDE_LABEL, cb("exc", pid, bid))])
     if total > 1:
         nxt = (index + 1) % total
         rows.append([_btn(f"▶ 다음 추천 ({nxt + 1}/{total})", cb("nxt", pid, bid, nxt))])
     rows.append([_btn("📚 전체 혜택 목록", cb("all", pid, 0))])
+    if age_only:
+        rows.append([_btn(LOCAL_UPGRADE_LABEL, cb("loc", pid))])
     rows.append([_btn("🔄 연령대 다시 선택", cb("m"))])
+    return _kb(rows)
+
+
+def build_region_upgrade_keyboard(pid: int) -> dict[str, Any]:
+    rows = _chunks([_btn(name, cb("lset", pid, code)) for code, name in SIDO_NAMES.items()], 3)
+    rows.append([_btn("◀ 미션 카드", cb("L", pid, 0))])
+    return _kb(rows)
+
+
+def build_birth_month_keyboard(pid: int) -> dict[str, Any]:
+    rows = _chunks([_btn(f"{m}월", cb("bmth", pid, m)) for m in range(1, 13)], 4)
+    rows.append([_btn("⏭ 건너뛰기", cb("bmth", pid, 0))])
+    return _kb(rows)
+
+
+def birth_year_choices(band: int, year: int) -> list[int]:
+    """연령대 기준선 안의 실제 출생연도 후보 (60대 초반: 5개 / 65세+: 만 65~90세)."""
+    if band == 60:
+        return list(range(year - 64, year - 59))
+    return list(range(year - 90, year - 64))
+
+
+def build_birth_year_keyboard(pid: int, band: int, year: int) -> dict[str, Any]:
+    rows = _chunks([_btn(str(y), cb("byr", pid, y)) for y in birth_year_choices(band, year)], 5)
+    rows.append([_btn("⏭ 건너뛰기 (생일 알림 끔)", cb("byr", pid, 0))])
     return _kb(rows)
 
 
@@ -257,6 +296,7 @@ class SilverCareInteractiveBot:
         return {
             "b": "⭐ 찜 목록을 업데이트했어요", "xy": "🗑 삭제했어요", "wk": "🔔 알림 설정을 바꿨어요",
             "mss": "📌 진행 상태를 저장했어요", "skp": "✔ 이미 받는 혜택으로 저장했어요",
+            "exc": "✖ 다시 추천하지 않을게요", "byr": "📍 지역 맞춤 알림을 켰어요",
         }.get(action, "")
 
     def _handle_callback(self, cq: dict[str, Any]) -> None:
@@ -309,6 +349,17 @@ class SilverCareInteractiveBot:
             self._save_mission_status(chat_id, mid, pid, bid, status)
         elif action == "skp":
             self._skip_received(chat_id, mid, int(args[0]), int(args[1]))
+        elif action == "exc":
+            page = int(args[2]) if len(args) > 2 else None
+            self._exclude_benefit(chat_id, mid, int(args[0]), int(args[1]), page)
+        elif action == "loc":
+            self._show_region_upgrade(chat_id, mid, int(args[0]))
+        elif action == "lset":
+            self._set_upgrade_region(chat_id, mid, int(args[0]), args[1])
+        elif action == "bmth":
+            self._set_birth_month(chat_id, mid, int(args[0]), int(args[1]))
+        elif action == "byr":
+            self._set_birth_year(chat_id, mid, int(args[0]), int(args[1]))
         elif action == "prx" or (action in ("t", "k") and len(args) == 2):
             # 2-arg t/k come from the mission card → back button returns to the mission card
             self._show_mission_tool(chat_id, mid, action, int(args[0]), int(args[1]))
@@ -340,9 +391,12 @@ class SilverCareInteractiveBot:
             raise ValueError(band)
         year = self.ref_year or date.today().year
         self.db.clear_draft(chat_id)
+        # 호칭 없는 프로필(1-클릭, 지역 승격 포함)을 재사용 → 승격한 지역·생일 정보 유지
         existing = [
-            p for p in self.db.list_parents(chat_id) if p.is_age_only and age_band_of(p.age_in(year)) == band
+            p for p in self.db.list_parents(chat_id)
+            if p.is_alias_less and age_band_of(p.age_in(year)) == band
         ]
+        existing.sort(key=lambda p: p.is_age_only)  # 지역 승격 프로필 우선
         if existing:
             pid = existing[0].id
         else:
@@ -417,7 +471,7 @@ class SilverCareInteractiveBot:
         if parent is None:
             self._show_menu(chat_id, mid)
             return
-        matches = self.db.match_for_parent(parent, self.ref_year)
+        matches = self.db.match_for_parent(parent, self.ref_year, apply_exclusions=True)
         page, _, _ = page_bounds(len(matches), page)  # clamp stale pager buttons
         self._safe_edit_or_send(
             chat_id, mid, format_candidate_list(parent, matches, page, self.ref_year),
@@ -429,8 +483,9 @@ class SilverCareInteractiveBot:
         return {m.benefit_id for m in self.db.list_missions(chat_id, pid) if m.status in _COMPLETED_STATUSES}
 
     def _ranked_missions(self, chat_id: int, parent: ParentProfile) -> tuple[list, list, set[int]]:
-        """Returns (matches, missions, completed_ids) — missions put unfinished ones first."""
-        matches = self.db.match_for_parent(parent, self.ref_year)
+        """Returns (matches, missions, completed_ids) — missions put unfinished ones first.
+        영구 제외(해당없음) 혜택은 matches·missions 모두에서 빠진다."""
+        matches = self.db.match_for_parent(parent, self.ref_year, apply_exclusions=True)
         completed = self._completed_ids(chat_id, parent.id)
         return matches, rank_missions(matches, parent, MAX_MISSIONS, completed), completed
 
@@ -485,6 +540,104 @@ class SilverCareInteractiveBot:
         )
         self._advance_after_completion(chat_id, mid, parent, pos, notice)
 
+    def _exclude_benefit(self, chat_id: int, mid: Optional[int], pid: int, bid: int, page: Optional[int]) -> None:
+        """[✖ 해당없음 · 다시 안 보기] → NOT_ELIGIBLE 영구 제외 후 다음 미션(미션 카드) / 목록(상세 카드)."""
+        parent = self.db.get_parent(pid, chat_id)
+        benefit = self.db.get_benefit(bid)
+        if parent is None or benefit is None:
+            self._show_menu(chat_id, mid)
+            return
+        pos = self._mission_position(chat_id, parent, bid)
+        self.db.add_exclusion(chat_id, pid, bid, ExclusionReason.NOT_ELIGIBLE.value)
+        if page is not None:
+            self._show_list(chat_id, mid, pid, page)
+            return
+        notice = f"✖ <b>{esc(benefit.title)}</b>{_josa(benefit.title, '은', '는')} 다시 추천하지 않을게요."
+        self._advance_after_completion(chat_id, mid, parent, pos, notice)
+
+    # ---------- 📍 우리 지역 공고도 받기 (1-클릭 → 지역 승격) ----------
+    def _upgradable_parent(self, chat_id: int, pid: int) -> Optional[ParentProfile]:
+        """호칭 없는(1-클릭 출발) 본인 소유 프로필만 승격 대상. 위저드 프로필은 변경하지 않는다."""
+        parent = self.db.get_parent(pid, chat_id)
+        return parent if parent is not None and parent.is_alias_less else None
+
+    def _show_region_upgrade(self, chat_id: int, mid: Optional[int], pid: int) -> None:
+        parent = self._upgradable_parent(chat_id, pid)
+        if parent is None:
+            self._show_menu(chat_id, mid)
+            return
+        text = "\n".join([
+            "📍 <b>우리 지역 공고도 받기</b>",
+            "부모님이 사시는 시·도를 고르시면 지자체 복지 공고까지 함께 찾아드려요.",
+            "<i>시·군·구·주소는 묻지 않아요.</i>",
+        ])
+        self._safe_edit_or_send(chat_id, mid, text, build_region_upgrade_keyboard(pid))
+
+    def _set_upgrade_region(self, chat_id: int, mid: Optional[int], pid: int, code: str) -> None:
+        parent = self._upgradable_parent(chat_id, pid)
+        code = normalize_sido_code(code)
+        if code not in SIDO_NAMES:
+            raise ValueError(code)
+        if parent is None:
+            self._show_menu(chat_id, mid)
+            return
+        parent.sido_code = code
+        self.db.save_parent(parent)
+        text = "\n".join([
+            f"✅ 📍 <b>{esc(sido_name(code))}</b> 지역 공고도 함께 찾아드릴게요.",
+            "",
+            "🎂 <b>부모님 생신이 몇 월인가요?</b> (선택)",
+            "만 60·65·70·75·80세가 되시는 달에 새로 받을 수 있는 혜택을 알려드려요.",
+        ])
+        self._safe_edit_or_send(chat_id, mid, text, build_birth_month_keyboard(pid))
+
+    def _set_birth_month(self, chat_id: int, mid: Optional[int], pid: int, month: int) -> None:
+        if not 0 <= month <= 12:
+            raise ValueError(month)
+        parent = self._upgradable_parent(chat_id, pid)
+        if parent is None or parent.is_age_only:
+            self._show_menu(chat_id, mid)
+            return
+        if month == 0:
+            parent.birth_month = 0
+            self.db.save_parent(parent)
+            self._show_mission(chat_id, mid, pid, 0, status_notice=self._upgrade_notice(parent))
+            return
+        parent.birth_month = month
+        self.db.save_parent(parent)
+        year = self.ref_year or date.today().year
+        band = age_band_of(parent.age_in(year)) or 60
+        text = "\n".join([
+            f"🎂 생신 <b>{month}월</b>",
+            "",
+            "정확한 나이 알림을 위해 <b>출생 연도</b>를 골라주세요.",
+            "<i>건너뛰면 생신 달 알림은 보내지 않아요.</i>",
+        ])
+        self._safe_edit_or_send(chat_id, mid, text, build_birth_year_keyboard(pid, band, year))
+
+    def _set_birth_year(self, chat_id: int, mid: Optional[int], pid: int, birth_year: int) -> None:
+        parent = self._upgradable_parent(chat_id, pid)
+        if parent is None or parent.is_age_only:
+            self._show_menu(chat_id, mid)
+            return
+        year = self.ref_year or date.today().year
+        band = age_band_of(parent.age_in(year)) or 60
+        if birth_year == 0:
+            parent.birth_month = 0  # 출생연도 없이 생월만으로는 마일스톤을 판정하지 않는다
+        elif birth_year in birth_year_choices(band, year):
+            parent.birth_year = birth_year
+        else:
+            raise ValueError(birth_year)
+        self.db.save_parent(parent)
+        self._show_mission(chat_id, mid, pid, 0, status_notice=self._upgrade_notice(parent))
+
+    @staticmethod
+    def _upgrade_notice(parent: ParentProfile) -> str:
+        notice = f"📍 <b>{esc(sido_name(parent.sido_code))}</b> 지자체 공고까지 함께 찾아드려요."
+        if parent.birth_month:
+            notice += f"\n🎂 {parent.birth_year}년 {parent.birth_month}월생 — 나이가 바뀌는 달에 알려드릴게요."
+        return notice
+
     def _show_mission(
         self, chat_id: int, mid: Optional[int], pid: int, index: int = 0, bid: Optional[int] = None,
         status_notice: str = "",
@@ -500,7 +653,7 @@ class SilverCareInteractiveBot:
             return
         matches, missions, completed = self._ranked_missions(chat_id, parent)
         if bid is not None and bid not in {m.benefit.id for m in missions}:
-            full = rank_missions(matches, parent, MAX_MISSIONS)
+            full = rank_missions(matches, parent, MAX_MISSIONS)  # matches는 이미 영구 제외 반영
             if bid in {m.benefit.id for m in full}:
                 missions = full
         if not missions:
@@ -517,7 +670,10 @@ class SilverCareInteractiveBot:
         text = format_single_mission_card(
             parent, match, mission, index + 1, len(missions), len(matches), self.ref_year, status_notice
         )
-        self._safe_edit_or_send(chat_id, mid, text, build_mission_keyboard(pid, match.benefit.id, index, len(missions)))
+        self._safe_edit_or_send(
+            chat_id, mid, text,
+            build_mission_keyboard(pid, match.benefit.id, index, len(missions), age_only=parent.is_age_only),
+        )
 
     def _show_mission_status(self, chat_id: int, mid: Optional[int], pid: int, bid: int) -> None:
         parent = self.db.get_parent(pid, chat_id)

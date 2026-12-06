@@ -14,6 +14,7 @@ from silver_care.models import (
     BenefitMatch,
     LivingType,
     MissionStatus,
+    NotificationEventType,
     ParentProfile,
     ReliabilityGrade,
     SilverBenefit,
@@ -30,6 +31,7 @@ LIST_PAGE_SIZE = 6
 WEEKLY_MAX_PARENTS = 3
 WEEKLY_ITEMS_PER_PARENT = 3
 WEEKLY_MAX_ACTIVE_MISSIONS = 5
+DIGEST_MAX_ITEMS_PER_SECTION = 5
 
 DIVIDER = TG_DIVIDER
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -82,6 +84,8 @@ def parent_name(parent: ParentProfile, ref_year: Optional[int] = None) -> str:
 def parent_line(parent: ParentProfile, ref_year: Optional[int] = None) -> str:
     if parent.is_age_only:
         return f"👵 <b>{parent_age_label(parent, ref_year)}</b> 부모님 · 📍 전국 공통"
+    if not parent.alias:  # 1-클릭 → 지역 승격 프로필 (호칭·동거형태 미수집)
+        return f"👵 <b>{parent_age_label(parent, ref_year)}</b> 부모님 · 📍 {esc(parent.region_label)}"
     living = LivingType(parent.living_type).label
     return (
         f"👵 <b>{esc(parent.alias)}</b> · {parent.birth_year}년생 ({age_range_label(parent, ref_year)})\n"
@@ -381,6 +385,8 @@ def format_phone_script(benefit: SilverBenefit, parent: Optional[ParentProfile] 
     """동사무소 복지팀 직통 통화 대본 (HTML)."""
     if parent is not None and parent.is_age_only:
         intro = f"저는 {parent_age_label(parent)} 어르신 자녀입니다."
+    elif parent is not None and not parent.alias:  # 지역 승격 프로필: 동거형태 미수집 → 단정 금지
+        intro = f"저는 {parent.region_label} 사시는 {parent_age_label(parent)} 어르신 자녀입니다."
     elif parent is not None:
         who = f"{parent.region_label} 사시는 {parent.birth_year}년생 어르신"
         intro = f"저는 {who}의 자녀입니다. 부모님은 {_LIVING_PHRASE[parent.living_type]}."
@@ -473,4 +479,40 @@ def format_weekly_briefing(
     if not _within_limits(text) and (len(active_missions) > 2 or bookmarked_titles):
         # [TG-01] 초과 시 리마인드 2건·찜 목록 생략으로 축약 (혜택 섹션은 유지)
         return format_weekly_briefing(sections, (), week_label, ref_year, list(active_missions)[:2])
+    return text
+
+
+# ── Smart digest (매일 07:55, 이벤트 있을 때만 · Silence Rule) ─────
+_DIGEST_SECTION_TITLES: dict[str, str] = {
+    NotificationEventType.DEADLINE_D7.value: "⏰ <b>신청 마감 임박</b>",
+    NotificationEventType.NEW_GOV24_NOTICE.value: "🆕 <b>새로 올라온 보조금24 공고</b>",
+    NotificationEventType.AGE_MILESTONE.value: "🎂 <b>나이가 바뀌며 새로 받을 수 있어요</b>",
+    NotificationEventType.MISSION_REMINDER.value: "📌 <b>멈춰 있는 대리신청 미션</b>",
+}
+
+
+def format_smart_digest(events: Sequence[dict], date_label: str = "", max_items: int = DIGEST_MAX_ITEMS_PER_SECTION) -> str:
+    """events: dicts with event_type / title / body / who (plain text, escaped here), already priority-sorted.
+    Empty events → '' (Silence Rule: caller must not send). merged=True events (D-7과 겹친 신규 공고) are not shown."""
+    events = [e for e in events if not e.get("merged")]
+    if not events:
+        return ""
+    lines = [f"🔔 <b>오늘의 부모님 복지 알림</b>{(' · ' + esc(date_label)) if date_label else ''}", DIVIDER]
+    for etype in NotificationEventType:
+        items = [e for e in events if e.get("event_type") == etype.value]
+        if not items:
+            continue
+        lines.append(_DIGEST_SECTION_TITLES[etype.value])
+        for e in items[:max_items]:
+            who = f" · {esc(_clip(e.get('who', ''), 16))}" if e.get("who") else ""
+            lines.append(f"{TG_BULLET} <b>{esc(_clip(e.get('title', ''), 34))}</b>{who}")
+            if e.get("body"):
+                lines.append(f"   └ {esc(_clip(e['body'], 60))}")
+        if len(items) > max_items:
+            lines.append(f"   └ 외 <b>{len(items) - max_items}건</b>")
+        lines.append("")
+    lines.append(tg_hint("/start 에서 자세히 보고, 해당 없는 혜택은 [다시 안 보기]로 빼 둘 수 있어요."))
+    text = "\n".join(lines)
+    if not _within_limits(text) and max_items > 2:
+        return format_smart_digest(events, date_label, max_items - 1)
     return text

@@ -5,6 +5,9 @@ Rules (worst grade wins):
 - GRADE_C: 지자체 사업(LOCAL)이면서 전국 시군구별 시행(region_code=ALL) ➔ 지자체 확인 필요.
 - GRADE_B: 생일 미도래로 연령 미확정, 소득 '모름', 진단서 필요, 특정 시도 지자체 사업.
 - GRADE_A: 전국 공통 사업이고 모든 조건이 확정 일치.
+- 보조금24(GOV24_API) 공고: 소득·세부 선정기준이 원문에만 있으므로 최고 GRADE_B (원문 확인 필요).
+- 연령대 1-클릭 프로필(is_age_only): 지자체 전용 사업(is_regional) 매칭 차단 — 전국 공통만.
+- REVIEW_REQUIRED/DUPLICATE 검수 상태는 기본 매칭에서 제외 (include_review=True 시 GRADE_C 격리).
 """
 from __future__ import annotations
 from datetime import date
@@ -16,6 +19,7 @@ from silver_care.models import (
     LivingType,
     ParentProfile,
     ReliabilityGrade,
+    ReviewStatus,
     SilverBenefit,
     TargetIncome,
     TargetLiving,
@@ -45,9 +49,16 @@ def _income_check(benefit: SilverBenefit, parent: ParentProfile) -> tuple[str, O
 
 
 def evaluate_benefit(
-    benefit: SilverBenefit, parent: ParentProfile, ref_year: Optional[int] = None
+    benefit: SilverBenefit, parent: ParentProfile, ref_year: Optional[int] = None, include_review: bool = False
 ) -> Optional[BenefitMatch]:
     """Grades one benefit for one parent. Returns None when the parent is clearly ineligible."""
+    if benefit.review_status == ReviewStatus.DUPLICATE.value:
+        return None
+    needs_review = benefit.review_status == ReviewStatus.REVIEW_REQUIRED.value
+    if needs_review and not include_review:
+        return None
+    if parent.is_age_only and benefit.is_regional:
+        return None  # 1-클릭(전국 공통) 프로필은 지자체 전용 사업 비노출
     year = ref_year or date.today().year
     age_reached = parent.age_in(year)
     checks: list[tuple[str, Optional[bool]]] = []
@@ -56,6 +67,8 @@ def evaluate_benefit(
     # 1. Age (birth year only → 생일 전이면 한 살 적음)
     if age_reached < benefit.min_age:
         return None
+    if benefit.max_age is not None and age_reached - 1 > int(benefit.max_age):
+        return None  # 생일 전 나이로도 상한 초과 → 확실히 대상 아님
     if age_reached - 1 >= benefit.min_age:
         checks.append((f"만 {benefit.min_age}세 이상", True))
     else:
@@ -96,15 +109,32 @@ def evaluate_benefit(
         else:
             grade = ReliabilityGrade.worst(grade, ReliabilityGrade.GRADE_B)
             cautions.append("🏛 시군구별 세부 조건 상이")
+    if benefit.is_gov24:
+        grade = ReliabilityGrade.worst(grade, ReliabilityGrade.GRADE_B)
+        cautions.append("📰 보조금24 공고 — 선정기준 원문 확인")
+    if needs_review:
+        grade = ReliabilityGrade.GRADE_C
+        cautions.append("🔎 검수 대기 공고 — 대상 여부 확인 필요")
 
     return BenefitMatch(benefit=benefit, grade=grade, checks=checks, cautions=cautions)
 
 
 def match_benefits(
-    benefits: Iterable[SilverBenefit], parent: ParentProfile, ref_year: Optional[int] = None
+    benefits: Iterable[SilverBenefit],
+    parent: ParentProfile,
+    ref_year: Optional[int] = None,
+    excluded_ids: Iterable[int] = (),
+    include_review: bool = False,
 ) -> list[BenefitMatch]:
-    """Grades all benefits and returns eligible ones sorted by grade (A→C), category, id."""
-    matches = [m for b in benefits if (m := evaluate_benefit(b, parent, ref_year)) is not None]
+    """Grades all benefits and returns eligible ones sorted by grade (A→C), category, id.
+
+    excluded_ids: 사용자가 영구 제외한 혜택(silver_benefit_exclusions) — 결과에서 제거.
+    """
+    excluded = {int(b) for b in excluded_ids}
+    matches = [
+        m for b in benefits
+        if b.id not in excluded and (m := evaluate_benefit(b, parent, ref_year, include_review)) is not None
+    ]
     matches.sort(key=lambda m: (m.grade.rank, _CATEGORY_ORDER[m.benefit.category], m.benefit.id))
     return matches
 
@@ -135,13 +165,16 @@ def rank_missions(
     parent: ParentProfile,
     limit: int = MAX_MISSIONS,
     completed_ids: Iterable[int] = (),
+    excluded_ids: Iterable[int] = (),
 ) -> list[BenefitMatch]:
     """Orders matches as proxy-application missions: killer benefits first, then GRADE_A, then the rest.
 
     completed_ids (SUBMITTED/RECEIVING 혜택)는 큐에서 제외해 미완료 미션이 먼저 뜨게 한다.
     모든 후보가 완료된 경우에만 전체 순위로 폴백한다.
+    excluded_ids (영구 제외)는 폴백에서도 다시 나타나지 않는다.
     """
-    matches = [m for m in matches if _killer_rule_applies(m.benefit.id, parent)]
+    excluded = {int(b) for b in excluded_ids}
+    matches = [m for m in matches if m.benefit.id not in excluded and _killer_rule_applies(m.benefit.id, parent)]
     by_id = {m.benefit.id: m for m in matches}
     ranked = [by_id[bid] for bid in _KILLER_ORDER if bid in by_id]
     ranked += [m for m in matches if m.grade == ReliabilityGrade.GRADE_A and m.benefit.id not in _KILLER_ORDER]

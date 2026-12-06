@@ -1,17 +1,29 @@
 """SQLite storage for SilverCare (실버케어).
-Tables: silver_benefits, silver_parents, silver_bookmarks, silver_missions, silver_sessions, silver_dispatch_log.
+Tables: silver_benefits, silver_parents, silver_bookmarks, silver_missions, silver_sessions, silver_dispatch_log,
+silver_benefit_exclusions, silver_gov24_sync_runs, silver_notification_events.
 Supports ':memory:' for token-free demo / tests ([TG-06]: no production file writes).
 """
 from __future__ import annotations
 import json
+import re
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from silver_care.matching import evaluate_benefit, match_benefits
-from silver_care.models import BenefitMatch, MissionStatus, ParentProfile, SilverBenefit, SilverMission
+from silver_care.models import (
+    BenefitMatch,
+    BenefitSource,
+    ExclusionReason,
+    MissionStatus,
+    NotificationEventType,
+    ParentProfile,
+    ReviewStatus,
+    SilverBenefit,
+    SilverMission,
+)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS silver_benefits (
@@ -78,7 +90,80 @@ CREATE TABLE IF NOT EXISTS silver_dispatch_log (
     sent_at TEXT NOT NULL,
     PRIMARY KEY (dispatch_key, chat_id)
 );
+CREATE TABLE IF NOT EXISTS silver_benefit_exclusions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL,
+    parent_id INTEGER NOT NULL,
+    benefit_id INTEGER NOT NULL,
+    reason_code TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(chat_id, parent_id, benefit_id, reason_code)
+);
+CREATE INDEX IF NOT EXISTS idx_silver_exclusions_parent ON silver_benefit_exclusions(chat_id, parent_id);
+CREATE TABLE IF NOT EXISTS silver_gov24_sync_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    pages_fetched INTEGER NOT NULL DEFAULT 0,
+    fetched_count INTEGER NOT NULL DEFAULT 0,
+    inserted_count INTEGER NOT NULL DEFAULT 0,
+    updated_count INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS silver_notification_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_key TEXT NOT NULL,
+    chat_id INTEGER NOT NULL,
+    parent_id INTEGER NOT NULL DEFAULT 0,
+    benefit_id INTEGER NOT NULL DEFAULT 0,
+    event_type TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    created_at TEXT NOT NULL,
+    dispatched_at TEXT NOT NULL DEFAULT '',
+    UNIQUE(event_key, chat_id)
+);
+CREATE INDEX IF NOT EXISTS idx_silver_events_status ON silver_notification_events(status, chat_id);
 """
+
+# Additive migrations for pre-existing DBs (each ALTER is idempotent via try/except).
+BENEFIT_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("extra_json", "ALTER TABLE silver_benefits ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}'"),
+    ("source", "ALTER TABLE silver_benefits ADD COLUMN source TEXT NOT NULL DEFAULT 'CURATED'"),
+    ("external_service_id", "ALTER TABLE silver_benefits ADD COLUMN external_service_id TEXT NOT NULL DEFAULT ''"),
+    ("content_hash", "ALTER TABLE silver_benefits ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''"),
+    ("application_start", "ALTER TABLE silver_benefits ADD COLUMN application_start TEXT NOT NULL DEFAULT ''"),
+    ("application_end", "ALTER TABLE silver_benefits ADD COLUMN application_end TEXT NOT NULL DEFAULT ''"),
+    ("deadline_confidence", "ALTER TABLE silver_benefits ADD COLUMN deadline_confidence TEXT NOT NULL DEFAULT 'NONE'"),
+    ("review_status", "ALTER TABLE silver_benefits ADD COLUMN review_status TEXT NOT NULL DEFAULT 'APPROVED'"),
+    ("max_age", "ALTER TABLE silver_benefits ADD COLUMN max_age INTEGER"),
+    ("first_seen_at", "ALTER TABLE silver_benefits ADD COLUMN first_seen_at TEXT NOT NULL DEFAULT ''"),
+    ("last_seen_at", "ALTER TABLE silver_benefits ADD COLUMN last_seen_at TEXT NOT NULL DEFAULT ''"),
+    ("raw_payload_json", "ALTER TABLE silver_benefits ADD COLUMN raw_payload_json TEXT NOT NULL DEFAULT '{}'"),
+)
+PARENT_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("birth_month", "ALTER TABLE silver_parents ADD COLUMN birth_month INTEGER NOT NULL DEFAULT 0"),
+)
+_POST_MIGRATION_DDL = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_silver_benefits_source_ext "
+    "ON silver_benefits(source, external_service_id) WHERE external_service_id != ''",
+)
+
+# 보조금24 자동 수집 혜택 ID 대역 (큐레이션 1~999와 충돌 방지)
+GOV24_ID_BASE = 100000
+_EXT_COLS = (
+    "source", "external_service_id", "content_hash", "application_start", "application_end",
+    "deadline_confidence", "review_status", "max_age",
+)
+_TITLE_NORM_RE = re.compile(r"[\s()\[\]·ㆍ,.\-]+")
+
+
+def _norm_title(text: str) -> str:
+    return _TITLE_NORM_RE.sub("", str(text or "")).lower()
 
 _BENEFIT_COLS = (
     "id", "title", "jurisdiction_type", "category", "min_age", "target_income", "target_living",
@@ -156,10 +241,13 @@ class SilverCareDatabase:
         self._lock = threading.Lock()
         with self._lock:
             self._conn.executescript(_SCHEMA)
-            try:
-                self._conn.execute("ALTER TABLE silver_benefits ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}'")
-            except Exception:
-                pass
+            for _col, ddl in BENEFIT_MIGRATIONS + PARENT_MIGRATIONS:
+                try:
+                    self._conn.execute(ddl)
+                except sqlite3.OperationalError:
+                    pass  # column already exists
+            for ddl in _POST_MIGRATION_DDL:
+                self._conn.execute(ddl)
             self._conn.commit()
 
     def close(self) -> None:
@@ -224,6 +312,10 @@ class SilverCareDatabase:
                     })
             except Exception:
                 pass
+        keys = row.keys()
+        for col in _EXT_COLS:
+            if col in keys and row[col] is not None:
+                data[col] = row[col]
         return SilverBenefit(**data)
 
     def list_benefits(self, active_only: bool = True) -> list[SilverBenefit]:
@@ -234,8 +326,127 @@ class SilverCareDatabase:
         rows = self._query("SELECT * FROM silver_benefits WHERE id = ? AND is_active = 1", (benefit_id,))
         return self._row_to_benefit(rows[0]) if rows else None
 
-    def count_benefits(self) -> int:
-        return self._query("SELECT COUNT(*) AS n FROM silver_benefits WHERE is_active = 1")[0]["n"]
+    def count_benefits(self, source: Optional[str] = None) -> int:
+        if source is None:
+            return self._query("SELECT COUNT(*) AS n FROM silver_benefits WHERE is_active = 1")[0]["n"]
+        return self._query(
+            "SELECT COUNT(*) AS n FROM silver_benefits WHERE is_active = 1 AND source = ?", (source,)
+        )[0]["n"]
+
+    def count_gov24_rows(self) -> int:
+        """All GOV24 rows incl. inactive/duplicate — 0 means the next sync is the baseline load."""
+        return self._query(
+            "SELECT COUNT(*) AS n FROM silver_benefits WHERE source = ?", (BenefitSource.GOV24_API.value,)
+        )[0]["n"]
+
+    def upsert_gov24_benefits(self, benefits: Iterable[SilverBenefit], emit_events: bool = True,
+                              raw_payloads: Optional[dict[str, Any]] = None) -> dict[str, int]:
+        """Upserts 보조금24 benefits keyed by (source, external_service_id).
+
+        - id: reused for known services, new ones get GOV24_ID_BASE+ (never collides with curated ids).
+        - Same normalized title + agency as an active curated benefit → stored as DUPLICATE/inactive
+          (curated stays the representative card).
+        - Baseline (no GOV24 row yet) never emits events, even with emit_events=True (스팸 방지).
+        - New APPROVED benefits emit NEW_GOV24_NOTICE events (PENDING) for each matching parent.
+        Returns counts: fetched / inserted / updated / unchanged / duplicate / events.
+        """
+        items = [b for b in benefits if b.external_service_id]
+        stats = {"fetched": len(items), "inserted": 0, "updated": 0, "unchanged": 0, "duplicate": 0, "events": 0}
+        if not items:
+            return stats
+        is_baseline = self.count_gov24_rows() == 0
+        curated_keys = {
+            (_norm_title(r["title"]), _norm_title(r["agency_name"]))
+            for r in self._query(
+                "SELECT title, agency_name FROM silver_benefits WHERE source = ? AND is_active = 1",
+                (BenefitSource.CURATED.value,),
+            )
+        }
+        new_ids: list[int] = []
+        now = _now()
+        raw_payloads = raw_payloads or {}
+        with self._lock:
+            next_id = max(
+                GOV24_ID_BASE,
+                int(self._conn.execute("SELECT COALESCE(MAX(id), 0) FROM silver_benefits").fetchone()[0]) + 1,
+            )
+            for b in items:
+                b.source = BenefitSource.GOV24_API.value
+                if (_norm_title(b.title), _norm_title(b.agency_name)) in curated_keys:
+                    b.review_status = ReviewStatus.DUPLICATE.value
+                    stats["duplicate"] += 1
+                existing = self._conn.execute(
+                    "SELECT id, content_hash, review_status FROM silver_benefits "
+                    "WHERE source = ? AND external_service_id = ?",
+                    (b.source, b.external_service_id),
+                ).fetchone()
+                active = 0 if b.review_status == ReviewStatus.DUPLICATE.value else 1
+                raw = json.dumps(raw_payloads.get(b.external_service_id, {}), ensure_ascii=False)[:20000]
+                if existing is not None:
+                    b.id = int(existing["id"])
+                    if existing["content_hash"] == b.content_hash and existing["review_status"] == b.review_status:
+                        self._conn.execute(
+                            "UPDATE silver_benefits SET last_seen_at = ? WHERE id = ?", (now, b.id)
+                        )
+                        stats["unchanged"] += 1
+                        continue
+                    self._write_benefit_row(b, active, now, raw, insert=False)
+                    stats["updated"] += 1
+                    continue
+                b.id = next_id
+                next_id += 1
+                self._write_benefit_row(b, active, now, raw, insert=True)
+                stats["inserted"] += 1
+                if active and b.review_status == ReviewStatus.APPROVED.value:
+                    new_ids.append(b.id)
+            self._conn.commit()
+        if emit_events and not is_baseline and new_ids:
+            stats["events"] = self._emit_new_notice_events(new_ids)
+        return stats
+
+    def _write_benefit_row(self, b: SilverBenefit, active: int, now: str, raw: str, insert: bool) -> None:
+        """Caller holds the lock. Writes base + GOV24 columns for one benefit."""
+        base = tuple(int(v) if isinstance(v, bool) else v for v in (getattr(b, c) for c in _BENEFIT_COLS))
+        ext = tuple(getattr(b, c) for c in _EXT_COLS)
+        extra = json.dumps({
+            "documents": b.documents, "application_steps": b.application_steps,
+            "rejection_response": b.rejection_response, "warning_notes": b.warning_notes,
+            "source_url": b.source_url, "source_agency": b.source_agency, "verified_at": b.verified_at,
+        }, ensure_ascii=False)
+        cols = _BENEFIT_COLS + _EXT_COLS + ("extra_json", "is_active", "updated_at", "last_seen_at", "raw_payload_json")
+        values = base + ext + (extra, active, now, now, raw)
+        if insert:
+            marks = ", ".join("?" for _ in range(len(cols) + 1))
+            self._conn.execute(
+                f"INSERT INTO silver_benefits ({', '.join(cols)}, first_seen_at) VALUES ({marks})",
+                values + (now,),
+            )
+        else:
+            sets = ", ".join(f"{c} = ?" for c in cols if c != "id")
+            self._conn.execute(
+                f"UPDATE silver_benefits SET {sets} WHERE id = ?",
+                values[1:] + (b.id,),
+            )
+
+    def _emit_new_notice_events(self, benefit_ids: Iterable[int]) -> int:
+        """NEW_GOV24_NOTICE (PENDING) per matching parent — excluded benefits are skipped."""
+        benefits = [b for bid in benefit_ids if (b := self.get_benefit(int(bid))) is not None]
+        if not benefits:
+            return 0
+        created = 0
+        year = date.today().year
+        for row in self._query("SELECT * FROM silver_parents ORDER BY id"):
+            parent = self._row_to_parent(row)
+            excluded = self.excluded_benefit_ids(parent.chat_id, parent.id)
+            for b in benefits:
+                if b.id in excluded or evaluate_benefit(b, parent, year) is None:
+                    continue
+                if self.upsert_notification_event(
+                    f"NEW:{b.source}:{b.external_service_id}", parent.chat_id, parent.id, b.id,
+                    NotificationEventType.NEW_GOV24_NOTICE.value, b.title, b.support_amount,
+                ):
+                    created += 1
+        return created
 
     # ── Parents ───────────────────────────────────────────────
     @staticmethod
@@ -244,24 +455,25 @@ class SilverCareDatabase:
             id=row["id"], chat_id=row["chat_id"], alias=row["alias"], birth_year=row["birth_year"],
             sido_code=row["sido_code"], sigungu_name=row["sigungu_name"], living_type=row["living_type"],
             is_pension_receiver=row["is_pension_receiver"], is_low_income=row["is_low_income"],
+            birth_month=row["birth_month"] if "birth_month" in row.keys() else 0,
         )
 
     def save_parent(self, parent: ParentProfile) -> int:
         """Inserts (id <= 0) or updates the parent profile. Returns the row id."""
         values = (
             parent.chat_id, parent.alias, parent.birth_year, parent.sido_code, parent.sigungu_name,
-            parent.living_type, parent.is_pension_receiver, parent.is_low_income,
+            parent.living_type, parent.is_pension_receiver, parent.is_low_income, parent.birth_month,
         )
         if parent.id and parent.id > 0:
             self._exec(
                 "UPDATE silver_parents SET chat_id=?, alias=?, birth_year=?, sido_code=?, sigungu_name=?, "
-                "living_type=?, is_pension_receiver=?, is_low_income=? WHERE id=?",
+                "living_type=?, is_pension_receiver=?, is_low_income=?, birth_month=? WHERE id=?",
                 values + (parent.id,),
             )
             return parent.id
         cur = self._exec(
             "INSERT INTO silver_parents (chat_id, alias, birth_year, sido_code, sigungu_name, living_type, "
-            "is_pension_receiver, is_low_income, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "is_pension_receiver, is_low_income, birth_month, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             values + (_now(),),
         )
         parent.id = int(cur.lastrowid)
@@ -288,15 +500,19 @@ class SilverCareDatabase:
                 self._conn.execute(
                     "DELETE FROM silver_bookmarks WHERE parent_id = ? AND chat_id = ?", (parent_id, chat_id)
                 )
-                self._conn.execute(
-                    "DELETE FROM silver_missions WHERE parent_id = ? AND chat_id = ?", (parent_id, chat_id)
-                )
+                for table in ("silver_missions", "silver_benefit_exclusions", "silver_notification_events"):
+                    self._conn.execute(
+                        f"DELETE FROM {table} WHERE parent_id = ? AND chat_id = ?", (parent_id, chat_id)
+                    )
             self._conn.commit()
             return cur.rowcount > 0
 
     # ── Matching ──────────────────────────────────────────────
-    def match_for_parent(self, parent: ParentProfile, ref_year: Optional[int] = None) -> list[BenefitMatch]:
-        return match_benefits(self.list_benefits(), parent, ref_year)
+    def match_for_parent(
+        self, parent: ParentProfile, ref_year: Optional[int] = None, apply_exclusions: bool = False
+    ) -> list[BenefitMatch]:
+        excluded = self.excluded_benefit_ids(parent.chat_id, parent.id) if apply_exclusions else ()
+        return match_benefits(self.list_benefits(), parent, ref_year, excluded_ids=excluded)
 
     def evaluate(self, parent: ParentProfile, benefit_id: int, ref_year: Optional[int] = None) -> Optional[BenefitMatch]:
         benefit = self.get_benefit(benefit_id)
@@ -371,6 +587,100 @@ class SilverCareDatabase:
             (chat_id, parent_id),
         )
         return [self._row_to_mission(r) for r in rows]
+
+    # ── Exclusions (영구 제외: 해당없음·반려·추천 거부) ─────────
+    def add_exclusion(self, chat_id: int, parent_id: int, benefit_id: int,
+                      reason_code: str = ExclusionReason.NOT_ELIGIBLE.value, expires_at: str = "") -> None:
+        """Raises ValueError on an unknown reason. expires_at '' = permanent (YYYY-MM-DD otherwise)."""
+        reason = ExclusionReason(reason_code).value
+        now = _now()
+        self._exec(
+            "INSERT INTO silver_benefit_exclusions (chat_id, parent_id, benefit_id, reason_code, created_at, "
+            "expires_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(chat_id, parent_id, benefit_id, reason_code) "
+            "DO UPDATE SET expires_at = excluded.expires_at, updated_at = excluded.updated_at",
+            (chat_id, parent_id, benefit_id, reason, now, str(expires_at or ""), now),
+        )
+
+    def remove_exclusion(self, chat_id: int, parent_id: int, benefit_id: int, reason_code: Optional[str] = None) -> int:
+        sql = "DELETE FROM silver_benefit_exclusions WHERE chat_id = ? AND parent_id = ? AND benefit_id = ?"
+        params: list[Any] = [chat_id, parent_id, benefit_id]
+        if reason_code:
+            sql += " AND reason_code = ?"
+            params.append(ExclusionReason(reason_code).value)
+        return self._exec(sql, params).rowcount
+
+    def list_exclusions(self, chat_id: int, parent_id: Optional[int] = None) -> list[dict[str, Any]]:
+        sql, params = "SELECT * FROM silver_benefit_exclusions WHERE chat_id = ?", [chat_id]
+        if parent_id is not None:
+            sql += " AND parent_id = ?"
+            params.append(parent_id)
+        return [dict(r) for r in self._query(sql + " ORDER BY id", params)]
+
+    def excluded_benefit_ids(self, chat_id: int, parent_id: int, today: Optional[date] = None) -> set[int]:
+        """Active (permanent or not-yet-expired) exclusions for one parent."""
+        day = (today or date.today()).isoformat()
+        rows = self._query(
+            "SELECT benefit_id FROM silver_benefit_exclusions WHERE chat_id = ? AND parent_id = ? "
+            "AND (expires_at = '' OR expires_at >= ?)",
+            (chat_id, parent_id, day),
+        )
+        return {int(r["benefit_id"]) for r in rows}
+
+    # ── 보조금24 sync runs ─────────────────────────────────────
+    def record_sync_run(self, status: str, started_at: str = "", pages_fetched: int = 0, fetched_count: int = 0,
+                        inserted_count: int = 0, updated_count: int = 0, error_message: str = "") -> int:
+        cur = self._exec(
+            "INSERT INTO silver_gov24_sync_runs (started_at, finished_at, status, pages_fetched, fetched_count, "
+            "inserted_count, updated_count, error_message) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (started_at or _now(), _now(), str(status), int(pages_fetched), int(fetched_count),
+             int(inserted_count), int(updated_count), str(error_message or "")[:500]),
+        )
+        return int(cur.lastrowid)
+
+    def get_latest_sync_run(self) -> Optional[dict[str, Any]]:
+        rows = self._query("SELECT * FROM silver_gov24_sync_runs ORDER BY id DESC LIMIT 1")
+        return dict(rows[0]) if rows else None
+
+    # ── Notification events (스마트 알림 원장) ─────────────────
+    def upsert_notification_event(self, event_key: str, chat_id: int, parent_id: int, benefit_id: int,
+                                  event_type: str, title: str = "", body: str = "") -> bool:
+        """Inserts a PENDING event. Returns False when (event_key, chat_id) already exists (멱등)."""
+        etype = NotificationEventType(event_type).value
+        cur = self._exec(
+            "INSERT OR IGNORE INTO silver_notification_events (event_key, chat_id, parent_id, benefit_id, "
+            "event_type, title, body, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)",
+            (event_key, chat_id, parent_id, benefit_id, etype, str(title)[:200], str(body)[:500], _now()),
+        )
+        return cur.rowcount > 0
+
+    def list_pending_events(self, chat_id: Optional[int] = None,
+                            event_type: Optional[str] = None) -> list[dict[str, Any]]:
+        sql, params = "SELECT * FROM silver_notification_events WHERE status = 'PENDING'", []
+        if chat_id is not None:
+            sql += " AND chat_id = ?"
+            params.append(chat_id)
+        if event_type is not None:
+            sql += " AND event_type = ?"
+            params.append(NotificationEventType(event_type).value)
+        return [dict(r) for r in self._query(sql + " ORDER BY id", params)]
+
+    def is_event_dispatched(self, event_key: str, chat_id: int) -> bool:
+        return bool(self._query(
+            "SELECT 1 FROM silver_notification_events WHERE event_key = ? AND chat_id = ? AND status = 'DISPATCHED'",
+            (event_key, chat_id),
+        ))
+
+    def mark_event_dispatched(self, event_key: str, chat_id: int, parent_id: int = 0, benefit_id: int = 0,
+                              event_type: str = NotificationEventType.MISSION_REMINDER.value,
+                              title: str = "", body: str = "") -> None:
+        """Marks (event_key, chat_id) DISPATCHED, creating the row for computed (non-stored) events."""
+        self.upsert_notification_event(event_key, chat_id, parent_id, benefit_id, event_type, title, body)
+        self._exec(
+            "UPDATE silver_notification_events SET status = 'DISPATCHED', dispatched_at = ? "
+            "WHERE event_key = ? AND chat_id = ?",
+            (_now(), event_key, chat_id),
+        )
 
     # ── Sessions (wizard draft + weekly opt-in) ───────────────
     def _ensure_session(self, chat_id: int) -> None:

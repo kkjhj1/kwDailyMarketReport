@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from silver_care.models import BenefitCategory, SilverBenefit
+from silver_care.models import BenefitCategory, BenefitSource, SilverBenefit, sido_name
 
 
 def _esc(val: object) -> str:
@@ -35,7 +35,7 @@ def generate_silver_web_report(
     out_file.parent.mkdir(parents=True, exist_ok=True)
 
     now_str = datetime.now().strftime("%Y년 %m월 %d일")
-    core_guides = [b for b in benefits if b.has_field_guide]
+    core_guides = [b for b in benefits if b.source == BenefitSource.CURATED.value and b.has_field_guide]
     all_benefits = sorted(benefits, key=lambda b: (b.category, b.id))
 
     by_category: dict[str, list[SilverBenefit]] = {}
@@ -600,10 +600,10 @@ def generate_silver_web_report(
     </div>
 """
 
-    # 31개 전체 복지 카탈로그
-    html_content += """
+    # 전체 복지 카탈로그
+    html_content += f"""
     <div class="section-title">
-      📚 전체 31개 복지 카탈로그
+      📚 전체 {len(all_benefits)}개 복지 카탈로그
       <span class="badge">전국 공통 및 지자체</span>
     </div>
     <div class="catalog-list">
@@ -620,11 +620,21 @@ def generate_silver_web_report(
 """
         for b in cat_items:
             target_badge = "전국" if not b.is_local else "지자체"
+            if b.source == BenefitSource.GOV24_API.value:
+                agency = b.source_agency or b.agency_name
+                gov24_meta = (
+                    f" · [보조금24] · 소관기관: {_esc(agency)}"
+                    f" · 지역: {_esc(sido_name(b.region_code))}"
+                )
+                if b.application_end:
+                    gov24_meta += f" · 마감: {_esc(b.application_end)}"
+            else:
+                gov24_meta = ""
             html_content += f"""
       <div class="catalog-item">
         <div>
           <div class="catalog-title">{_esc(b.title)}</div>
-          <div class="catalog-sub">만 {b.min_age}세 이상 · {_esc(b.agency_name)} · [{target_badge}]</div>
+          <div class="catalog-sub">만 {b.min_age}세 이상 · {_esc(b.agency_name)} · [{target_badge}]{gov24_meta}</div>
         </div>
         <div class="catalog-amount">{_esc(b.support_amount)}</div>
       </div>

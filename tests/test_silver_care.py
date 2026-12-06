@@ -549,6 +549,30 @@ class TestWebReport:
         for u in urls:
             assert u.startswith("https://"), f"Non-HTTPS URL found: {u}"
 
+    def test_gov24_benefit_is_rendered_with_dynamic_catalog_metadata(self, tmp_path):
+        from silver_care.web_report import generate_silver_web_report
+
+        gov24 = _gov24(
+            id=100001,
+            title="서울 어르신 교통비 지원",
+            jurisdiction_type="LOCAL",
+            region_code="11",
+            agency_name="서울시 접수기관",
+            source_agency="서울특별시",
+            application_end="2026-12-31",
+        )
+        out_path = tmp_path / "reports" / "silver_latest.html"
+        content = generate_silver_web_report([*SEED_BENEFITS, gov24], out_path).read_text(encoding="utf-8")
+
+        assert gov24.title in content
+        assert "[보조금24]" in content
+        assert "소관기관: 서울특별시" in content
+        assert "지역: 서울" in content
+        assert "마감: 2026-12-31" in content
+        assert f"전체 {len(SEED_BENEFITS) + 1}개 복지 카탈로그" in content
+        for forbidden in ("7820975792", "chat_id", "SILVER_TELEGRAM_BOT_TOKEN", "bot_token"):
+            assert forbidden not in content
+
     def test_detail_keyboard_has_web_report_button(self):
         kb = build_detail_keyboard(pid=1, bid=5, page=0, bookmarked=False)
         buttons = [b for row in kb["inline_keyboard"] for b in row]
@@ -1047,3 +1071,426 @@ class TestWeeklyMissionReminder:
         assert html_len <= TG_MAX_HTML_LEN and visible_len <= TG_MAX_VISIBLE_LEN
         assert "진행 중인 대리신청 미션" in text
         _assert_balanced_tags(text)
+
+
+# ── 보조금24 OpenAPI 연동 · 영구 제외 · 스마트 알림 (Silence Rule) ─────
+from silver_care import collector_gov24  # noqa: E402
+from silver_care.weekly import (  # noqa: E402
+    build_smart_digest,
+    build_smart_digest_messages,
+    collect_smart_events,
+    mark_digest_dispatched,
+)
+
+TODAY = date(2026, 12, 6)
+
+
+def _gov24(**kw) -> SilverBenefit:
+    base = dict(source="GOV24_API", external_service_id="SVC1", content_hash="h1", jurisdiction_type="NATIONAL",
+                title="보조금24 어르신 지원", agency_name="보건복지부", min_age=65)
+    base.update(kw)
+    return _benefit(**base)
+
+
+def _svc(sid, name, target="만 65세 이상 어르신", agency="보건복지부", agency_type="중앙행정기관",
+         period="2026.12.01 ~ 2026.12.10", field="보건·의료"):
+    return {"서비스ID": sid, "서비스명": name, "지원대상": target, "소관기관명": agency, "소관기관유형": agency_type,
+            "신청기한": period, "서비스분야": field, "지원내용": "월 10만원", "상세조회URL": "https://www.gov.kr/x"}
+
+
+class _Gov24Opener:
+    """Fake urlopen for api.odcloud.kr: serviceList returns `services`, supportConditions returns `conds`."""
+
+    def __init__(self, services, conds=None, fail=False):
+        self.services, self.conds, self.fail, self.urls = services, conds or {}, fail, []
+
+    def __call__(self, req, timeout=0):
+        import urllib.parse as up
+        self.urls.append(req.full_url)
+        if self.fail:
+            raise urllib.error.URLError("boom serviceKey=SECRETKEY")
+        query = up.parse_qs(up.urlparse(req.full_url).query)
+        if "/supportConditions" in req.full_url:
+            sid = query.get("cond[서비스ID::EQ]", [""])[0]
+            data = [dict(self.conds[sid], 서비스ID=sid)] if sid in self.conds else []
+        else:
+            data = self.services if query.get("page") == ["1"] else []
+        return io.BytesIO(json.dumps({"data": data, "matchCount": len(data)}, ensure_ascii=False).encode())
+
+
+class TestGov24Models:
+    def test_backward_compatible_defaults(self):
+        b = _benefit()
+        assert (b.source, b.external_service_id, b.review_status, b.max_age, b.deadline_confidence) == (
+            "CURATED", "", "APPROVED", None, "NONE")
+        assert not b.is_gov24 and not b.is_regional and b.deadline_date() is None
+        assert _parent().birth_month == 0 and _parent(birth_month=13).birth_month == 0
+        assert _parent(birth_month=7).birth_month == 7
+
+    def test_regional_flag(self):
+        assert _benefit(jurisdiction_type="LOCAL", region_code="11").is_regional
+        assert not _benefit(jurisdiction_type="LOCAL", region_code="ALL").is_regional  # 전국 시군구별 (큐레이션)
+        assert _gov24(jurisdiction_type="LOCAL", region_code="ALL").is_regional
+
+
+class TestGov24Matching:
+    def test_age_only_profile_blocks_regional_benefits(self):
+        age_only = _parent(alias="", sido_code="ALL", birth_year=1958)
+        assert evaluate_benefit(_gov24(jurisdiction_type="LOCAL", region_code="ALL"), age_only, YEAR) is None
+        assert evaluate_benefit(_gov24(), age_only, YEAR) is not None  # 전국 GOV24 공고는 노출
+        promoted = _parent(alias="", sido_code="11", birth_year=1958)
+        assert evaluate_benefit(_gov24(jurisdiction_type="LOCAL", region_code="11"), promoted, YEAR) is not None
+
+    def test_gov24_capped_at_grade_b_and_max_age(self):
+        m = evaluate_benefit(_gov24(), _parent(is_pension_receiver=1), YEAR)
+        assert m.grade == ReliabilityGrade.GRADE_B and any("보조금24" in c for c in m.cautions)
+        assert evaluate_benefit(_gov24(max_age=70), _parent(birth_year=1950), YEAR) is None  # 75~76세
+        assert evaluate_benefit(_gov24(max_age=75), _parent(birth_year=1950), YEAR) is not None  # 생일 전 75세
+
+    def test_review_required_excluded_by_default_and_grade_c_when_included(self):
+        b = _gov24(review_status="REVIEW_REQUIRED")
+        assert evaluate_benefit(b, _parent(), YEAR) is None
+        assert evaluate_benefit(b, _parent(), YEAR, include_review=True).grade == ReliabilityGrade.GRADE_C
+        assert evaluate_benefit(_gov24(review_status="DUPLICATE"), _parent(), YEAR, include_review=True) is None
+
+    def test_excluded_ids_filter_match_and_rank_without_fallback(self):
+        parent = _parent(alias="", sido_code="ALL", birth_year=1958)
+        matches = match_benefits(SEED_BENEFITS, parent, YEAR, excluded_ids=[13])
+        assert 13 not in [m.benefit.id for m in matches]
+        full = match_benefits(SEED_BENEFITS, parent, YEAR)
+        all_ids = [m.benefit.id for m in full]
+        ranked = rank_missions(full, parent, completed_ids=all_ids, excluded_ids=[13])
+        assert 13 not in [m.benefit.id for m in ranked]
+
+
+class TestGov24Storage:
+    def test_migrates_legacy_db(self, tmp_path):
+        import sqlite3
+        path = tmp_path / "legacy.sqlite3"
+        conn = sqlite3.connect(path)
+        conn.execute("""CREATE TABLE silver_benefits (id INTEGER PRIMARY KEY, title TEXT NOT NULL,
+            jurisdiction_type TEXT NOT NULL, category TEXT NOT NULL, min_age INTEGER NOT NULL,
+            target_income TEXT NOT NULL, target_living TEXT NOT NULL, support_amount TEXT NOT NULL,
+            is_pre_approval_required INTEGER NOT NULL DEFAULT 0, requires_prescription INTEGER NOT NULL DEFAULT 0,
+            region_code TEXT NOT NULL DEFAULT 'ALL', agency_name TEXT NOT NULL, application_period TEXT NOT NULL,
+            detail_guide TEXT NOT NULL, phone_script TEXT NOT NULL, parent_msg_template TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL)""")
+        conn.execute("""CREATE TABLE silver_parents (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL,
+            alias TEXT NOT NULL, birth_year INTEGER NOT NULL, sido_code TEXT NOT NULL,
+            sigungu_name TEXT NOT NULL DEFAULT '', living_type TEXT NOT NULL,
+            is_pension_receiver INTEGER NOT NULL DEFAULT -1, is_low_income INTEGER NOT NULL DEFAULT -1,
+            created_at TEXT NOT NULL)""")
+        conn.execute("INSERT INTO silver_parents (chat_id, alias, birth_year, sido_code, living_type, created_at) "
+                     "VALUES (1, '엄마', 1950, '11', 'ALONE', 't')")
+        conn.commit()
+        conn.close()
+        d = SilverCareDatabase(str(path))
+        try:
+            d.upsert_benefits(SEED_BENEFITS)
+            assert d.list_benefits()[0].source == "CURATED"
+            assert d.list_parents(1)[0].birth_month == 0
+            cols = {r[1] for r in d._conn.execute("PRAGMA table_info(silver_benefits)").fetchall()}
+            assert {"source", "external_service_id", "content_hash", "application_end", "review_status",
+                    "max_age", "first_seen_at", "last_seen_at", "raw_payload_json"} <= cols
+            SilverCareDatabase(str(path)).close()  # second open: migrations are idempotent
+        finally:
+            d.close()
+
+    def test_exclusions_crud_expiry_and_parent_cleanup(self, db):
+        pid = db.save_parent(_parent(id=0, chat_id=1))
+        db.add_exclusion(1, pid, 13)
+        db.add_exclusion(1, pid, 8, "REJECTED", expires_at="2026-12-01")
+        assert db.excluded_benefit_ids(1, pid, TODAY) == {13}  # 만료된 반려 제외는 무시
+        assert db.excluded_benefit_ids(1, pid, date(2026, 11, 30)) == {13, 8}
+        with pytest.raises(ValueError):
+            db.add_exclusion(1, pid, 7, "BOGUS")
+        assert [e["reason_code"] for e in db.list_exclusions(1, pid)] == ["NOT_ELIGIBLE", "REJECTED"]
+        assert db.remove_exclusion(1, pid, 13) == 1 and db.excluded_benefit_ids(1, pid, TODAY) == set()
+        db.add_exclusion(1, pid, 13)
+        db.upsert_notification_event("k", 1, pid, 13, "MISSION_REMINDER")
+        db.delete_parent(pid, 1)
+        assert db.list_exclusions(1) == [] and db.list_pending_events(1) == []
+
+    def test_upsert_gov24_baseline_silent_then_new_notice_event(self, db):
+        db.save_parent(_parent(id=0, chat_id=1, birth_year=1950))
+        first = db.upsert_gov24_benefits([_gov24(external_service_id="A")], emit_events=True)
+        assert (first["inserted"], first["events"]) == (1, 0)  # baseline → 무알림
+        assert db.list_pending_events(1) == []
+        gid = db.list_benefits()[-1].id
+        assert gid >= 100000 and db.get_benefit(gid).is_gov24
+        second = db.upsert_gov24_benefits(
+            [_gov24(external_service_id="A"), _gov24(external_service_id="B", title="신규 공고", content_hash="h2")]
+        )
+        assert (second["inserted"], second["unchanged"], second["events"]) == (1, 1, 1)
+        (ev,) = db.list_pending_events(1, "NEW_GOV24_NOTICE")
+        assert ev["event_key"] == "NEW:GOV24_API:B" and ev["title"] == "신규 공고"
+        third = db.upsert_gov24_benefits([_gov24(external_service_id="A", content_hash="changed")])
+        assert third["updated"] == 1 and len(db.list_pending_events(1)) == 1  # 갱신은 알림 없음
+
+    def test_curated_duplicate_kept_as_representative(self, db):
+        dup = _gov24(external_service_id="D", title=BY_ID[13].title, agency_name=BY_ID[13].agency_name)
+        stats = db.upsert_gov24_benefits([dup, _gov24(external_service_id="E")])
+        assert stats["duplicate"] == 1
+        titles = [b.title for b in db.list_benefits() if b.is_gov24]
+        assert BY_ID[13].title not in titles and db.count_benefits("GOV24_API") == 1
+
+    def test_sync_run_records(self, db):
+        assert db.get_latest_sync_run() is None
+        db.record_sync_run("SUCCESS", pages_fetched=2, fetched_count=5, inserted_count=3)
+        run = db.get_latest_sync_run()
+        assert (run["status"], run["pages_fetched"], run["inserted_count"]) == ("SUCCESS", 2, 3)
+
+
+class TestGov24Collector:
+    @pytest.mark.parametrize("text,expected", [
+        ("2026.01.02 ~ 2026.12.31", ("2026-01-02", "2026-12-31", "HIGH")),
+        ("2026-03-01~2026-02-01", ("2026-02-01", "2026-03-01", "HIGH")),
+        ("2026년 5월 31일까지", ("", "2026-05-31", "MEDIUM")),
+        ("상시신청", ("", "", "NONE")),
+        ("2026.13.45", ("", "", "NONE")),
+    ])
+    def test_parse_application_period(self, text, expected):
+        assert collector_gov24.parse_application_period(text) == expected
+
+    def test_senior_filter(self):
+        senior = collector_gov24.is_senior_service
+        assert senior(_svc("1", "어르신 안경 지원"))
+        assert senior(_svc("2", "생활지원", target="저소득층"), {"JA0110": 65})
+        assert not senior(_svc("3", "청년 창업 지원", target="만 19~39세"))
+        assert not senior(_svc("4", "아동수당", target="아동 및 노인 가구"))
+        assert not senior(_svc("5", "건강검진", target="노인"), {"JA0111": 39})
+        assert not senior(_svc("6", "주거 지원", target="저소득층", field="주거·자립"))
+
+    def test_to_silver_benefit_mapping(self):
+        b = collector_gov24.to_silver_benefit(
+            _svc("S1", "서울 어르신 교통비", agency="서울특별시 종로구", agency_type="지자체", field="생활안정"),
+            {"JA0110": 70, "JA0111": 200},
+        )
+        assert (b.source, b.external_service_id, b.min_age, b.max_age) == ("GOV24_API", "S1", 70, None)
+        assert (b.jurisdiction_type, b.region_code, b.category) == ("LOCAL", "11", "FINANCE")
+        assert (b.application_end, b.deadline_confidence, b.review_status) == ("2026-12-10", "HIGH", "APPROVED")
+        weak = collector_gov24.to_silver_benefit(_svc("S2", "생활지원 사업", target="노인 가구"))
+        assert weak.review_status == "REVIEW_REQUIRED" and weak.min_age == 65
+        assert collector_gov24.to_silver_benefit(_svc("", "어르신")) is None
+
+    def test_sync_without_key_makes_no_call(self, db, monkeypatch):
+        for k in ("GOV24_API_KEY", "DATA_GO_KR_API_KEY", "DATA_GO_KR_SERVICE_KEY"):
+            monkeypatch.delenv(k, raising=False)
+        opener = _Gov24Opener([])
+        result = collector_gov24.sync_gov24_benefits(db, opener=opener)
+        assert result["status"] == "SKIPPED_NO_API_KEY" and opener.urls == []
+        assert db.get_latest_sync_run()["status"] == "SKIPPED_NO_API_KEY"
+
+    def test_sync_baseline_then_incremental(self, db):
+        db.save_parent(_parent(id=0, chat_id=1, birth_year=1950, sido_code="11"))
+        services = [_svc("S1", "어르신 안경 지원"), _svc("S2", "청년 월세 지원", target="청년")]
+        opener = _Gov24Opener(services, {"S1": {"JA0110": 65}})
+        r1 = collector_gov24.sync_gov24_benefits(db, api_key="K%2BEY", opener=opener, max_pages=1,
+                                                 keywords=("어르신",))
+        assert (r1["status"], r1["baseline"], r1["inserted"], r1["events"]) == ("SUCCESS", True, 1, 0)
+        assert "serviceKey=K%2BEY" in opener.urls[0] and "supportConditions" in opener.urls[1]
+        services.append(_svc("S3", "서울 경로당 냉난방비", agency="서울특별시", agency_type="지자체"))
+        r2 = collector_gov24.sync_gov24_benefits(db, api_key="KEY", opener=opener, max_pages=1, keywords=("어르신",))
+        assert (r2["baseline"], r2["inserted"], r2["unchanged"], r2["events"]) == (False, 1, 1, 1)
+        assert db.get_latest_sync_run()["inserted_count"] == 1
+
+    def test_sync_failure_recorded_without_key_leak(self, db):
+        result = collector_gov24.sync_gov24_benefits(db, api_key="SECRETKEY", opener=_Gov24Opener([], fail=True))
+        run = db.get_latest_sync_run()
+        assert result["status"] == run["status"] == "FAILED"
+        assert "SECRETKEY" not in run["error_message"] and "***" in run["error_message"]
+
+
+class TestSmartDigest:
+    def _setup(self, db, **kw):
+        pid = db.save_parent(_parent(id=0, chat_id=1, **kw))
+        return pid
+
+    def test_silence_rule_no_events_no_message(self, db):
+        self._setup(db)
+        key, messages = build_smart_digest_messages(db, TODAY)
+        assert key == "smart:2026-12-06" and messages == []
+
+    def test_priority_order_and_all_four_triggers(self, db):
+        pid = self._setup(db, birth_year=1956, birth_month=12, sido_code="11")  # 2026년 만 70세
+        db.upsert_gov24_benefits([_gov24(external_service_id="BASE")])  # baseline
+        db.upsert_gov24_benefits([
+            _gov24(external_service_id="D7", title="마감 임박 공고", content_hash="d", application_end="2026-12-10"),
+            _gov24(external_service_id="FAR", title="먼 마감", content_hash="f", application_end="2027-01-30"),
+        ])
+        db.set_mission_status(1, pid, 13, "DOCS_PREPARING")
+        db._exec("UPDATE silver_missions SET updated_at = '2026-11-20 09:00:00'")
+        key, messages, events = build_smart_digest(db, TODAY)
+        types = [e["event_type"] for e in events[1]]
+        assert types[0] == "DEADLINE_D7" and types.index("NEW_GOV24_NOTICE") < types.index("AGE_MILESTONE")
+        assert types[-1] == "MISSION_REMINDER" and set(types) == {
+            "DEADLINE_D7", "NEW_GOV24_NOTICE", "AGE_MILESTONE", "MISSION_REMINDER"}
+        assert [e["title"] for e in events[1] if e["event_type"] == "DEADLINE_D7"] == ["마감 임박 공고"]
+        merged = [e for e in events[1] if e.get("merged")]
+        assert [(e["event_type"], e["title"]) for e in merged] == [("NEW_GOV24_NOTICE", "마감 임박 공고")]
+        (chat_id, text), = messages
+        assert text.count("마감 임박 공고") == 1 and "먼 마감" in text  # D-7과 겹친 신규 공고는 한 번만
+        assert chat_id == 1 and "D-4" in text and "올해 만 70세" in text and "기초연금" in text
+        html_len, visible_len = measure_message(text)
+        assert html_len <= TG_MAX_HTML_LEN and visible_len <= TG_MAX_VISIBLE_LEN
+        _assert_balanced_tags(text)
+
+    def test_age_milestone_requires_real_profile_and_month(self, db):
+        self._setup(db, birth_year=1956, birth_month=11)  # 다른 달
+        assert collect_smart_events(db, 1, TODAY) == []
+        db.save_parent(_parent(id=0, chat_id=2, alias="", sido_code="ALL", birth_year=1956, birth_month=12))
+        assert collect_smart_events(db, 2, TODAY) == []  # 1-클릭 가상 프로필은 마일스톤 없음
+
+    def test_fresh_mission_not_reminded_and_excluded_benefit_silenced(self, db):
+        pid = self._setup(db)
+        db.set_mission_status(1, pid, 13, "CONSENT_NEEDED")  # 오늘 갱신 → 리마인드 없음
+        assert collect_smart_events(db, 1, date.today()) == []
+        db.upsert_gov24_benefits([_gov24(external_service_id="BASE")])
+        db.upsert_gov24_benefits([_gov24(external_service_id="N", title="새 공고", content_hash="n")])
+        ev = collect_smart_events(db, 1, date.today())
+        assert [e["event_type"] for e in ev] == ["NEW_GOV24_NOTICE"]
+        db.add_exclusion(1, pid, ev[0]["benefit_id"])
+        assert collect_smart_events(db, 1, date.today()) == []
+
+    def test_dispatch_marks_events_and_rerun_is_silent(self, db):
+        pid = self._setup(db)
+        db.upsert_gov24_benefits([_gov24(external_service_id="BASE")])
+        db.upsert_gov24_benefits([_gov24(external_service_id="N", content_hash="n", application_end="2026-12-08")])
+        key, messages, events = build_smart_digest(db, TODAY)
+        assert len(messages) == 1 and len(events[1]) == 2  # D-7 + 신규 공고
+        ok = {"ok": True, "result": {"message_id": 1}}
+        channel = SilverTelegramChannel("T", opener=_Opener([ok]))
+        dispatcher = SafeTelegramDispatcher(TelegramRateLimiter(sleep=lambda s: None), sleep=lambda s: None)
+        assert dispatcher.dispatch(channel, db, key, messages)["success"] == 1
+        assert mark_digest_dispatched(db, key, events) == 2
+        assert db.list_pending_events(1) == []
+        assert build_smart_digest(db, TODAY)[1] == []  # 같은 이벤트 재발송 없음
+        assert build_smart_digest(db, date(2026, 12, 7))[1] == []  # 다음 날도 D-7 반복 없음
+
+    def test_weekly_skips_excluded_and_receiving(self, db):
+        pid = self._setup(db)
+        db.add_exclusion(1, pid, 13)
+        db.set_mission_status(1, pid, 8, "RECEIVING")
+        for week_day in range(0, 70, 7):
+            _, messages = build_weekly_messages(db, date(2026, 11, 1 + week_day % 28))
+            body = messages[0][1].split("👵", 1)[1]
+            assert BY_ID[13].title not in body and BY_ID[8].title not in body
+
+
+class TestExclusionAndRegionUpgradeFlow:
+    def _age_bot(self, db):
+        ch = FakeChannel()
+        bot = SilverCareInteractiveBot(ch, db, ref_year=YEAR)
+        _tap(bot, cb("age", 65))
+        return ch, bot, db.list_parents(7)[0].id
+
+    def test_mission_card_buttons(self, db):
+        ch, bot, pid = self._age_bot(db)
+        datas = _all_callbacks(ch.calls[-1][3])
+        assert cb("exc", pid, 13) in datas and cb("loc", pid) in datas
+        labels = json.dumps(ch.calls[-1][3], ensure_ascii=False)
+        assert "✖ 해당없음 · 다시 안 보기" in labels and "📍 우리 지역 공고도 받기" in labels
+        wizard_kb = build_mission_keyboard(1, 8, 0, 5)
+        assert not [d for d in _all_callbacks(wizard_kb) if d.startswith("SC:loc:")]
+        assert cb("exc", 1, 5, 2) in _all_callbacks(build_detail_keyboard(1, 5, 2, False))
+
+    def test_exclude_from_mission_card_moves_to_next_and_persists(self, db):
+        ch, bot, pid = self._age_bot(db)
+        _tap(bot, cb("exc", pid, 13))
+        assert db.excluded_benefit_ids(7, pid) == {13}
+        text, kb = ch.calls[-1][2], ch.calls[-1][3]
+        assert text.startswith("✖ <b>기초연금</b>은 다시 추천하지 않을게요.")
+        assert cb("prx", pid, 8) in _all_callbacks(kb)
+        assert ch.calls[-2] == ("ack", "cb0", "✖ 다시 추천하지 않을게요")
+        _tap(bot, cb("L", pid, 0))
+        assert "기초연금" not in ch.calls[-1][2]
+        _tap(bot, cb("all", pid, 0))
+        assert "기초연금</b>" not in ch.calls[-1][2]
+
+    def test_exclude_from_detail_returns_to_list_and_foreign_chat_blocked(self, db):
+        ch, bot, pid = self._age_bot(db)
+        _tap(bot, cb("exc", pid, 1, 0), chat_id=8)
+        assert db.excluded_benefit_ids(7, pid) == set() and db.list_exclusions(8) == []
+        _tap(bot, cb("exc", pid, 1, 0))
+        assert db.excluded_benefit_ids(7, pid) == {1} and "받을 수 있는 혜택" in ch.calls[-1][2]
+
+    def test_region_upgrade_flow(self, db):
+        ch, bot, pid = self._age_bot(db)
+        _tap(bot, cb("loc", pid))
+        assert "우리 지역 공고도 받기" in ch.calls[-1][2]
+        assert cb("lset", pid, "11") in _all_callbacks(ch.calls[-1][3])
+        _tap(bot, cb("lset", pid, "42"))  # 구 강원 코드 → 51
+        p = db.get_parent(pid, 7)
+        assert p.sido_code == "51" and not p.is_age_only and p.is_alias_less
+        assert "강원" in ch.calls[-1][2] and cb("bmth", pid, 12) in _all_callbacks(ch.calls[-1][3])
+        _tap(bot, cb("bmth", pid, 3))
+        assert db.get_parent(pid, 7).birth_month == 3
+        years = [d for d in _all_callbacks(ch.calls[-1][3]) if d.startswith(f"SC:byr:{pid}:")]
+        assert cb("byr", pid, 1956) in years and cb("byr", pid, 0) in years
+        _tap(bot, cb("byr", pid, 1956))
+        p = db.get_parent(pid, 7)
+        assert (p.birth_year, p.birth_month, p.sido_code) == (1956, 3, "51")
+        text = ch.calls[-1][2]
+        assert "강원</b> 지자체 공고까지" in text and "1956년 3월생" in text and "1순위 복지" in text
+        assert not [d for d in _all_callbacks(ch.calls[-1][3]) if d.startswith("SC:loc:")]
+        _tap(bot, cb("age", 65))  # 같은 연령대 재선택 → 승격 프로필 재사용
+        assert len(db.list_parents(7)) == 1
+        _tap(bot, cb("all", pid, 0))
+        assert "강원" in ch.calls[-1][2] and "<b></b>" not in ch.calls[-1][2]
+
+    def test_region_upgrade_skip_year_clears_month_and_guards(self, db):
+        ch, bot, pid = self._age_bot(db)
+        _tap(bot, cb("bmth", pid, 3))  # 지역 선택 전 생월 → 거부
+        assert db.get_parent(pid, 7).birth_month == 0
+        _tap(bot, cb("lset", pid, "11"))
+        _tap(bot, cb("bmth", pid, 5))
+        _tap(bot, cb("byr", pid, 1990))  # 연령대 밖 연도 → 거부 (메뉴)
+        assert db.get_parent(pid, 7).birth_year == 1958
+        _tap(bot, cb("byr", pid, 0))
+        p = db.get_parent(pid, 7)
+        assert (p.birth_month, p.birth_year, p.sido_code) == (0, 1958, "11")
+        _tap(bot, cb("lset", pid, "99"))
+        assert db.get_parent(pid, 7).sido_code == "11"
+        _tap(bot, cb("lset", pid, "26"), chat_id=8)
+        assert db.get_parent(pid, 7).sido_code == "11"
+
+    def test_wizard_profile_not_upgradable(self, db):
+        ch = FakeChannel()
+        bot = SilverCareInteractiveBot(ch, db, ref_year=YEAR)
+        TestInteractive()._register(bot)
+        pid = db.list_parents(7)[0].id
+        _tap(bot, cb("lset", pid, "11"))
+        assert db.get_parent(pid, 7).sido_code == "51"
+
+    def test_new_keyboards_fit_callback_and_width(self):
+        from silver_care.interactive import (
+            build_birth_month_keyboard,
+            build_birth_year_keyboard,
+            build_region_upgrade_keyboard,
+        )
+        big = 2_147_483_647
+        for mk in (build_region_upgrade_keyboard(big), build_birth_month_keyboard(big),
+                   build_birth_year_keyboard(big, 65, YEAR), build_birth_year_keyboard(big, 60, YEAR),
+                   build_mission_keyboard(big, 999999, 4, 5, age_only=True)):
+            for data in _all_callbacks(mk):
+                assert len(data.encode("utf-8")) <= MAX_CALLBACK_BYTES and data.isascii()
+            assert all(len(row) <= 5 for row in mk["inline_keyboard"])
+
+
+class TestSmartRunner:
+    def test_dispatch_smart_gates(self, monkeypatch, capsys):
+        import silver_bot_runner as runner
+        from datetime import datetime
+        d = SilverCareDatabase(":memory:")
+        d.upsert_benefits(SEED_BENEFITS)
+        in_window = datetime(2026, 12, 6, 7, 55, tzinfo=runner.KST)
+        outside = datetime(2026, 12, 6, 9, 0, tzinfo=runner.KST)
+        assert runner.in_smart_window(in_window) and not runner.in_smart_window(outside)
+        assert runner.run_dispatch_smart(d, "T", dry_run=False, confirm_live=False, now=in_window) == 1
+        assert runner.run_dispatch_smart(d, "T", dry_run=False, confirm_live=True, now=outside) == 0
+        assert "윈도우" in capsys.readouterr().out
+        assert runner.run_dispatch_smart(d, "", dry_run=True, confirm_live=False, now=outside) == 0
+        assert "DRY-RUN" in capsys.readouterr().out
+        assert runner.run_dispatch_smart(d, "T", dry_run=False, confirm_live=True, now=in_window) == 0
+        assert "Silence Rule" in capsys.readouterr().out
+        d.close()

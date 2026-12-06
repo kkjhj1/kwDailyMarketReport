@@ -300,5 +300,92 @@ class AdminOverhaulApiTests(unittest.TestCase):
         self.assertIn("visibility", html)
 
 
+
+class SilverOverviewAdminTests(unittest.TestCase):
+    """[ADMIN-SYNC] SilverCare overview: read-only sidecar aggregate, no chat ids, missing DB -> zero counts."""
+
+    def test_missing_sidecar_is_empty_and_never_created(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = MarketBriefDatabase(str(Path(tmp) / "alerts.sqlite3"))
+            out = db.get_silver_overview()
+            self.assertFalse(out["available"])
+            self.assertEqual(out["benefits"]["active"], 0)
+            self.assertIsNone(out["latest_sync"])
+            self.assertFalse((Path(tmp) / "silver_care.sqlite3").exists())
+            self.assertFalse(MarketBriefDatabase(":memory:").get_silver_overview()["available"])
+
+    def test_overview_counts_from_bot_written_sidecar_without_pii(self):
+        from datetime import date
+
+        from silver_care.fixtures.seed_benefits import SEED_BENEFITS
+        from silver_care.models import ParentProfile, SilverBenefit
+        from silver_care.storage.db import SilverCareDatabase
+
+        def gov(sid: str, **kw) -> SilverBenefit:
+            base = dict(id=0, title=f"보조금24 {sid}", jurisdiction_type="NATIONAL", category="SOCIAL", min_age=65,
+                        target_income="ALL", target_living="ANY", support_amount="월 1만원",
+                        is_pre_approval_required=False, requires_prescription=False, region_code="ALL",
+                        agency_name="보건복지부", application_period="상시", detail_guide="안내",
+                        phone_script="문의", parent_msg_template="{alias}", source="GOV24_API",
+                        external_service_id=sid, content_hash=sid)
+            base.update(kw)
+            return SilverBenefit(**base)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sdb = SilverCareDatabase(str(Path(tmp) / "silver_care.sqlite3"))
+            sdb.upsert_benefits(SEED_BENEFITS)
+            pid = sdb.save_parent(ParentProfile(id=0, chat_id=987654321, alias="", birth_year=1950, sido_code="11",
+                                                birth_month=3))
+            sdb.save_parent(ParentProfile(id=0, chat_id=987654321, alias="", birth_year=1958, sido_code="ALL"))
+            sdb.upsert_gov24_benefits([gov("A")])
+            sdb.upsert_gov24_benefits([gov("B"), gov("C", review_status="REVIEW_REQUIRED")])
+            sdb.add_exclusion(987654321, pid, 13)
+            sdb.set_mission_status(987654321, pid, 8, "DOCS_PREPARING")
+            sdb.record_sync_run("SUCCESS", pages_fetched=1, fetched_count=2, inserted_count=2)
+            sdb.log_dispatch(f"smart:{date.today().isoformat()}", 987654321, "SUCCESS")
+            sdb.close()
+
+            mdb = MarketBriefDatabase(str(Path(tmp) / "alerts.sqlite3"))
+            out = mdb.get_silver_overview()
+            self.assertTrue(out["available"])
+            self.assertEqual(out["benefits"]["gov24"], 3)
+            self.assertEqual(out["benefits"]["curated"], len(SEED_BENEFITS))
+            self.assertEqual(out["benefits"]["review_required"], 1)
+            self.assertEqual((out["parents"]["total"], out["parents"]["age_only"], out["parents"]["regional"],
+                              out["parents"]["with_birth_month"], out["parents"]["chats"]), (2, 1, 1, 1, 1))
+            self.assertEqual(out["exclusions"], {"total": 1, "by_reason": {"NOT_ELIGIBLE": 1}})
+            self.assertEqual(out["missions"], {"DOCS_PREPARING": 1})
+            self.assertEqual(out["events"]["pending"], 1)  # B (APPROVED, non-baseline) only
+            self.assertEqual(out["latest_sync"]["status"], "SUCCESS")
+            self.assertEqual(out["dispatch"][0]["success"], 1)
+            self.assertEqual(len(out["recent_gov24"]), 3)
+            self.assertNotIn("987654321", repr(out))  # PII-zero aggregate
+
+            with patch.dict(os.environ, {"ADMIN_API_TOKEN": "k3y"}):
+                client = TestClient(create_admin_app(db_path=str(Path(tmp) / "alerts.sqlite3"),
+                                                     env_path=Path(tmp) / "empty.env"))
+                self.assertEqual(client.get("/api/platform/silver/overview").status_code, 401)
+                res = client.get("/api/platform/silver/overview", headers={"X-Admin-Token": "k3y"})
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.json()["benefits"]["gov24"], 3)
+
+    def test_reader_is_guarded_and_ui_card_is_safe(self):
+        root = Path(__file__).resolve().parents[1]
+        reader = (root / "market_brief/storage/db.py").read_text(encoding="utf-8")
+        start = reader.index("def get_silver_overview")
+        body = reader[start:reader.index("\n    def ", start + 10)]
+        self.assertIn("_open_readonly_sidecar", body)
+        self.assertIn('_table_exists(conn, "silver_benefit_exclusions")', body)
+        self.assertNotIn("SilverCareDatabase(", body)
+        from market_brief.admin_ui import ADMIN_DASHBOARD_HTML as html
+        for marker in ('id="silverOverviewCard"', "/api/platform/silver/overview", "loadSilverOverview();",
+                       "#silverRefreshBtn { min-height: 44px;", "addEventListener('click', () => loadSilverOverview())",
+                       "${esc(g.title)}", "${esc(sr.error_message)}"):
+            self.assertIn(marker, html)
+        js = html[html.index("async function loadSilverOverview("):html.index("(function bindSilverUi()")]
+        self.assertNotIn("onclick", js)
+        self.assertNotIn("Number(", js)
+
+
 if __name__ == "__main__":
     unittest.main()

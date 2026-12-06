@@ -106,6 +106,40 @@ class LivingType(str, Enum):
         return {LivingType.ALONE: "혼자 사심", LivingType.COUPLE: "부부 함께", LivingType.FAM: "가족과 함께"}[self]
 
 
+class BenefitSource(str, Enum):
+    """혜택 출처: 팩트체크 큐레이션(1~31) vs 보조금24 OpenAPI 자동 수집."""
+    CURATED = "CURATED"
+    GOV24_API = "GOV24_API"
+
+
+class ReviewStatus(str, Enum):
+    APPROVED = "APPROVED"                # 매칭·알림 대상
+    REVIEW_REQUIRED = "REVIEW_REQUIRED"  # 고령자 근거 약함 → 기본 매칭 제외
+    DUPLICATE = "DUPLICATE"              # 큐레이션과 제목+기관 중복 → 큐레이션 대표 유지
+
+
+class ExclusionReason(str, Enum):
+    NOT_ELIGIBLE = "NOT_ELIGIBLE"      # [✖ 해당없음 · 다시 안 보기]
+    REJECTED = "REJECTED"              # 신청했으나 반려
+    DO_NOT_SUGGEST = "DO_NOT_SUGGEST"  # 추천 원치 않음
+
+
+class NotificationEventType(str, Enum):
+    """스마트 알림 트리거 (우선순위 순)."""
+    DEADLINE_D7 = "DEADLINE_D7"
+    NEW_GOV24_NOTICE = "NEW_GOV24_NOTICE"
+    AGE_MILESTONE = "AGE_MILESTONE"
+    MISSION_REMINDER = "MISSION_REMINDER"
+
+    @property
+    def priority(self) -> int:
+        return list(NotificationEventType).index(self)
+
+
+# 연령 마일스톤: 해당 나이가 되는 해의 생월에 1회 안내
+AGE_MILESTONES: tuple[int, ...] = (60, 65, 70, 75, 80)
+
+
 class ReliabilityGrade(str, Enum):
     """부모님 조건 대비 혜택 적용 신뢰도. 낮은 등급(C)이 우선한다."""
     GRADE_A = "조건 일치"
@@ -155,6 +189,15 @@ class SilverBenefit:
     source_url: str = ""           # 공식 공고/정보 누리집 (https 만)
     source_agency: str = ""        # 소관기관
     verified_at: str = "2026-11-01"  # 최종 팩트체크 기준일
+    # 보조금24 OpenAPI 연동 필드 (기본값 = 큐레이션 → 기존 호출부 하위호환)
+    source: str = BenefitSource.CURATED.value
+    external_service_id: str = ""
+    content_hash: str = ""
+    application_start: str = ""   # YYYY-MM-DD ('' = 미상/상시)
+    application_end: str = ""     # YYYY-MM-DD ('' = 미상/상시)
+    deadline_confidence: str = "NONE"  # HIGH(기간 파싱) / MEDIUM(단일 날짜) / NONE
+    review_status: str = ReviewStatus.APPROVED.value
+    max_age: Optional[int] = None
 
     @property
     def has_field_guide(self) -> bool:
@@ -176,6 +219,23 @@ class SilverBenefit:
     def category_label(self) -> str:
         return BenefitCategory(self.category).label
 
+    @property
+    def is_gov24(self) -> bool:
+        return self.source == BenefitSource.GOV24_API.value
+
+    @property
+    def is_regional(self) -> bool:
+        """지자체 전용 사업 (특정 시도 또는 보조금24 지자체 공고) — 연령대 1-클릭 프로필에는 비노출."""
+        return self.is_local and (self.region_code != "ALL" or self.is_gov24)
+
+    def deadline_date(self) -> Optional[date]:
+        if not self.application_end:
+            return None
+        try:
+            return date.fromisoformat(self.application_end)
+        except ValueError:
+            return None
+
 
 @dataclass
 class ParentProfile:
@@ -188,10 +248,16 @@ class ParentProfile:
     living_type: str = LivingType.ALONE.value
     is_pension_receiver: int = -1  # 1: 수급, 0: 미수급, -1: 모름
     is_low_income: int = -1        # 1: 해당, 0: 아님, -1: 모름
+    birth_month: int = 0           # 0: 미입력, 1..12: 생월 (연령 마일스톤 알림용)
 
     def __post_init__(self) -> None:
         LivingType(self.living_type)
         self.sido_code = normalize_sido_code(self.sido_code)
+        try:
+            month = int(self.birth_month or 0)
+        except (TypeError, ValueError):
+            month = 0
+        self.birth_month = month if 1 <= month <= 12 else 0
 
     def age_in(self, year: int) -> int:
         """해당 연도 중 도달하는 만 나이 (생일이 지나면 이 나이)."""
@@ -201,6 +267,11 @@ class ParentProfile:
     def is_age_only(self) -> bool:
         """연령대 1-클릭으로 만든 가상 프로필 (호칭 없음 · 전국 공통)."""
         return not self.alias and self.sido_code == "ALL"
+
+    @property
+    def is_alias_less(self) -> bool:
+        """연령대 1-클릭에서 출발한 프로필 (지역 승격 후에도 호칭 없음)."""
+        return not self.alias
 
     @property
     def age(self) -> int:
