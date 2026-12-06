@@ -181,6 +181,24 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         days_mode="CUSTOM",
         weekdays=(1,),
     ),
+    "kids_collect": TaskSpec(
+        task_id="kids_collect",
+        bot_id="kids_bot",
+        label="키즈 공공체험 OpenAPI 수집",
+        description="공공기관 OpenAPI에서 키즈 체험·예약 데이터를 매일 수집합니다.",
+        priority=8,
+        default_times=("06:30",),
+        days_mode="DAILY",
+    ),
+    "kids_dday_daily": TaskSpec(
+        task_id="kids_dday_daily",
+        bot_id="kids_bot",
+        label="키즈 예약 오픈 D-1/당일 알림",
+        description="매일 08:30 예약 오픈 D-1·당일 일정을 자녀 연령·지역에 맞춰 발송합니다.",
+        priority=9,
+        default_times=("08:30",),
+        days_mode="DAILY",
+    ),
     "chungyak_collect": TaskSpec(
         task_id="chungyak_collect",
         bot_id="chungyak_bot",
@@ -244,6 +262,27 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         weekdays=tuple(WEEKDAYS_MON_FRI),
         raw_cron_expr="7,22,37,52 9-15 * * 1-5",
         internal_scheduler_note="내부 데몬: 평일 09:00~15:30 15분 주기 감시",
+    ),
+    "silver_collect": TaskSpec(
+        task_id="silver_collect",
+        bot_id="silver_bot",
+        label="실버 보조금24 공고 수집",
+        description="매일 06:10 보조금24 OpenAPI 고령자 복지 공고를 수집합니다 (최초 적재는 알림 미생성).",
+        priority=12,
+        default_times=("06:10",),
+        days_mode="DAILY",
+        max_daily_runs=4,
+    ),
+    "silver_smart_dispatch": TaskSpec(
+        task_id="silver_smart_dispatch",
+        bot_id="silver_bot",
+        label="실버 스마트 맞춤 알림",
+        description="매일 07:55 마감 D-7·신규 공고·연령 마일스톤·미션 리마인드를 1통으로 발송합니다 "
+                    "(이벤트 0건이면 무발송, 07:50~08:05 윈도우 밖 보상 발송 금지).",
+        priority=13,
+        default_times=("07:55",),
+        days_mode="DAILY",
+        max_daily_runs=1,
     ),
 }
 

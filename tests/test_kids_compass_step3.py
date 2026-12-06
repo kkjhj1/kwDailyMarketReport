@@ -118,6 +118,6 @@ def test_food_is_pull_only_and_does_not_add_push_streams():
     messages = (build_weekend_push_messages(db, NOW.date()),
                 build_milestone_push_messages(db, NOW.date()),
                 build_dday_push_messages(db, NOW))
-    assert {m.stream for batch in messages for m in batch} <= {"weekend", "milestone", "milestone_d14", "dday"}
+    assert {m.stream for batch in messages for m in batch} <= {"weekend", "milestone", "milestone_d14", "dday", "dday_open"}
     db.close()
 

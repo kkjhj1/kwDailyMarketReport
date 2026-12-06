@@ -1922,6 +1922,45 @@ def create_admin_app(
         items, _has_more = db.list_chungyak_deliveries(status=status_norm or None, limit=limit)
         return items
 
+    # Chungyak V2 (실거래가 + LH): read-only sidecar readers; missing DB / table -> 200 + empty.
+    @app.get("/api/chungyak/sources")
+    def list_chungyak_sources_api(request: Request, provider: str = "", limit: int = 100):
+        verify_admin_token(request)
+        prov = (provider or "").strip().upper()
+        if prov and prov not in ("APPLYHOME", "LH"):
+            raise HTTPException(status_code=400, detail="provider는 APPLYHOME, LH 중 하나여야 합니다.")
+        return db.list_chungyak_sources(limit=max(1, min(int(limit), 500)), provider=prov)
+
+    @app.get("/api/chungyak/projects")
+    def list_chungyak_projects_api(request: Request, limit: int = 100):
+        verify_admin_token(request)
+        return db.list_chungyak_projects(limit=max(1, min(int(limit), 500)))
+
+    @app.get("/api/chungyak/address-resolutions")
+    def list_chungyak_address_resolutions_api(request: Request, status: str = "", limit: int = 100):
+        verify_admin_token(request)
+        st = (status or "").strip().upper()
+        allowed = ("PENDING", "EXACT", "SIGUNGU_ONLY", "AMBIGUOUS", "UNKNOWN")
+        if st and st not in allowed:
+            raise HTTPException(status_code=400, detail=f"status는 {', '.join(allowed)} 중 하나여야 합니다.")
+        return db.list_chungyak_address_resolutions(limit=max(1, min(int(limit), 500)), status=st)
+
+    @app.get("/api/chungyak/market-summaries")
+    def list_chungyak_market_summaries_api(request: Request, limit: int = 100):
+        verify_admin_token(request)
+        return db.list_chungyak_market_summaries(limit=max(1, min(int(limit), 500)))
+
+    @app.get("/api/chungyak/market-health")
+    def get_chungyak_market_health_api(request: Request):
+        verify_admin_token(request)
+        return db.get_chungyak_market_health()
+
+    # 👵 SilverCare (sidecar silver_care.sqlite3; read-only aggregate, no chat ids). Missing DB -> zero counts.
+    @app.get("/api/platform/silver/overview")
+    def get_silver_overview_api(request: Request, limit: int = 10):
+        verify_admin_token(request)
+        return db.get_silver_overview(recent_limit=max(1, min(int(limit), 50)))
+
     # Public mobile calendar (linked from the chungyak bot's /cal): public notice fields only, zero PII,
     # read-only sidecar. Missing DB / table -> 200 + {"items": []}.
     @app.get("/api/chungyak/calendar")
@@ -2263,6 +2302,20 @@ def create_admin_app(
                     active_only=False,
                 )
             }
+        finally:
+            db.close()
+
+    @app.get("/api/kids/collect-runs")
+    def list_kids_collect_runs(request: Request, limit: int = 20):
+        _require_strict_admin_token(request)
+        kids_path = _kids_db_path_for_request(request)
+        # Do not instantiate KidsCompassDatabase here: its constructor creates the
+        # schema, while an absent sidecar must remain absent for a read-only Admin view.
+        if kids_path != ":memory:" and not Path(kids_path).exists():
+            return {"runs": []}
+        db = KidsCompassDatabase(kids_path)
+        try:
+            return {"runs": db.list_collect_runs(limit=limit)}
         finally:
             db.close()
 

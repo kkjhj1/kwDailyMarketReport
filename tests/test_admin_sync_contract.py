@@ -41,7 +41,7 @@ def _schema_tables() -> dict[str, set[str]]:
         # the legacy Market/Travel admin contract. Part B adds only the shared
         # content catalogue to this contract; its Admin coverage is registered
         # in ADMIN_SYNC_REGISTRY above.
-        found[rel] = tables if rel != KIDS_CATALOG_SCHEMA_SOURCE else {"kids_content_catalog"} & tables
+        found[rel] = tables if rel != KIDS_CATALOG_SCHEMA_SOURCE else {"kids_content_catalog", "kids_collect_runs"} & tables
     return found
 
 
@@ -321,6 +321,36 @@ class AdminSyncContractTests(unittest.TestCase):
                 self.assertIn("text/html", page.headers["content-type"])
                 self.assertEqual(client.get("/chungyak/calendar").status_code, 200)
             self.assertFalse((Path(tmp) / "chungyak_brief.sqlite3").exists())
+
+    def test_silver_tables_registered_from_sidecar_schema(self):
+        self.assertIn("silver_care/storage/db.py", SCHEMA_SOURCES)
+        silver = _schema_tables()["silver_care/storage/db.py"]
+        self.assertEqual(silver, {
+            "silver_benefits", "silver_parents", "silver_bookmarks", "silver_missions", "silver_sessions",
+            "silver_dispatch_log", "silver_benefit_exclusions", "silver_gov24_sync_runs", "silver_notification_events",
+        })
+        self.assertIn("silver_sessions", ADMIN_EXEMPT_TABLES)
+        from market_brief.storage.db import MarketBriefDatabase
+
+        for table in silver - {"silver_sessions"}:
+            with self.subTest(table=table):
+                meta = ADMIN_SYNC_REGISTRY[table]
+                self.assertEqual((meta["bot_id"], meta["db_file"]), ("silver_bot", "silver_care.sqlite3"))
+                self.assertEqual(meta["admin_api"], ["GET /api/platform/silver/overview"])
+                self.assertEqual(meta["db_reader"], "MarketBriefDatabase.get_silver_overview")
+                self.assertTrue(callable(getattr(MarketBriefDatabase, "get_silver_overview", None)))
+
+    def test_silver_migrated_columns_are_surfaced(self):
+        """Additive silver_benefits / silver_parents columns read by the Admin overview (old sidecar -> 0 counts)."""
+        from silver_care.storage.db import BENEFIT_MIGRATIONS, PARENT_MIGRATIONS
+
+        reader = (ROOT / "market_brief/storage/db.py").read_text(encoding="utf-8")
+        body = reader[reader.index("def get_silver_overview"):]
+        for col in ("source", "review_status", "application_end", "first_seen_at"):
+            self.assertIn(col, {c for c, _ in BENEFIT_MIGRATIONS})
+            self.assertIn(col, body[:6000])
+        self.assertEqual([c for c, _ in PARENT_MIGRATIONS], ["birth_month"])
+        self.assertIn("birth_month", body[:6000])
 
     def test_registered_admin_apis_exist_on_app(self):
         import tempfile

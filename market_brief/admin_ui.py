@@ -982,6 +982,9 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     .watch-card-actions .btn { min-height: 44px; min-width: 44px; }
     #subpane-custom-dispatch .chungyak-filter-bar { grid-template-columns: minmax(0, 1fr); }
     .chungyak-panel .hist-card { min-width: 0; overflow-wrap: anywhere; }
+    .silver-panel { min-width: 0; overflow-wrap: anywhere; }
+    .silver-panel .hist-card { min-width: 0; overflow-wrap: anywhere; }
+    #silverRefreshBtn { min-height: 44px; min-width: 44px; }
     .chungyak-panel .form-select, #chungyakRefreshBtn { min-height: 44px; }
 
     /* Mobile Responsive Overrides */
@@ -2271,6 +2274,18 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           </div>
           <div id="kidsCatalogImportStatus" class="hist-meta" style="margin-top:8px;"></div>
         </div>
+        <div class="card">
+          <div class="card-header" style="margin-bottom:10px;">
+            <div>
+              <h3 class="card-title">📡 OpenAPI 수집 실행 이력</h3>
+              <p class="card-desc">키즈 공공기관 데이터 수집 결과와 오류를 최근 실행순으로 확인합니다.</p>
+            </div>
+            <button class="btn btn-primary hist-touch" type="button" data-kids-action="load-collect-runs">🔃 이력 새로고침</button>
+          </div>
+          <div id="kidsCollectRunsList" class="hist-card-list">
+            <div class="hist-meta">수집 이력을 불러오는 중...</div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -2338,6 +2353,21 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           <span style="font-size:12px; color:var(--text-muted);">최근 15건</span>
         </div>
         <div id="auditLogList" style="max-height:280px; overflow-y:auto;"></div>
+      </div>
+
+      <!-- SilverCare (sidecar silver_care.sqlite3, read-only aggregate · no chat ids) -->
+      <div class="card silver-panel" id="silverOverviewCard">
+        <div class="watch-panel-head">
+          <h3 class="card-title">👵 실버케어 현황 (보조금24 · 스마트 알림)</h3>
+          <button class="btn btn-sm hist-touch" id="silverRefreshBtn" type="button">🔃 새로고침</button>
+        </div>
+        <div class="watch-stats" id="silverStats"></div>
+        <div class="watch-section-label">📥 보조금24 최근 동기화 · 알림 이벤트</div>
+        <div id="silverSyncInfo" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
+        <div class="watch-section-label">🆕 최근 보조금24 공고</div>
+        <div id="silverGov24List" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
+        <div class="watch-section-label">📨 최근 발송 원장 (주간 weekly: · 스마트 smart:)</div>
+        <div id="silverDispatchList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
       </div>
 
       <!-- Collapsible Advanced Settings -->
@@ -2550,6 +2580,11 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             <div id="chungyakProfileList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
             <div class="watch-section-label">📋 최근 공고</div>
             <div id="chungyakNoticeList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
+            <div class="watch-section-label">📈 실거래가 · 주소 해석 상태 (V2, read-only)</div>
+            <div class="watch-stats" id="chungyakV2Stats"></div>
+            <div id="chungyakMarketList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
+            <div class="watch-section-label">🏛 원천 공고 (청약홈 1:1 · LH 보완, 알림정책)</div>
+            <div id="chungyakSourceList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
           </div>
           </div>
         </div>
@@ -2892,6 +2927,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       if (s === null || s === undefined) return '';
       return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
+    const escapeHtml = esc;
 
     function toast(msg) {
       const w = document.getElementById('toastWrap');
@@ -3004,7 +3040,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === `pane-${tab}`));
       if (tab === 'users') return loadUsers();
       if (tab === 'bots') {
-        if (S.botSubTab === 'kids') loadKidsCatalog();
+        if (S.botSubTab === 'kids') { loadKidsCatalog(); loadKidsCollectRuns(); }
         return loadBots();
       }
       if (tab === 'dashboard') return loadDashboard();
@@ -3023,7 +3059,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       document.querySelectorAll('#pane-bots .bot-subpane').forEach(p => {
         p.style.display = p.dataset.botSubpane === sub ? '' : 'none';
       });
-      if (sub === 'kids' && changed) loadKidsCatalog();
+      if (sub === 'kids' && changed) { loadKidsCatalog(); loadKidsCollectRuns(); }
       if (sub === 'schedules' && changed && !SCH.data) loadSchedules();
     }
 
@@ -3052,6 +3088,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         if (schedRow) { focusScheduleTask(schedRow.dataset.schedFocus); return; }
         const cdBtn = t.closest('[data-cd-domain]');
         if (cdBtn) { switchCustomDomain(cdBtn.dataset.cdDomain); }
+        const kidsAction = t.closest('[data-kids-action]');
+        if (kidsAction && kidsAction.dataset.kidsAction === 'load-collect-runs') { loadKidsCollectRuns(); }
       });
       const statusSel = document.getElementById('userStatusFilter');
       if (statusSel) statusSel.addEventListener('change', () => filterUserStatus(statusSel.value));
@@ -3102,6 +3140,29 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         }).join('');
       } catch (e) {
         list.innerHTML = `<div style="color:var(--danger);">카탈로그 로드 실패: ${esc(e.message)}</div>`;
+      }
+    }
+
+    async function loadKidsCollectRuns() {
+      const list = document.getElementById('kidsCollectRunsList');
+      if (!list) return;
+      list.innerHTML = '<div class="hist-meta">수집 이력을 불러오는 중...</div>';
+      try {
+        const result = await req('/api/kids/collect-runs');
+        const runs = Array.isArray(result.runs) ? result.runs : [];
+        if (!runs.length) {
+          list.innerHTML = '<div class="hist-meta">수집 실행 이력이 없습니다.</div>';
+          return;
+        }
+        list.innerHTML = runs.map(run => `<article class="hist-card">
+          <div class="hist-card-top"><span><b>${escapeHtml(run.source || '-')}</b> <span class="hist-badge info">${escapeHtml(run.status || '-')}</span></span>
+            <span class="hist-meta">#${escapeHtml(run.run_id || '-')}</span></div>
+          <div class="hist-diff-line">수집 ${escapeHtml(run.fetched_count || 0)} · 채택 ${escapeHtml(run.accepted_count || 0)} · 필터 제외 ${escapeHtml(run.filtered_out_count || 0)} · 비활성화 ${escapeHtml(run.deactivated_count || 0)}</div>
+          <div class="hist-meta">시작 ${escapeHtml(run.started_at || '-')} · 종료 ${escapeHtml(run.finished_at || '-')}</div>
+          ${run.error_message ? `<div class="hist-meta" style="color:var(--danger);">오류: ${escapeHtml(run.error_message)}</div>` : ''}
+        </article>`).join('');
+      } catch (e) {
+        list.innerHTML = `<div style="color:var(--danger);">수집 이력 로드 실패: ${escapeHtml(e.message)}</div>`;
       }
     }
 
@@ -5089,6 +5150,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     async function loadDashboard() {
       loadOpsActionQueue();
       loadDeliveryMonitor('dashboard');
+      loadSilverOverview();
       try {
         const [ov, setRes] = await Promise.all([
           req('/api/platform/overview'),
@@ -5547,6 +5609,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             </div>
             <div class="hist-meta">${esc(n.region_sido || '-')} · 접수 ${esc(n.receipt_start || '미정')}~${esc(n.receipt_end || '미정')} · 최저 ${esc(n.min_price_eok ? n.min_price_eok + '억' : '-')}${n.cmpet_summary ? ' · 경쟁률 ' + esc(n.cmpet_summary) : ''}${n.move_in_ym ? ' · 입주 ' + esc(n.move_in_ym) : ''}${n.is_regulated === true ? ' · 🔒 규제' : ''}</div>
           </div>`).join('') || '<div class="hist-meta">수집된 청약 공고가 없습니다.</div>';
+        loadChungyakV2Panel();
       } catch (e) {
         statsEl.innerHTML = '';
         delivEl.innerHTML = `<div style="color:var(--danger);">청약 현황 로드 실패: ${esc(e.message)}</div>`;
@@ -5554,6 +5617,117 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         noticeEl.innerHTML = '';
       }
     }
+
+    // Chungyak V2: 실거래가 통계 / 주소 해석 / 원천(LH 알림정책). Server-formatted Decimal text only; esc() everywhere.
+    //   STALE 은 '캐시 자료'로만 표기(최신 표기 금지), 전세가율은 COMPUTED 일 때만 서버가 값을 내려준다.
+    function chungyakCountLine(obj) {
+      const o = obj && typeof obj === 'object' ? obj : {};
+      return Object.keys(o).map(k => `${k} ${o[k]}`).join(' · ') || '-';
+    }
+
+    async function loadChungyakV2Panel() {
+      const statsEl = document.getElementById('chungyakV2Stats');
+      const marketEl = document.getElementById('chungyakMarketList');
+      const srcEl = document.getElementById('chungyakSourceList');
+      if (!marketEl || !srcEl) return;
+      try {
+        const [health, markets, sources] = await Promise.all([
+          req('/api/chungyak/market-health'),
+          req('/api/chungyak/market-summaries?limit=20'),
+          req('/api/chungyak/sources?limit=30'),
+        ]);
+        const h = health || {};
+        const cache = h.cache || {};
+        const lawd = Array.isArray(h.lawd_table) && h.lawd_table.length ? h.lawd_table[0] : null;
+        if (statsEl) {
+          statsEl.innerHTML = [
+            ['🧭 LAWD 표', lawd ? `${lawd.version} (${lawd.rows})` : '-'],
+            ['🗄 캐시', `${cache.entries || 0} (유효 ${cache.fresh || 0})`],
+            ['⛔ 실패 캐시', cache.negative || 0],
+            ['🏛 LH 원천', (h.sources && h.sources.LH) || 0],
+          ].map(([label, n]) => `<div class="watch-stat"><b>${esc(n)}</b><span>${esc(label)}</span></div>`).join('');
+        }
+        const ml = Array.isArray(markets) ? markets : [];
+        marketEl.innerHTML = `<div class="hist-meta">주소 해석: ${esc(chungyakCountLine(h.resolutions))} · 통계: ${esc(chungyakCountLine(h.stats))} · 실패코드: ${esc(chungyakCountLine(cache.errors))}</div>` + (ml.map(m => `
+          <div class="hist-card" data-freshness="${esc(m.freshness)}">
+            <div class="hist-card-top">
+              <span><b>${esc(m.house_name || m.source_key)}</b> <span class="hist-meta">${esc(m.lawd_cd || m.resolution_status || '-')}</span></span>
+              <span class="hist-badge ${m.freshness === 'FRESH' ? 'ok' : (m.freshness === 'STALE' ? 'warn' : 'bad')}">${esc(m.freshness_label)}</span>
+            </div>
+            <div class="hist-meta">매매 ${esc(m.trade_count === null || m.trade_count === undefined ? '-' : m.trade_count)}건 중앙 ${esc(m.trade_median_text || '-')} · 전세 ${esc(m.jeonse_count === null || m.jeonse_count === undefined ? '-' : m.jeonse_count)}건 중앙 ${esc(m.jeonse_median_text || '-')} · 전세가율 ${esc(m.jeonse_ratio_pct ? m.jeonse_ratio_pct + '%' : '미산출(' + (m.ratio_status || '-') + ')')}</div>
+            <div class="hist-meta">면적 ${esc(m.area_basis || '-')} / ${esc(m.area_match_status || '-')}${m.stale_reason ? ' · 사유 ' + esc(m.stale_reason) : ''}</div>
+          </div>`).join('') || '<div class="hist-meta">실거래 통계가 아직 없습니다.</div>');
+        const sl = Array.isArray(sources) ? sources : [];
+        srcEl.innerHTML = `<div class="hist-meta">LH 알림정책: ${esc(chungyakCountLine(h.lh_policies))}</div>` + (sl.map(s => `
+          <div class="hist-card" data-provider="${esc(s.source_provider)}">
+            <div class="hist-card-top">
+              <span><b>${esc(s.title || s.source_key)}</b> <span class="hist-meta">${esc(s.source_provider)} · ${esc(s.program_label || s.program_type || '-')}</span></span>
+              <span class="hist-badge ${s.alert_policy === 'APPLYHOME_LEGACY' ? 'ok' : 'warn'}">${esc(s.alert_policy || '-')}</span>
+            </div>
+            <div class="hist-meta"><code>${esc(s.source_key)}</code> · ${esc(s.region_sido || s.region_name || '-')} · 공고 ${esc(s.announce_date || '-')} · 마감 ${esc(s.receipt_end || '-')} · 프로젝트 <code>${esc(s.canonical_project_id || '-')}</code></div>
+          </div>`).join('') || '<div class="hist-meta">원천 공고가 없습니다.</div>');
+      } catch (e) {
+        if (statsEl) statsEl.innerHTML = '';
+        marketEl.innerHTML = `<div style="color:var(--danger);">V2 현황 로드 실패: ${esc(e.message)}</div>`;
+        srcEl.innerHTML = '';
+      }
+    }
+
+    // 👵 SilverCare overview (read-only sidecar aggregate). All dynamic values go through esc().
+    async function loadSilverOverview() {
+      const statsEl = document.getElementById('silverStats');
+      const syncEl = document.getElementById('silverSyncInfo');
+      const govEl = document.getElementById('silverGov24List');
+      const dispEl = document.getElementById('silverDispatchList');
+      if (!statsEl || !syncEl || !govEl || !dispEl) return;
+      try {
+        const o = await req('/api/platform/silver/overview?limit=10');
+        if (!o || !o.available) {
+          statsEl.innerHTML = '';
+          syncEl.innerHTML = '<div class="hist-meta">실버케어 DB(silver_care.sqlite3)가 아직 없습니다.</div>';
+          govEl.innerHTML = '';
+          dispEl.innerHTML = '';
+          return;
+        }
+        const b = o.benefits || {}, p = o.parents || {}, ev = o.events || {}, ex = o.exclusions || {};
+        statsEl.innerHTML = [
+          ['📚 혜택(활성)', b.active], ['🆕 보조금24', b.gov24], ['👵 부모 프로필', p.total], ['📍 지역 승격', p.regional],
+          ['🔎 검수 대기', b.review_required], ['✖ 영구 제외', ex.total], ['⏳ 알림 대기', ev.pending], ['✅ 알림 발송', ev.dispatched],
+        ].map(([label, n]) => `<div class="watch-stat"><b>${esc(n ?? 0)}</b><span>${esc(label)}</span></div>`).join('');
+        const sr = o.latest_sync;
+        const types = Object.entries(ev.by_type || {}).map(([k, n]) => `${k} ${n}`).join(' · ');
+        const missions = Object.entries(o.missions || {}).map(([k, n]) => `${k} ${n}`).join(' · ');
+        syncEl.innerHTML = `
+          <div class="hist-card" data-status="${esc(sr ? sr.status : 'NONE')}">
+            <div class="hist-card-top"><span><b>${esc(sr ? sr.status : '동기화 이력 없음')}</b></span>
+              <span class="hist-meta">${esc(sr ? sr.finished_at : '-')}</span></div>
+            ${sr ? `<div class="hist-meta">페이지 ${esc(sr.pages_fetched)} · 수집 ${esc(sr.fetched_count)} · 신규 ${esc(sr.inserted_count)} · 갱신 ${esc(sr.updated_count)}</div>` : ''}
+            ${sr && sr.error_message ? `<div class="hist-meta" style="color:var(--danger);">${esc(sr.error_message)}</div>` : ''}
+            <div class="hist-meta">이벤트: ${esc(types || '-')}</div>
+            <div class="hist-meta">미션: ${esc(missions || '-')} · 찜 ${esc(o.bookmarks ?? 0)} · 생월 입력 ${esc(p.with_birth_month ?? 0)}</div>
+          </div>`;
+        govEl.innerHTML = (o.recent_gov24 || []).map(g => `
+          <div class="hist-card" data-status="${esc(g.review_status)}">
+            <div class="hist-card-top"><span><b>${esc(g.title)}</b></span><span class="hist-meta">${esc(g.review_status)}</span></div>
+            <div class="hist-meta">${esc(g.jurisdiction_type)} · ${esc(g.region_code)} · 마감 ${esc(g.application_end || '상시/미상')} (${esc(g.deadline_confidence)}) · 첫 수집 ${esc(g.first_seen_at || '-')}</div>
+          </div>`).join('') || '<div class="hist-meta">수집된 보조금24 공고가 없습니다.</div>';
+        dispEl.innerHTML = (o.dispatch || []).map(d => `
+          <div class="hist-card" data-status="${esc(d.success === d.total ? 'SUCCESS' : 'PARTIAL')}">
+            <div class="hist-card-top"><span><code>${esc(d.dispatch_key)}</code></span><span class="hist-meta">${esc(d.success)}/${esc(d.total)} 성공</span></div>
+            <div class="hist-meta">${esc(d.last_sent_at)}</div>
+          </div>`).join('') || '<div class="hist-meta">발송 이력이 없습니다.</div>';
+      } catch (e) {
+        statsEl.innerHTML = '';
+        syncEl.innerHTML = `<div style="color:var(--danger);">실버케어 현황 로드 실패: ${esc(e.message)}</div>`;
+        govEl.innerHTML = '';
+        dispEl.innerHTML = '';
+      }
+    }
+
+    (function bindSilverUi() {
+      const btn = document.getElementById('silverRefreshBtn');
+      if (btn) btn.addEventListener('click', () => loadSilverOverview());
+    })();
 
     (function bindChungyakUi() {
       const bind = (id, evt, fn) => { const el = document.getElementById(id); if (el) el.addEventListener(evt, fn); };

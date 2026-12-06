@@ -181,6 +181,10 @@ class ExperienceItem:
     booking_open_rule: str
     key_points: str
     operating_hours: str = ""  # 예: "10:00~18:00 (입장마감 17:00 · 매주 월 휴관)"
+    source: str = "SEED"
+    external_id: str = ""
+    valid_until: str = ""
+    last_synced_at: str = ""
 
 
 @dataclass
@@ -192,6 +196,11 @@ class BookingEvent:
     target_date_range: str
     booking_url: str
     memo: str
+    source: str = "SEED"
+    external_key: str = ""
+    is_active: bool = True
+    valid_until: str = ""
+    last_synced_at: str = ""
 
 
 @dataclass

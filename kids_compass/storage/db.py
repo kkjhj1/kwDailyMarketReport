@@ -108,7 +108,11 @@ CREATE TABLE IF NOT EXISTS kids_experiences (
     booking_open_rule TEXT NOT NULL DEFAULT '',
     key_points TEXT NOT NULL DEFAULT '',
     operating_hours TEXT NOT NULL DEFAULT '',
-    is_active INTEGER NOT NULL DEFAULT 1
+    is_active INTEGER NOT NULL DEFAULT 1,
+    source TEXT NOT NULL DEFAULT 'SEED',
+    external_id TEXT NOT NULL DEFAULT '',
+    valid_until TEXT NOT NULL DEFAULT '',
+    last_synced_at TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS kids_content_catalog (
     content_id TEXT PRIMARY KEY,
@@ -131,7 +135,24 @@ CREATE TABLE IF NOT EXISTS kids_booking_events (
     open_datetime TEXT NOT NULL,
     target_date_range TEXT NOT NULL DEFAULT '',
     booking_url TEXT NOT NULL DEFAULT '',
-    memo TEXT NOT NULL DEFAULT ''
+    memo TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'SEED',
+    external_key TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    valid_until TEXT NOT NULL DEFAULT '',
+    last_synced_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS kids_collect_runs (
+    run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL,
+    fetched_count INTEGER NOT NULL DEFAULT 0,
+    accepted_count INTEGER NOT NULL DEFAULT 0,
+    filtered_out_count INTEGER NOT NULL DEFAULT 0,
+    deactivated_count INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT NOT NULL DEFAULT '',
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS kids_notification_deliveries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -507,8 +528,42 @@ class KidsCompassDatabase:
         return {r[1]: r for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
 
     def _migrate(self) -> None:
-        if "operating_hours" not in self._columns("kids_experiences"):
-            self.conn.execute("ALTER TABLE kids_experiences ADD COLUMN operating_hours TEXT NOT NULL DEFAULT ''")
+        self._add_columns("kids_experiences", (
+            ("operating_hours", "TEXT NOT NULL DEFAULT ''"),
+            ("source", "TEXT NOT NULL DEFAULT 'SEED'"),
+            ("external_id", "TEXT NOT NULL DEFAULT ''"),
+            ("valid_until", "TEXT NOT NULL DEFAULT ''"),
+            ("last_synced_at", "TEXT NOT NULL DEFAULT ''"),
+        ))
+        self._add_columns("kids_booking_events", (
+            ("source", "TEXT NOT NULL DEFAULT 'SEED'"),
+            ("external_key", "TEXT NOT NULL DEFAULT ''"),
+            ("is_active", "INTEGER NOT NULL DEFAULT 1"),
+            ("valid_until", "TEXT NOT NULL DEFAULT ''"),
+            ("last_synced_at", "TEXT NOT NULL DEFAULT ''"),
+        ))
+        self.conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_kids_exp_source_ext "
+            "ON kids_experiences(source, external_id) WHERE external_id != ''"
+        )
+        self.conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_kids_booking_source_ext "
+            "ON kids_booking_events(source, external_key) WHERE external_key != ''"
+        )
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS kids_collect_runs (
+                run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source TEXT NOT NULL,
+                status TEXT NOT NULL,
+                fetched_count INTEGER NOT NULL DEFAULT 0,
+                accepted_count INTEGER NOT NULL DEFAULT 0,
+                filtered_out_count INTEGER NOT NULL DEFAULT 0,
+                deactivated_count INTEGER NOT NULL DEFAULT 0,
+                error_message TEXT NOT NULL DEFAULT '',
+                started_at TEXT NOT NULL,
+                finished_at TEXT NOT NULL DEFAULT ''
+            )"""
+        )
         profile_cols = self._columns("kids_user_profiles")
         if "alert_health_dday" not in profile_cols:
             self.conn.execute("ALTER TABLE kids_user_profiles ADD COLUMN alert_health_dday INTEGER NOT NULL DEFAULT 1")
@@ -1205,22 +1260,27 @@ class KidsCompassDatabase:
                 """INSERT INTO kids_experiences
                    (exp_id, title, age_group, category, region_sido, region_sigungu, venue_name, fee_type, fee_detail,
                     is_indoor, stroller_accessible, nursing_room, booking_required, booking_url, booking_open_rule,
-                    key_points, operating_hours, is_active)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                     key_points, operating_hours, is_active, source, external_id, valid_until, last_synced_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
                    ON CONFLICT(exp_id) DO UPDATE SET
                     title=excluded.title, age_group=excluded.age_group, category=excluded.category,
                     region_sido=excluded.region_sido, region_sigungu=excluded.region_sigungu,
                     venue_name=excluded.venue_name, fee_type=excluded.fee_type, fee_detail=excluded.fee_detail,
                     is_indoor=excluded.is_indoor, stroller_accessible=excluded.stroller_accessible,
                     nursing_room=excluded.nursing_room, booking_required=excluded.booking_required,
-                    booking_url=excluded.booking_url, booking_open_rule=excluded.booking_open_rule,
-                    key_points=excluded.key_points, operating_hours=excluded.operating_hours""",
+                     booking_url=excluded.booking_url, booking_open_rule=excluded.booking_open_rule,
+                     key_points=excluded.key_points, operating_hours=excluded.operating_hours,
+                     is_active=excluded.is_active, source=excluded.source, external_id=excluded.external_id,
+                     valid_until=excluded.valid_until, last_synced_at=excluded.last_synced_at
+                     WHERE kids_experiences.source = 'SEED'
+                        OR kids_experiences.source = excluded.source""",
                 (e.exp_id, e.title, e.age_group.value, e.category.value, e.region_sido, e.region_sigungu,
                  e.venue_name, e.fee_type, e.fee_detail, int(e.is_indoor), int(e.stroller_accessible),
                  int(e.nursing_room), int(e.booking_required), e.booking_url, e.booking_open_rule, e.key_points,
-                 e.operating_hours),
+                  e.operating_hours, getattr(e, "source", "SEED") or "SEED", getattr(e, "external_id", "") or "",
+                  getattr(e, "valid_until", "") or "", getattr(e, "last_synced_at", "") or ""),
             )
-            n += 1
+            n += 1 if self.conn.execute("SELECT changes()").fetchone()[0] else 0
         self.conn.commit()
         return n
 
@@ -1235,6 +1295,10 @@ class KidsCompassDatabase:
             booking_required=bool(r["booking_required"]), booking_url=r["booking_url"],
             booking_open_rule=r["booking_open_rule"], key_points=r["key_points"],
             operating_hours=r["operating_hours"] if "operating_hours" in r.keys() else "",
+             source=r["source"] if "source" in r.keys() else "SEED",
+             external_id=r["external_id"] if "external_id" in r.keys() else "",
+             valid_until=r["valid_until"] if "valid_until" in r.keys() else "",
+             last_synced_at=r["last_synced_at"] if "last_synced_at" in r.keys() else "",
         )
 
     def list_experiences(
@@ -1245,7 +1309,7 @@ class KidsCompassDatabase:
         indoor_only: bool = False,
     ) -> list[ExperienceItem]:
         """age_group filter also matches AgeGroup.ALL items; AgeGroup.ALL itself means 'no age filter'."""
-        sql, params = "SELECT * FROM kids_experiences WHERE is_active = 1", []
+        sql, params = "SELECT * FROM kids_experiences WHERE is_active = 1 AND region_sido != 'UNKNOWN'", []
         if age_group is not None and age_group != AgeGroup.ALL:
             sql += " AND age_group IN (?, ?)"
             params += [age_group.value, AgeGroup.ALL.value]
@@ -1271,28 +1335,194 @@ class KidsCompassDatabase:
     def upsert_booking_events(self, events: Iterable[BookingEvent]) -> int:
         n = 0
         for b in events:
+            if (getattr(b, "source", "SEED") or "SEED") != "SEED":
+                raise ValueError("upsert_booking_events accepts SEED rows only")
             self.conn.execute(
-                """INSERT OR REPLACE INTO kids_booking_events
-                   (booking_id, exp_id, title, open_datetime, target_date_range, booking_url, memo)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (b.booking_id, b.exp_id, b.title, b.open_datetime, b.target_date_range, b.booking_url, b.memo),
+                """INSERT INTO kids_booking_events
+                   (booking_id, exp_id, title, open_datetime, target_date_range, booking_url, memo,
+                    source, external_key, is_active, valid_until, last_synced_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                   ON CONFLICT(booking_id) DO UPDATE SET
+                    exp_id=excluded.exp_id, title=excluded.title, open_datetime=excluded.open_datetime,
+                    target_date_range=excluded.target_date_range, booking_url=excluded.booking_url,
+                    memo=excluded.memo, is_active=1, valid_until=excluded.valid_until,
+                    last_synced_at=excluded.last_synced_at
+                    WHERE kids_booking_events.source = 'SEED'""",
+                (b.booking_id, b.exp_id, b.title, b.open_datetime, b.target_date_range, b.booking_url, b.memo,
+                 getattr(b, "source", "SEED") or "SEED", getattr(b, "external_key", "") or "",
+                 getattr(b, "valid_until", "") or "", getattr(b, "last_synced_at", "") or ""),
             )
-            n += 1
+            n += 1 if self.conn.execute("SELECT changes()").fetchone()[0] else 0
         self.conn.commit()
         return n
 
-    def list_upcoming_bookings(self, start: str, end: str) -> list[BookingEvent]:
+    def list_upcoming_bookings(self, start: str, end: str, today: Optional[When] = None) -> list[BookingEvent]:
         """Events with start <= open_datetime < end ('YYYY-MM-DD HH:MM' strings sort chronologically)."""
+        today_str = _ts(today)[:10] if today is not None else date.today().isoformat()
         rows = self.conn.execute(
-            "SELECT * FROM kids_booking_events WHERE open_datetime >= ? AND open_datetime < ? ORDER BY open_datetime, booking_id",
-            (start, end),
+            """SELECT b.* FROM kids_booking_events b
+               JOIN kids_experiences e ON e.exp_id = b.exp_id
+               WHERE b.open_datetime >= ? AND b.open_datetime < ?
+                 AND b.is_active = 1 AND e.is_active = 1
+                 AND (b.valid_until = '' OR b.valid_until >= ?)
+                 AND (e.valid_until = '' OR e.valid_until >= ?)
+               ORDER BY b.open_datetime, b.booking_id""",
+            (start, end, today_str, today_str),
         ).fetchall()
         return [
             BookingEvent(booking_id=r["booking_id"], exp_id=r["exp_id"], title=r["title"],
                          open_datetime=r["open_datetime"], target_date_range=r["target_date_range"],
-                         booking_url=r["booking_url"], memo=r["memo"])
+                         booking_url=r["booking_url"], memo=r["memo"],
+                         source=r["source"] if "source" in r.keys() else "SEED",
+                         external_key=r["external_key"] if "external_key" in r.keys() else "",
+                         is_active=bool(r["is_active"]) if "is_active" in r.keys() else True,
+                         valid_until=r["valid_until"] if "valid_until" in r.keys() else "",
+                         last_synced_at=r["last_synced_at"] if "last_synced_at" in r.keys() else "")
             for r in rows
         ]
+
+    def upsert_openapi_experiences_and_bookings(
+        self,
+        source: str,
+        exps: Iterable[ExperienceItem],
+        bookings: Iterable[BookingEvent],
+        complete_snapshot: bool,
+        today: Optional[When] = None,
+        now_iso: Optional[str] = None,
+    ) -> dict[str, int]:
+        """Atomically upsert one external source without ever replacing SEED rows.
+
+        ``complete_snapshot`` is deliberately required by callers: a failed/partial API response
+        may refresh rows but can never deactivate rows that were not returned.
+        """
+        source = str(source or "").strip()
+        if not source or source == "SEED":
+            raise ValueError("an external source name is required")
+        today_str = _ts(today)[:10] if today is not None else date.today().isoformat()
+        stamp = str(now_iso or _now()).replace("T", " ")
+        exp_list = list(exps)
+        booking_list = list(bookings)
+        exp_keys: list[str] = []
+        booking_keys: list[str] = []
+        written = 0
+        deactivated = 0
+
+        with self.conn:
+            for e in exp_list:
+                ext = str(getattr(e, "external_id", "") or "").strip()
+                if not ext:
+                    raise ValueError("OpenAPI experiences require external_id")
+                existing = self.conn.execute(
+                    "SELECT source FROM kids_experiences WHERE exp_id = ?", (e.exp_id,)
+                ).fetchone()
+                if existing and existing["source"] != source:
+                    raise sqlite3.IntegrityError(
+                        f"experience id collision across sources: {e.exp_id}"
+                    )
+                self.conn.execute(
+                    """INSERT INTO kids_experiences
+                       (exp_id, title, age_group, category, region_sido, region_sigungu, venue_name, fee_type,
+                        fee_detail, is_indoor, stroller_accessible, nursing_room, booking_required, booking_url,
+                        booking_open_rule, key_points, operating_hours, is_active, source, external_id,
+                        valid_until, last_synced_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+                       ON CONFLICT(source, external_id) WHERE external_id != '' DO UPDATE SET
+                        exp_id=excluded.exp_id, title=excluded.title, age_group=excluded.age_group,
+                        category=excluded.category, region_sido=excluded.region_sido,
+                        region_sigungu=excluded.region_sigungu, venue_name=excluded.venue_name,
+                        fee_type=excluded.fee_type, fee_detail=excluded.fee_detail, is_indoor=excluded.is_indoor,
+                        stroller_accessible=excluded.stroller_accessible, nursing_room=excluded.nursing_room,
+                        booking_required=excluded.booking_required, booking_url=excluded.booking_url,
+                        booking_open_rule=excluded.booking_open_rule, key_points=excluded.key_points,
+                        operating_hours=excluded.operating_hours, is_active=1, valid_until=excluded.valid_until,
+                        last_synced_at=excluded.last_synced_at""",
+                    (e.exp_id, e.title, e.age_group.value, e.category.value, e.region_sido, e.region_sigungu,
+                     e.venue_name, e.fee_type, e.fee_detail, int(e.is_indoor), int(e.stroller_accessible),
+                     int(e.nursing_room), int(e.booking_required), e.booking_url, e.booking_open_rule,
+                     e.key_points, e.operating_hours, source, ext, getattr(e, "valid_until", "") or "", stamp),
+                )
+                exp_keys.append(ext)
+                written += 1
+
+            for b in booking_list:
+                ext = str(getattr(b, "external_key", "") or "").strip()
+                if not ext:
+                    raise ValueError("OpenAPI bookings require external_key")
+                existing = self.conn.execute(
+                    "SELECT source FROM kids_booking_events WHERE booking_id = ?", (int(b.booking_id),)
+                ).fetchone()
+                booking_id = int(b.booking_id)
+                if existing and existing["source"] != source:
+                    booking_id = self._next_openapi_booking_id()
+                self.conn.execute(
+                    """INSERT INTO kids_booking_events
+                       (booking_id, exp_id, title, open_datetime, target_date_range, booking_url, memo,
+                        source, external_key, is_active, valid_until, last_synced_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                       ON CONFLICT(source, external_key) WHERE external_key != '' DO UPDATE SET
+                        exp_id=excluded.exp_id, title=excluded.title, open_datetime=excluded.open_datetime,
+                        target_date_range=excluded.target_date_range, booking_url=excluded.booking_url,
+                        memo=excluded.memo, booking_id=excluded.booking_id, is_active=1,
+                        valid_until=excluded.valid_until, last_synced_at=excluded.last_synced_at""",
+                    (booking_id, b.exp_id, b.title, b.open_datetime, b.target_date_range, b.booking_url, b.memo,
+                     source, ext, getattr(b, "valid_until", "") or "", stamp),
+                )
+                booking_keys.append(ext)
+                written += 1
+
+            if complete_snapshot:
+                exp_where, exp_params = self._snapshot_missing_clause("external_id", exp_keys)
+                cur = self.conn.execute(
+                    f"UPDATE kids_experiences SET is_active = 0 WHERE source = ? AND source != 'SEED' "
+                    f"AND ({exp_where} OR (valid_until != '' AND valid_until < ?))",
+                    [source, *exp_params, today_str],
+                )
+                deactivated += cur.rowcount
+                book_where, book_params = self._snapshot_missing_clause("external_key", booking_keys)
+                cur = self.conn.execute(
+                    f"UPDATE kids_booking_events SET is_active = 0 WHERE source = ? AND source != 'SEED' "
+                    f"AND ({book_where} OR (valid_until != '' AND valid_until < ?))",
+                    [source, *book_params, today_str],
+                )
+                deactivated += cur.rowcount
+        return {"written": written, "deactivated_count": deactivated}
+
+    @staticmethod
+    def _snapshot_missing_clause(column: str, keys: list[str]) -> tuple[str, list[str]]:
+        if not keys:
+            return "1 = 1", []
+        placeholders = ", ".join("?" for _ in keys)
+        return f"{column} NOT IN ({placeholders})", keys
+
+    def _next_openapi_booking_id(self) -> int:
+        row = self.conn.execute(
+            "SELECT COALESCE(MAX(booking_id), 99999) + 1 FROM kids_booking_events WHERE booking_id >= 100000"
+        ).fetchone()
+        return max(100000, int(row[0]))
+
+    def record_collect_run(
+        self, source: str, status: str, fetched_count: int = 0, accepted_count: int = 0,
+        filtered_out_count: int = 0, deactivated_count: int = 0, error_message: str = "",
+        started_at: Optional[str] = None, finished_at: Optional[str] = None,
+    ) -> int:
+        started = str(started_at or _now()).replace("T", " ")
+        finished = str(finished_at or _now()).replace("T", " ")
+        cur = self.conn.execute(
+            """INSERT INTO kids_collect_runs
+               (source, status, fetched_count, accepted_count, filtered_out_count, deactivated_count,
+                error_message, started_at, finished_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (str(source), str(status), int(fetched_count), int(accepted_count), int(filtered_out_count),
+             int(deactivated_count), str(error_message or ""), started, finished),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def list_collect_runs(self, limit: int = 20) -> list[dict]:
+        limit = max(1, min(int(limit), 100))
+        return [dict(row) for row in self.conn.execute(
+            "SELECT * FROM kids_collect_runs ORDER BY run_id DESC LIMIT ?", (limit,)
+        ).fetchall()]
 
     # ── moonlight hospitals ───────────────────────────────────
     def upsert_hospitals(self, hospitals: Iterable[MoonlightHospital]) -> int:

@@ -90,17 +90,21 @@ class CronCompilerTests(unittest.TestCase):
             "kids_milestone": ((2,), ("09:30",)),
             "kids_weekend": ((4,), ("17:00",)),
             "kids_dday": ((1,), ("09:00",)),
+            "kids_collect": ((), ("06:30",)),
+            "kids_dday_daily": ((), ("08:30",)),
         }
         for task_id, (weekdays, times) in expected.items():
             spec = TASK_CATALOG[task_id]
             self.assertEqual(spec.bot_id, "kids_bot")
-            self.assertEqual(spec.days_mode, "CUSTOM")
+            self.assertEqual(spec.days_mode, "CUSTOM" if weekdays else "DAILY")
             self.assertEqual(spec.weekdays, weekdays)
             self.assertEqual(spec.default_times, times)
             self.assertEqual(sm.compile_cron_exprs(sm.default_config(spec, enabled=True)), {
                 "kids_milestone": ["30 9 * * 2"],
                 "kids_weekend": ["0 17 * * 4"],
                 "kids_dday": ["0 9 * * 1"],
+                "kids_collect": ["30 6 * * *"],
+                "kids_dday_daily": ["30 8 * * *"],
             }[task_id])
             self.assertEqual(command_for(task_id, APP_DIR), f"{APP_DIR}/run_cron.sh {task_id}")
 
@@ -119,7 +123,9 @@ class CronCompilerTests(unittest.TestCase):
         hh, mm = map(int, TASK_CATALOG["chungyak_dispatch"].default_times[0].split(":"))
         self.assertTrue(8 * 60 <= hh * 60 + mm < 8 * 60 + 15)
         keys = list(TASK_CATALOG)
-        self.assertEqual(keys.index("chungyak_collect"), keys.index("kids_dday") + 1)
+        self.assertEqual(keys.index("kids_collect"), keys.index("kids_dday") + 1)
+        self.assertEqual(keys.index("kids_dday_daily"), keys.index("kids_collect") + 1)
+        self.assertEqual(keys.index("chungyak_collect"), keys.index("kids_dday_daily") + 1)
         self.assertEqual(keys.index("chungyak_dispatch"), keys.index("chungyak_collect") + 1)
         self.assertEqual(keys.index("silver_weekly"), keys.index("chungyak_dispatch") + 1)
 
@@ -128,6 +134,10 @@ class CronCompilerTests(unittest.TestCase):
         self.assertIn("chungyak_bot_runner.py --collect >>", script)
         self.assertIn("    chungyak_dispatch)", script)
         self.assertIn("chungyak_bot_runner.py --dispatch --confirm-live --trigger CRON_TICK >>", script)
+        self.assertIn("    kids_collect)", script)
+        self.assertIn("kids_bot_runner.py --collect-openapi >>", script)
+        self.assertIn("    kids_dday_daily)", script)
+        self.assertIn("kids_bot_runner.py --dispatch-dday-daily --confirm-live >>", script)
         self.assertLess(script.index("chungyak_dispatch)"), script.index("    *)"))
 
     def test_silver_and_yolo_weekly_friday_defaults_and_run_cron_cases(self):

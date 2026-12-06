@@ -140,6 +140,7 @@ MILESTONE_PULL_LOOKAHEAD_DAYS = 30
 REC_TOKEN_TTL = timedelta(days=14)
 FEEDBACK_ACTIONS = {"v": "VISITED", "x": "NOT_INTERESTED"}
 STREAM_WEEKEND, STREAM_DDAY, STREAM_MILESTONE = "weekend", "dday", "milestone"
+STREAM_DDAY_OPEN = "dday_open"
 STREAM_MILESTONE_D14 = "milestone_d14"
 
 # Pull hub: code -> (title, categories | None for 야외·나들이)
@@ -577,10 +578,17 @@ def _push_already_claimed(db: KidsCompassDatabase, uid: str, stream: str, entity
 def _sent_entity_ids(db: KidsCompassDatabase, uid: str, stream: str, entity_type: str) -> set[str]:
     """Entities already pushed in ANY window (IN_FLIGHT / SENT / UNKNOWN / BLOCKED) — never re-pushed."""
     marks = ",".join("?" * len(SENT_BLOCKING_STATES))
+    streams = (stream,)
+    stream_clause = "stream = ?"
+    # Part 2 unifies the old Monday D-Day stream and the daily D-1/D-Day stream.
+    # Keep the legacy stream visible to the new builder so an upgrade cannot resend.
+    if stream == STREAM_DDAY_OPEN and entity_type == "BOOKING":
+        streams = (STREAM_DDAY_OPEN, STREAM_DDAY)
+        stream_clause = "stream IN (?, ?)"
     rows = db.conn.execute(
-        f"SELECT entity_id FROM kids_sent_history WHERE telegram_user_id = ? AND stream = ? AND entity_type = ? "
+        f"SELECT entity_id FROM kids_sent_history WHERE telegram_user_id = ? AND {stream_clause} AND entity_type = ? "
         f"AND status IN ({marks})",
-        (str(uid), stream, entity_type, *SENT_BLOCKING_STATES),
+        (str(uid), *streams, entity_type, *SENT_BLOCKING_STATES),
     ).fetchall()
     return {r[0] for r in rows} - {PUSH_MESSAGE_SENTINEL}
 
@@ -836,7 +844,19 @@ def build_weekend_push_messages(db: KidsCompassDatabase, today: date, weather_fe
 
 def booking_entity_id(ev) -> str:
     """A booking rule re-opens every week/month — the occurrence (id + open time) is the dedupe unit."""
-    return f"{ev.booking_id}@{ev.open_datetime}"
+    return f"{getattr(ev, 'source', 'SEED')}:{getattr(ev, 'external_key', '') or ev.booking_id}@{ev.open_datetime}"
+
+
+def _booking_entity_aliases(ev) -> set[str]:
+    """Return the current canonical ID and the pre-Part-2 ID for migration-safe reads."""
+    return {booking_entity_id(ev), f"{ev.booking_id}@{ev.open_datetime}"}
+
+
+def _dispatch_booking_entity_id(ev) -> str:
+    """Keep hand-authored SEED rows wire-compatible while OpenAPI rows use canonical IDs."""
+    if getattr(ev, "source", "SEED") == "SEED" and not getattr(ev, "external_key", ""):
+        return f"{ev.booking_id}@{ev.open_datetime}"
+    return booking_entity_id(ev)
 
 
 def build_dday_push_messages(db: KidsCompassDatabase, now: datetime) -> list[PushMessage]:
@@ -850,7 +870,7 @@ def build_dday_push_messages(db: KidsCompassDatabase, now: datetime) -> list[Pus
     out: list[PushMessage] = []
     for prof in _push_targets(db, "dday"):
         uid = str(prof["telegram_user_id"])
-        if _push_already_claimed(db, uid, STREAM_DDAY, "BOOKING", window):
+        if _push_already_claimed(db, uid, STREAM_DDAY_OPEN, "BOOKING", window):
             continue
         region = prof.get("default_region") or "서울"
         children = db.list_children(uid)
@@ -859,10 +879,10 @@ def build_dday_push_messages(db: KidsCompassDatabase, now: datetime) -> list[Pus
             ages.add(AgeGroup.PREGNANCY)
         if children:
             ages.add(AgeGroup.ALL)
-        sent = _sent_entity_ids(db, uid, STREAM_DDAY, "BOOKING")
+        sent = _sent_entity_ids(db, uid, STREAM_DDAY_OPEN, "BOOKING")
         muted = db.list_muted_booking_ids(uid)
         recent_weekly = db.list_sent_booking_ids_since(
-            uid, STREAM_DDAY, (now - timedelta(days=28)).strftime("%Y-%m-%d %H:%M:%S")
+            uid, STREAM_DDAY_OPEN, (now - timedelta(days=28)).strftime("%Y-%m-%d %H:%M:%S")
         )
         matches = []
         for ev in events:
@@ -873,7 +893,7 @@ def build_dday_push_messages(db: KidsCompassDatabase, now: datetime) -> list[Pus
             exp = exp_cache[ev.exp_id]
             if exp is None or exp.region_sido != region or exp.age_group not in ages:
                 continue
-            if booking_entity_id(ev) in sent:
+            if _booking_entity_aliases(ev) & sent:
                 continue
             if ev.booking_id in WEEKLY_BOOKING_IDS and ev.booking_id in recent_weekly:
                 continue
@@ -886,9 +906,66 @@ def build_dday_push_messages(db: KidsCompassDatabase, now: datetime) -> list[Pus
         text = format_dday_alert_html(matches, now, subtitle=f"{label} · {region} 맞춤 예약 오픈")
         out.append(PushMessage(chat_id=uid, text=text,
                                reply_markup=build_dday_push_keyboard(matches),
-                               stream=STREAM_DDAY, entity_type="BOOKING",
-                               entity_ids=[booking_entity_id(ev) for ev in matches],
+                               stream=STREAM_DDAY_OPEN, entity_type="BOOKING",
+                               entity_ids=[_dispatch_booking_entity_id(ev) for ev in matches],
                                content_hash=_content_hash(text)))
+    return out
+
+
+def build_daily_open_dday_push_messages(db: KidsCompassDatabase, now: datetime) -> list[PushMessage]:
+    """Build the daily D-1/D-Day booking-open push with the shared dedupe stream."""
+    today = now.date()
+    tomorrow = today + timedelta(days=1)
+    dispatch_window = f"daily:{now.strftime('%Y-%m-%d')}"
+    events = db.list_upcoming_bookings(
+        now.strftime("%Y-%m-%d %H:%M"),
+        (tomorrow + timedelta(days=1)).strftime("%Y-%m-%d 00:00"),
+    )
+    events = [ev for ev in events if ev.open_datetime[:10] in {today.isoformat(), tomorrow.isoformat()}]
+    if not events:
+        return []
+    exp_cache: dict[str, Optional[ExperienceItem]] = {}
+    out: list[PushMessage] = []
+    for prof in _push_targets(db, "dday"):
+        uid = str(prof["telegram_user_id"])
+        if _push_already_claimed(db, uid, STREAM_DDAY_OPEN, "BOOKING", dispatch_window):
+            continue
+        region = prof.get("default_region") or "서울"
+        children = db.list_children(uid)
+        ages = {c.age_group(today) for c in children}
+        if db.get_pregnancy(uid) is not None:
+            ages.add(AgeGroup.PREGNANCY)
+        if children:
+            ages.add(AgeGroup.ALL)
+        sent = _sent_entity_ids(db, uid, STREAM_DDAY_OPEN, "BOOKING")
+        muted = db.list_muted_booking_ids(uid)
+        matches = []
+        for ev in events:
+            if ev.booking_id in muted or _booking_entity_aliases(ev) & sent:
+                continue
+            if ev.exp_id not in exp_cache:
+                exp_cache[ev.exp_id] = db.get_experience(ev.exp_id)
+            exp = exp_cache[ev.exp_id]
+            if exp is None or exp.region_sido != region or exp.age_group not in ages:
+                continue
+            matches.append(ev)
+            if len(matches) >= DDAY_PUSH_LIMIT:
+                break
+        if not matches:
+            continue
+        _, label = _subjects(db, uid, today, together=True)
+        text = format_dday_alert_html(matches, now, subtitle=f"{label} · {region} 맞춤 예약 오픈")
+        message = PushMessage(
+            chat_id=uid,
+            text=text,
+            reply_markup=build_dday_push_keyboard(matches),
+            stream=STREAM_DDAY_OPEN,
+            entity_type="BOOKING",
+            entity_ids=[_dispatch_booking_entity_id(ev) for ev in matches],
+            content_hash=_content_hash(text),
+        )
+        message.dispatch_window = dispatch_window
+        out.append(message)
     return out
 
 

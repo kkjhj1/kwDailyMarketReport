@@ -171,7 +171,7 @@ def test_unregistered_age_selection_and_push_streams_remain_separate():
     )
     for messages in pushes:
         for message in messages:
-            assert message.stream in {"weekend", "milestone", "dday", "milestone_d14"}
+            assert message.stream in {"weekend", "milestone", "dday", "milestone_d14", "dday_open"}
             assert not any(data.startswith("k:hp") for data in _callbacks(message.reply_markup or {"inline_keyboard": []}))
     db.close()
 

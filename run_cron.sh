@@ -58,6 +58,12 @@ case "$TASK" in
     kids_dday)
         "$APP_DIR/venv/bin/python" kids_bot_runner.py --dispatch-dday --confirm-live >> "$LOG_FILE" 2>&1
         ;;
+    kids_collect)
+        "$APP_DIR/venv/bin/python" kids_bot_runner.py --collect-openapi >> "$LOG_FILE" 2>&1
+        ;;
+    kids_dday_daily)
+        "$APP_DIR/venv/bin/python" kids_bot_runner.py --dispatch-dday-daily --confirm-live >> "$LOG_FILE" 2>&1
+        ;;
     chungyak_collect)
         "$APP_DIR/venv/bin/python" chungyak_bot_runner.py --collect >> "$LOG_FILE" 2>&1
         ;;
@@ -67,6 +73,13 @@ case "$TASK" in
         ;;
     silver_weekly)
         "$APP_DIR/venv/bin/python" silver_bot_runner.py --dispatch-weekly >> "$LOG_FILE" 2>&1
+        ;;
+    silver_collect)
+        "$APP_DIR/venv/bin/python" silver_bot_runner.py --collect-gov24 >> "$LOG_FILE" 2>&1
+        ;;
+    silver_smart_dispatch)
+        # 정시 윈도우(07:50 <= now < 08:05 KST)는 silver_bot_runner가 강제 — 윈도우 밖 보상 발송 금지 [PROD-LIVE]
+        "$APP_DIR/venv/bin/python" silver_bot_runner.py --dispatch-smart --confirm-live >> "$LOG_FILE" 2>&1
         ;;
     yolo_weekly)
         "$APP_DIR/venv/bin/python" yolo_bot_runner.py --dispatch-weekly >> "$LOG_FILE" 2>&1

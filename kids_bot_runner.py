@@ -53,6 +53,7 @@ from kids_compass.channels.telegram import PUSH_MESSAGE_SENTINEL
 from kids_compass.interactive_bot import (
     KidsCompassInteractiveBot,
     build_d14_milestone_push_messages,
+    build_daily_open_dday_push_messages,
     build_dday_push_messages,
     build_milestone_push_messages,
     build_weekend_push_messages,
@@ -229,6 +230,8 @@ def build_push_messages(db: KidsCompassDatabase, kind: str, dry_run: bool = Fals
         return build_weekend_push_messages(db, now.date(), now=now, issue_tokens=not dry_run)
     if kind == "milestone":
         return build_milestone_push_messages(db, now.date())
+    if kind == "dday_daily":
+        return build_daily_open_dday_push_messages(db, now)
     return build_dday_push_messages(db, now)
 
 
@@ -283,12 +286,13 @@ def _merge_milestone_push_messages(weekly: list, d14: list, window: str) -> list
 
 
 def run_dispatch(db: KidsCompassDatabase, token: str, dry_run: bool, kind: str) -> int:
-    window = push_window(date.today())
+    now = datetime.now()
+    window = f"daily:{now.strftime('%Y-%m-%d')}" if kind == "dday_daily" else push_window(now.date())
     if not dry_run and not token:
         print("❌ KIDS_TELEGRAM_BOT_TOKEN is not configured.")
         return 1
     messages = build_push_messages(db, kind, dry_run=dry_run)
-    d14_messages = build_d14_milestone_push_messages(db, date.today()) if kind == "milestone" else []
+    d14_messages = build_d14_milestone_push_messages(db, now.date()) if kind == "milestone" else []
     combined = _merge_milestone_push_messages(messages, d14_messages, window) if kind == "milestone" else messages
     if dry_run:
         _print_push_preview(db, f"DRY-RUN {kind}", combined, window)
@@ -343,6 +347,10 @@ def main() -> None:
     parser.add_argument("--poll", action="store_true", help="Start interactive long-polling bot")
     parser.add_argument("--dispatch-weekend", action="store_true", help="Send the weekend outing briefing (Thu 17:00)")
     parser.add_argument("--dispatch-dday", action="store_true", help="Send the booking-open D-Day alert (Mon 09:00)")
+    parser.add_argument("--dispatch-dday-daily", action="store_true",
+                        help="Send the daily D-1/D-Day booking-open alert (08:30)")
+    parser.add_argument("--collect-openapi", action="store_true",
+                        help="Collect Kids Compass public OpenAPI data (never sends Telegram messages)")
     parser.add_argument("--dispatch-milestone", action="store_true",
                         help="Send the 검진·예방접종·임신 checkpoint push (one message per user)")
     parser.add_argument("--dispatch-timers", action="store_true",
@@ -360,15 +368,29 @@ def main() -> None:
     if args.demo:
         run_demo()
         return
-    dispatching = args.dispatch_weekend or args.dispatch_dday or args.dispatch_milestone or args.dispatch_timers
+    dispatching = (args.dispatch_weekend or args.dispatch_dday or args.dispatch_dday_daily or
+                   args.dispatch_milestone or args.dispatch_timers)
     if dispatching and not args.dry_run and not args.confirm_live:
         print("[PROD-LIVE] live dispatch denied: pass --confirm-live or use --dry-run.")
         return 1
-    if not (args.seed_sample or args.poll or dispatching or args.import_hospitals or args.import_catalog):
+    if not (args.seed_sample or args.poll or dispatching or args.collect_openapi or
+            args.import_hospitals or args.import_catalog):
         parser.print_help()
         return
 
     db = KidsCompassDatabase(resolve_kids_db_path(args.db_path))
+    if args.collect_openapi:
+        try:
+            from kids_compass import openapi_collector
+            collect = getattr(openapi_collector, "collect_all_openapi", openapi_collector.collect_all)
+            result = collect(db)
+            print(f"✅ OpenAPI collection complete: {result}")
+        except Exception as exc:  # noqa: BLE001 - collection records source errors and exits safely
+            print(f"❌ OpenAPI collection failed: {exc}")
+            db.close()
+            return 1
+        db.close()
+        return 0
     if args.import_catalog:
         try:
             result = import_catalog_file(db, args.import_catalog)
@@ -377,19 +399,19 @@ def main() -> None:
             db.close()
             sys.exit(1)
         print(f"✅ Imported catalogue from {args.import_catalog} → {result}")
-        if not (args.seed_sample or args.poll or dispatching or args.import_hospitals):
+        if not (args.seed_sample or args.poll or dispatching or args.collect_openapi or args.import_hospitals):
             db.close()
             return
     if args.import_hospitals:
         from kids_compass.hospitals_importer import import_hospitals_file
         result = import_hospitals_file(db, args.import_hospitals)
         print(f"✅ Imported hospitals from {args.import_hospitals} → {result}")
-        if not (args.seed_sample or args.poll or dispatching):
+        if not (args.seed_sample or args.poll or dispatching or args.collect_openapi):
             db.close()
             return
     if args.seed_sample:
         print(f"✅ Seeded into {args.db_path} → {seed_all(db)}")
-        if not (args.poll or dispatching):
+        if not (args.poll or dispatching or args.collect_openapi):
             return
     elif db.count_experiences() == 0:
         logger.info("Catalogue was empty — auto-seeded %s", seed_all(db))
@@ -406,6 +428,8 @@ def main() -> None:
         sys.exit(run_dispatch(db, token, args.dry_run, "weekend"))
     if args.dispatch_dday:
         sys.exit(run_dispatch(db, token, args.dry_run, "dday"))
+    if args.dispatch_dday_daily:
+        sys.exit(run_dispatch(db, token, args.dry_run, "dday_daily"))
     if args.dispatch_milestone:
         sys.exit(run_dispatch(db, token, args.dry_run, "milestone"))
     if args.dispatch_timers:

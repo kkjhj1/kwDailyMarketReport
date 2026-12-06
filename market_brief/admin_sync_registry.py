@@ -18,6 +18,11 @@ SCHEMA_SOURCES: tuple[str, ...] = (
     "travel_brief/storage/db.py",
     "chungyak_brief/storage/db.py",
     "admission_brief/storage/db.py",
+    # chungyak V2 additive tables: DDL lives in the domain modules, executed by ChungyakDatabase._init_schema.
+    "chungyak_brief/lh_collector.py",
+    "chungyak_brief/address_resolver.py",
+    "chungyak_brief/market_data.py",
+    "silver_care/storage/db.py",
 )
 
 ADMIN_SYNC_REGISTRY: dict[str, dict[str, Any]] = {
@@ -140,6 +145,12 @@ ADMIN_SYNC_REGISTRY: dict[str, dict[str, Any]] = {
         "db_reader": "KidsCompassDatabase.list_catalog_items",
         "description": "키즈 놀이·발달·먹거리 콘텐츠 카탈로그 — 관리자 조회·JSON 임포트",
     },
+    "kids_collect_runs": {
+        "bot_id": "kids_bot",
+        "admin_api": ["GET /api/kids/collect-runs"],
+        "db_reader": "KidsCompassDatabase.list_collect_runs",
+        "description": "키즈 공공기관 OpenAPI 수집 실행 이력 — 관리자 수집 상태·건수·오류 조회",
+    },
     # --- Chungyak bot (sidecar `chungyak_brief.sqlite3`, read-only from Admin) -------------------------
     "chungyak_notices": {
         "bot_id": "chungyak_bot",
@@ -168,6 +179,99 @@ ADMIN_SYNC_REGISTRY: dict[str, dict[str, Any]] = {
         "admin_api": ["GET /api/chungyak/deliveries"],
         "db_reader": "MarketBriefDatabase.list_chungyak_deliveries",
         "description": "청약봇 발송 원장(CUSTOM_MATCH/REGULAR_DAILY, QUEUED_MORNING vs UNKNOWN) — 청약 알림 현황",
+    },
+    # --- Chungyak V2 (실거래가 + LH 보완 수집), same read-only sidecar --------------------------------------
+    "chungyak_notice_sources": {
+        "bot_id": "chungyak_bot",
+        "db_file": "chungyak_brief.sqlite3",
+        "admin_api": ["GET /api/chungyak/sources"],
+        "db_reader": "MarketBriefDatabase.list_chungyak_sources",
+        "description": "청약봇 원천 공고(APPLYHOME 1:1 매핑 · LH:{PAN_ID} program_type · 알림정책 SUPPRESS_INITIAL_BACKFILL/HOLD_PENDING_OPT_IN) — 청약 알림 현황 > V2 원천",
+    },
+    "chungyak_canonical_projects": {
+        "bot_id": "chungyak_bot",
+        "db_file": "chungyak_brief.sqlite3",
+        "admin_api": ["GET /api/chungyak/projects"],
+        "db_reader": "MarketBriefDatabase.list_chungyak_projects",
+        "description": "청약봇 표시용 논리 프로젝트(원천 묶음 · MERGED/SINGLE, 발송키 아님) — 청약 알림 현황 > V2 원천",
+    },
+    "chungyak_address_resolutions": {
+        "bot_id": "chungyak_bot",
+        "db_file": "chungyak_brief.sqlite3",
+        "admin_api": ["GET /api/chungyak/address-resolutions"],
+        "db_reader": "MarketBriefDatabase.list_chungyak_address_resolutions",
+        "description": "청약봇 주소→LAWD_CD 해석(PENDING/EXACT/SIGUNGU_ONLY/AMBIGUOUS/UNKNOWN) — 청약 알림 현황 > 실거래가",
+    },
+    "chungyak_lawd_codes": {
+        "bot_id": "chungyak_bot",
+        "db_file": "chungyak_brief.sqlite3",
+        "admin_api": ["GET /api/chungyak/market-health"],
+        "db_reader": "MarketBriefDatabase.get_chungyak_market_health",
+        "description": "청약봇 버전 관리 정적 법정동(LAWD_CD) 참조표(버전·행수) — 청약 알림 현황 > 실거래가 상태",
+    },
+    "chungyak_market_stats": {
+        "bot_id": "chungyak_bot",
+        "db_file": "chungyak_brief.sqlite3",
+        "admin_api": ["GET /api/chungyak/market-summaries", "GET /api/chungyak/listings"],
+        "db_reader": "MarketBriefDatabase.list_chungyak_market_summaries",
+        "description": "청약봇 공고별 실거래 매매·전월세 Decimal 통계(FRESH/STALE/UNAVAILABLE · 전세가율 COMPUTED만) — 청약 알림 현황 > 실거래가",
+    },
+    # --- SilverCare (sidecar `silver_care.sqlite3`, read-only aggregate from Admin) -------------------
+    "silver_benefits": {
+        "bot_id": "silver_bot",
+        "db_file": "silver_care.sqlite3",
+        "admin_api": ["GET /api/platform/silver/overview"],
+        "db_reader": "MarketBriefDatabase.get_silver_overview",
+        "description": "실버봇 혜택 카탈로그(CURATED 1~31 + GOV24_API 보조금24 수집 · review_status · 신청기한) — 대시보드 > 실버케어 현황",
+    },
+    "silver_parents": {
+        "bot_id": "silver_bot",
+        "db_file": "silver_care.sqlite3",
+        "admin_api": ["GET /api/platform/silver/overview"],
+        "db_reader": "MarketBriefDatabase.get_silver_overview",
+        "description": "실버봇 부모 프로필 수(1-클릭 전국/지역 승격/생월 입력) 집계 — 대시보드 > 실버케어 현황",
+    },
+    "silver_missions": {
+        "bot_id": "silver_bot",
+        "db_file": "silver_care.sqlite3",
+        "admin_api": ["GET /api/platform/silver/overview"],
+        "db_reader": "MarketBriefDatabase.get_silver_overview",
+        "description": "실버봇 자녀 대리신청 미션 상태별 집계 — 대시보드 > 실버케어 현황",
+    },
+    "silver_bookmarks": {
+        "bot_id": "silver_bot",
+        "db_file": "silver_care.sqlite3",
+        "admin_api": ["GET /api/platform/silver/overview"],
+        "db_reader": "MarketBriefDatabase.get_silver_overview",
+        "description": "실버봇 찜한 혜택 수 집계 — 대시보드 > 실버케어 현황",
+    },
+    "silver_dispatch_log": {
+        "bot_id": "silver_bot",
+        "db_file": "silver_care.sqlite3",
+        "admin_api": ["GET /api/platform/silver/overview"],
+        "db_reader": "MarketBriefDatabase.get_silver_overview",
+        "description": "실버봇 주간(weekly:)·스마트(smart:) 발송 원장 키별 성공 집계 — 대시보드 > 실버케어 현황",
+    },
+    "silver_benefit_exclusions": {
+        "bot_id": "silver_bot",
+        "db_file": "silver_care.sqlite3",
+        "admin_api": ["GET /api/platform/silver/overview"],
+        "db_reader": "MarketBriefDatabase.get_silver_overview",
+        "description": "실버봇 영구 제외(NOT_ELIGIBLE/REJECTED/DO_NOT_SUGGEST) 사유별 집계 — 대시보드 > 실버케어 현황",
+    },
+    "silver_gov24_sync_runs": {
+        "bot_id": "silver_bot",
+        "db_file": "silver_care.sqlite3",
+        "admin_api": ["GET /api/platform/silver/overview"],
+        "db_reader": "MarketBriefDatabase.get_silver_overview",
+        "description": "실버봇 보조금24 OpenAPI 동기화 실행 이력(SUCCESS/FAILED/SKIPPED_NO_API_KEY) — 대시보드 > 실버케어 현황",
+    },
+    "silver_notification_events": {
+        "bot_id": "silver_bot",
+        "db_file": "silver_care.sqlite3",
+        "admin_api": ["GET /api/platform/silver/overview"],
+        "db_reader": "MarketBriefDatabase.get_silver_overview",
+        "description": "실버봇 스마트 알림 이벤트 원장(D-7·신규 공고·연령 마일스톤·미션 리마인드, PENDING/DISPATCHED) — 대시보드 > 실버케어 현황",
     },
     # --- Admission personalized push state ----------------------------------------------------------
     "admission_subscribers": {
@@ -282,7 +386,9 @@ ADMIN_EXEMPT_TABLES: dict[str, str] = {
     "system_config_history": "설정 변경 버전 이력(append-only) — 운영 롤백 추적용 내부 저널, 현재 값은 system_settings로 노출",
     "telegram_sync_state": "텔레그램 getUpdates offset 싱글톤 — 폴링 커서 내부 상태",
     "travel_watch_tick_leases": "여행 감시 tick 싱글톤 리스(manager vs cron 교차 프로세스 가드) — 단명 락 상태",
-    "admission_push_messages": "입시봇 텔레그램 message_id→카드 item_ids 매핑(다중 ACK 버튼 상태 추적) — 결과는 admission_card_acks로 노출되는 내부 상태",
+    "chungyak_market_cache": "청약봇 실거래가 원본 XML 캐시(TTL·negative cache·rate-limit 방어) — 원문 비노출 내부 캐시, 상태 집계만 GET /api/chungyak/market-health로 노출",
+    "silver_sessions": "실버봇 위저드 임시 draft_json·주간 알림 opt-in 싱글톤(채팅별 UI 세션 상태) — 사용자 데이터 원장 아님, 구독 대상은 silver_parents 집계로 노출",
+    "admission_push_messages":"입시봇 텔레그램 message_id→카드 item_ids 매핑(다중 ACK 버튼 상태 추적) — 결과는 admission_card_acks로 노출되는 내부 상태",
 }
 
 
