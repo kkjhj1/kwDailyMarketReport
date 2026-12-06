@@ -139,6 +139,18 @@ ADMIN_SYNC_REGISTRY: dict[str, dict[str, Any]] = {
         "db_reader": "MarketBriefDatabase.list_all_watches",
         "description": "여행봇 2-Track 선호(정기 ON/OFF·특가 일시중지) — 맞춤 감시·선호 현황",
     },
+    "travel_advisory_snapshots": {
+        "bot_id": "travel_bot",
+        "admin_api": ["GET /api/travel/status"],
+        "db_reader": "MarketBriefDatabase.list_travel_info_snapshots",
+        "description": "여행봇 MOFA·IIAC·날씨 공공정보 캐시와 만료 상태 — 여행 정보 현황",
+    },
+    "travel_info_deliveries": {
+        "bot_id": "travel_bot",
+        "admin_api": ["GET /api/travel/status"],
+        "db_reader": "MarketBriefDatabase.list_travel_info_deliveries",
+        "description": "여행봇 공공정보 요약·경보 발송 원장(SENT/UNKNOWN 멱등성) — 여행 정보 현황",
+    },
     "kids_content_catalog": {
         "bot_id": "kids_bot",
         "admin_api": ["GET /api/kids/catalog", "POST /api/kids/catalog/import"],

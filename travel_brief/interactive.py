@@ -44,6 +44,7 @@ from travel_brief.city_catalog import (
     is_country_watch_code,
     is_region_code,
     region_label,
+    resolve_mofa_scope,
 )
 from travel_brief.flight_engine import FlightEngine, kst_today, validate_fixed_dates
 from travel_brief.budget_calculator import BudgetCalculator
@@ -678,8 +679,7 @@ class TravelInteractiveHandler:
         `chat_id` (optional) only personalises the watch button badge.
         """
         scope = self.normalize_filter(current_filter) or "ALL"
-        return {
-            "inline_keyboard": [
+        rows = [
                 [
                     {"text": "🔄 최신 특가 새로고침", "callback_data": f"trv:r:{scope}"},
                 ],
@@ -687,15 +687,14 @@ class TravelInteractiveHandler:
                     self._watch_entry_button(scope, chat_id),
                     {"text": "⚙️ 정기발송 설정", "callback_data": "trv:m:settings"},
                 ],
-                [
-                    {"text": "🔍 권역·도시", "callback_data": "trv:c:guide"},
-                    {"text": NAV_HOME, "callback_data": "trv:m:home"},
-                ],
-                [
-                    {"text": "📊 6개월 특가 웹 리포트 ↗", "url": self.report_url},
-                ],
-            ]
-        }
+        ]
+        if scope != "ALL":
+            rows[1].append({"text": "🛂 공항·경보·날씨", "callback_data": f"trv:c:info:{scope}"})
+        rows.extend([
+            [{"text": "🔍 권역·도시", "callback_data": "trv:c:guide"}, {"text": NAV_HOME, "callback_data": "trv:m:home"}],
+            [{"text": "📊 6개월 특가 웹 리포트 ↗", "url": self.report_url}],
+        ])
+        return {"inline_keyboard": rows}
 
     # ------------------------------------------------------------------
     # Main menu hub & submenus (`trv:m:*`)
@@ -891,6 +890,11 @@ class TravelInteractiveHandler:
 
         buttons = [city_btn(c) for c in chunk]
         rows: list[list[dict[str, Any]]] = _adaptive_button_rows(buttons, CITY_PAGE_COLS)
+        if mode == "s" and chunk:
+            rows.append([
+                {"text": f"🛂 {self.catalog.get(c).meta.name if self.catalog.get(c) else c}", "callback_data": f"trv:c:info:{c}"}
+                for c in chunk[:3]
+            ])
         page_cb = (lambda p: f"trv:srg:{region}:{p}") if mode == "s" else (lambda p: f"trv:w:rg:{region}:{p}")
         nav: list[dict[str, Any]] = []
         if page > 0:
@@ -1392,6 +1396,16 @@ class TravelInteractiveHandler:
         target = parts[2] if len(parts) > 2 else "ALL"
 
         if action == "c":
+            if target == "info" and len(parts) == 4:
+                code = self.normalize_filter(parts[3])
+                if code is None or code == "ALL":
+                    self._answer(cq_id, "지원하지 않는 도시입니다.")
+                    return
+                # DATA-01: this callback reads only persisted snapshots; no provider
+                # client is reachable from the rendering path.
+                self._answer(cq_id, "🛂 저장된 공공정보를 확인합니다.")
+                self._submit_ui(self._run_info_action, str(chat_id), int(message_id or 0), code)
+                return
             self._set_chat_state(chat_id, STATE_AWAITING_CITY, user_id=user_id)
             self._submit_nav_then_ack(
                 cq_id, "🔍 가고 싶은 도시 이름을 입력해 주세요!",
@@ -1486,6 +1500,50 @@ class TravelInteractiveHandler:
             self._invalidate_scope(target_norm)
 
         self._launch_search(chat_id, message_id, target_norm, user_id, is_refresh=is_refresh, show_loading=True)
+
+    def build_info_card(self, code: str) -> str:
+        """Render cached public-information snapshots only (zero network calls)."""
+        code = (code or "").strip().upper()
+        scope = resolve_mofa_scope(code)
+        mofa_key = ""
+        if scope:
+            mofa_key = scope[0] if not scope[1] else f"{scope[0]}:{scope[1]}"
+        mofa = self.db.get_info_snapshot("MOFA", mofa_key) if self.db is not None and mofa_key else None
+        weather = self.db.get_info_snapshot("WEATHER", code) if self.db is not None else None
+        iiac = None
+        if self.db is not None:
+            iiac = self.db.get_info_snapshot("IIAC", "D-0") or self.db.get_info_snapshot("IIAC", "D-1")
+
+        def payload(row: Optional[dict[str, Any]]) -> dict[str, Any]:
+            if not row:
+                return {}
+            try:
+                value = json.loads(row.get("payload_json") or "{}")
+                return value if isinstance(value, dict) else {}
+            except (TypeError, ValueError):
+                return {}
+
+        level = mofa.get("normalized_level") if mofa and mofa.get("status") == "OK" else None
+        mofa_labels = {0: "특이사항 없음", 1: "여행유의", 2: "여행자제", 3: "출국권고", 4: "여행금지"}
+        weather_payload = payload(weather)
+        condition = weather_payload.get("condition_ko") or "확인 필요"
+        advisory = weather_payload.get("advisory_ko") or ""
+        lines = [
+            f"🛂 <b>[{html.escape(self.label_for(code))} 공항·경보·날씨]</b>", TG_DIVIDER,
+            f"🛂 여행경보: <b>{html.escape(mofa_labels.get(level, '확인 필요'))}</b>",
+            f"✈️ 인천공항: <b>{html.escape('공항 승객예측 캐시 확인' if iiac and iiac.get('status') == 'OK' else '확인 필요')}</b>",
+            f"🌦️ 날씨: <b>{html.escape(str(condition))}</b>",
+        ]
+        if advisory:
+            lines.append(f"⚠️ {html.escape(str(advisory))}")
+        if mofa is None or weather is None or iiac is None:
+            lines.append("ℹ️ 일부 공공정보가 없거나 만료되어 <b>확인 필요</b>입니다.")
+        return "\n".join(lines)
+
+    def _run_info_action(self, chat_id: str, message_id: int, code: str) -> None:
+        text = self.build_info_card(code)
+        markup = {"inline_keyboard": [[{"text": "◀ 이전", "callback_data": f"trv:q:{code}"}, {"text": NAV_HOME, "callback_data": "trv:m:home"}]]}
+        self._render_watch_card(chat_id, message_id, text, markup, edit=self._is_watch_card(chat_id, message_id))
 
     def _run_search_region_action(self, chat_id: str, message_id: int, region: Optional[str], page: int) -> None:
         in_place = self._is_watch_card(chat_id, message_id)
@@ -2751,6 +2809,7 @@ class TravelInteractiveHandler:
             ])
             rows.append([self._watch_pause_button(watch, code)])
             rows.append([{"text": "🔕 알림 끄기", "callback_data": f"trv:w:x:{code}"}])
+        rows.append([{"text": "🛂 공항·경보·날씨", "callback_data": f"trv:c:info:{code}"}])
         rows.append([{"text": "📋 내 알림 목록", "callback_data": "trv:w:l"}])
         return "\n".join(lines), {"inline_keyboard": rows}
 

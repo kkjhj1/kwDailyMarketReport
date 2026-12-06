@@ -201,6 +201,59 @@ _FALLBACK_CITIES: dict[str, tuple[str, str, str, str, float, str, tuple[str, ...
     "LIS": ("리스본", "포르투갈", "🇵🇹", "EU", 15.0, "EUR", ("lisbon",), "EU", "city"),
 }
 
+# MOFA uses country ISO-2 rows, while several destinations are territories or
+# sub-regions of a country.  Keep this mapping independent from the UI region
+# taxonomy so an advisory for mainland US can never silently become an advisory
+# for Guam, Hawaii, or the Northern Mariana Islands.
+_COUNTRY_ISO2 = {
+    "일본": "JP", "홍콩": "HK", "마카오": "MO", "대만": "TW", "중국": "CN", "몽골": "MN",
+    "필리핀": "PH", "베트남": "VN", "말레이시아": "MY", "태국": "TH", "라오스": "LA",
+    "캄보디아": "KH", "미얀마": "MM", "인도네시아": "ID", "브루나이": "BN", "팔라우": "PW",
+    "호주": "AU", "뉴질랜드": "NZ", "캐나다": "CA", "멕시코": "MX", "프랑스": "FR", "영국": "GB",
+    "이탈리아": "IT", "체코": "CZ", "크로아티아": "HR", "독일": "DE", "네덜란드": "NL",
+    "스페인": "ES", "튀르키예": "TR", "오스트리아": "AT", "스위스": "CH", "핀란드": "FI",
+    "폴란드": "PL", "헝가리": "HU", "포르투갈": "PT", "미국": "US",
+}
+
+CITY_MOFA_SCOPE: dict[str, tuple[str, Optional[str]]] = {
+    "HKG": ("HK", None), "MFM": ("MO", None), "TPE": ("TW", None), "KHH": ("TW", None), "RMQ": ("TW", None),
+    "GUM": ("US", "Guam"), "SPN": ("US", "Northern Mariana"), "HNL": ("US", "Hawaii"),
+    "NRT": ("JP", None), "KIX": ("JP", None), "FUK": ("JP", None), "DAD": ("VN", None),
+    "CXR": ("VN", None), "BKK": ("TH", None), "DPS": ("ID", None), "SIN": ("SG", None),
+}
+for _code, _spec in _FALLBACK_CITIES.items():
+    if _code in CITY_MOFA_SCOPE:
+        continue
+    _iso = _COUNTRY_ISO2.get(_spec[1])
+    if _iso:
+        CITY_MOFA_SCOPE[_code] = (_iso, "mainland" if _iso == "US" else None)
+
+# Coordinates are deliberately plain data (lat, lon), suitable for Open-Meteo.
+CITY_COORDS: dict[str, tuple[float, float]] = {
+    "ICN": (37.4602, 126.4407), "NRT": (35.7720, 140.3929), "KIX": (34.4347, 135.2440), "FUK": (33.5859, 130.4507),
+    "CTS": (43.1730, 141.6920), "OKA": (26.1958, 127.6459), "NGO": (34.8584, 136.8052), "HKG": (22.3080, 113.9185),
+    "MFM": (22.1496, 113.5916), "TPE": (25.0797, 121.2342), "KHH": (22.5771, 120.3500), "RMQ": (24.2647, 120.6206),
+    "TAO": (36.2661, 120.3744), "PVG": (31.1443, 121.8083), "PEK": (40.0799, 116.6031), "ULN": (47.8431, 106.7662),
+    "DAD": (16.0439, 108.1994), "CXR": (12.2275, 109.1923), "BKK": (13.6900, 100.7501), "CEB": (10.3075, 123.9794),
+    "MNL": (14.5086, 121.0194), "HAN": (21.2212, 105.8072), "SGN": (10.8188, 106.6520), "PQC": (10.1698, 103.9931),
+    "BKI": (5.9372, 116.0512), "KUL": (2.7456, 101.7072), "CNX": (18.7668, 98.9626), "HKT": (8.1132, 98.3169),
+    "DPS": (-8.7482, 115.1672), "SIN": (1.3644, 103.9915), "SPN": (15.1190, 145.7294), "GUM": (13.4834, 144.7960),
+    "HNL": (21.3187, -157.9225), "ROR": (7.3673, 134.5440), "SYD": (-33.9399, 151.1753), "MEL": (-37.6690, 144.8410),
+    "BNE": (-27.3842, 153.1175), "AKL": (-37.0082, 174.7850), "YVR": (49.1947, -123.1792), "SEA": (47.4502, -122.3088),
+    "LAX": (33.9416, -118.4085), "SFO": (37.6213, -122.3790), "LAS": (36.0840, -115.1537), "JFK": (40.6413, -73.7781),
+    "EWR": (40.6895, -74.1745), "BOS": (42.3656, -71.0096), "IAD": (38.9531, -77.4565), "ORD": (41.9742, -87.9073),
+    "CDG": (49.0097, 2.5479), "LHR": (51.4700, -0.4543), "FCO": (41.8003, 12.2389), "PRG": (50.1008, 14.2632),
+    "FRA": (50.0379, 8.5622), "AMS": (52.3105, 4.7683), "MAD": (40.4983, -3.5676), "BCN": (41.2974, 2.0833),
+}
+
+
+def resolve_mofa_scope(code: str) -> Optional[tuple[str, Optional[str]]]:
+    return CITY_MOFA_SCOPE.get((code or "").strip().upper())
+
+
+def resolve_city_coords(code: str) -> Optional[tuple[float, float]]:
+    return CITY_COORDS.get((code or "").strip().upper())
+
 # Region/theme tags for the CURATED JSON cities (their metadata comes from `data/destinations_meta.json`).
 _CURATED_TAGS: dict[str, tuple[str, str]] = {
     "NRT": ("JP", "city"),

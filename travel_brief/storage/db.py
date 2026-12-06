@@ -218,6 +218,15 @@ class WatchClaim:
     attempt_no: int = 0
 
 
+@dataclass(frozen=True)
+class InfoDeliveryClaim:
+    claimed: bool
+    reason: str
+    delivery_key: str
+    lease_token: Optional[str] = None
+    attempt_no: int = 0
+
+
 def _utc_str(dt: Optional[datetime] = None) -> str:
     return (dt or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -591,9 +600,165 @@ class TravelBriefDatabase:
                     updated_at TEXT NOT NULL
                 )"""
             )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS travel_advisory_snapshots (
+                    source TEXT NOT NULL,
+                    scope_key TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    observed_at TEXT NOT NULL,
+                    fetched_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    etag TEXT,
+                    payload_hash TEXT,
+                    payload_json TEXT,
+                    normalized_level INTEGER,
+                    error_detail TEXT,
+                    PRIMARY KEY (source, scope_key)
+                )"""
+            )
+            db.execute("CREATE INDEX IF NOT EXISTS idx_travel_info_snapshots_expiry ON travel_advisory_snapshots (expires_at)")
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS travel_info_deliveries (
+                    delivery_key TEXT PRIMARY KEY,
+                    watch_id INTEGER NOT NULL,
+                    chat_id TEXT NOT NULL,
+                    scope_key TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    trip_date TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    lease_token TEXT,
+                    lease_owner TEXT,
+                    lease_expires_at TEXT,
+                    attempt_no INTEGER NOT NULL DEFAULT 1,
+                    provider_msg_id INTEGER,
+                    error_detail TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )"""
+            )
+            db.execute("CREATE INDEX IF NOT EXISTS idx_travel_info_deliveries_watch ON travel_info_deliveries (watch_id, created_at)")
         # Prefs V2 migration runs in its own BEGIN IMMEDIATE so the ALTERs and the freq backfill are atomic.
         with self._immediate_tx() as tx:
             self._migrate_travel_prefs_schema(tx)
+
+    # =========================================================================
+    # Travel public-information snapshots and idempotent delivery ledger
+    # =========================================================================
+
+    @staticmethod
+    def _parse_info_time(value: Any) -> Optional[datetime]:
+        if value is None:
+            return None
+        raw = str(value).strip().replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
+            try:
+                dt = datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                return None
+        return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+    def upsert_info_snapshot(
+        self, source: str, scope_key: str, status: str, observed_at: str, payload_json: Any = "{}",
+        *, fetched_at: Optional[str] = None, expires_at: Optional[str] = None, etag: Optional[str] = None,
+        payload_hash: Optional[str] = None, normalized_level: Optional[int] = None, error_detail: str = "",
+        ttl_seconds: int = 1800,
+    ) -> dict[str, Any]:
+        now = fetched_at or _utc_str()
+        exp = expires_at or datetime.fromtimestamp(
+            (self._parse_info_time(now) or datetime.now(timezone.utc)).timestamp() + int(ttl_seconds), timezone.utc
+        ).strftime("%Y-%m-%d %H:%M:%S")
+        if not isinstance(payload_json, str):
+            payload_json = json.dumps(payload_json or {}, ensure_ascii=False, sort_keys=True)
+        if payload_hash is None:
+            import hashlib
+            payload_hash = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+        with self._immediate_tx() as db:
+            db.execute(
+                """INSERT INTO travel_advisory_snapshots
+                   (source, scope_key, status, observed_at, fetched_at, expires_at, etag, payload_hash, payload_json, normalized_level, error_detail)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(source, scope_key) DO UPDATE SET
+                     status=excluded.status, observed_at=excluded.observed_at, fetched_at=excluded.fetched_at,
+                     expires_at=excluded.expires_at, etag=excluded.etag, payload_hash=excluded.payload_hash,
+                     payload_json=excluded.payload_json, normalized_level=excluded.normalized_level, error_detail=excluded.error_detail""",
+                (str(source), str(scope_key), str(status), str(observed_at), now, exp, etag, payload_hash, payload_json, normalized_level, error_detail or None),
+            )
+            row = db.execute("SELECT * FROM travel_advisory_snapshots WHERE source=? AND scope_key=?", (source, scope_key)).fetchone()
+        return dict(row)
+
+    def touch_info_snapshot_ttl(
+        self, source: str, scope_key: str, *, fetched_at: Optional[str] = None,
+        expires_at: Optional[str] = None, ttl_seconds: int = 1800, now: Optional[Any] = None,
+    ) -> Optional[dict[str, Any]]:
+        now_s = fetched_at or (now.strftime("%Y-%m-%d %H:%M:%S") if isinstance(now, datetime) else str(now or _utc_str()))
+        exp = expires_at or datetime.fromtimestamp(
+            (self._parse_info_time(now_s) or datetime.now(timezone.utc)).timestamp() + int(ttl_seconds), timezone.utc
+        ).strftime("%Y-%m-%d %H:%M:%S")
+        with self._immediate_tx() as db:
+            db.execute("UPDATE travel_advisory_snapshots SET fetched_at=?, expires_at=? WHERE source=? AND scope_key=?", (now_s, exp, source, scope_key))
+            row = db.execute("SELECT * FROM travel_advisory_snapshots WHERE source=? AND scope_key=?", (source, scope_key)).fetchone()
+        return dict(row) if row else None
+
+    def get_info_snapshot(self, source: str, scope_key: str, now: Optional[Any] = None) -> Optional[dict[str, Any]]:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM travel_advisory_snapshots WHERE source=? AND scope_key=?", (source, scope_key)).fetchone()
+        if not row:
+            return None
+        current = now if isinstance(now, datetime) else self._parse_info_time(now) or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        expiry = self._parse_info_time(row["expires_at"])
+        return dict(row) if expiry is None or expiry > current.astimezone(timezone.utc) else None
+
+    def list_info_snapshots(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM travel_advisory_snapshots ORDER BY fetched_at DESC LIMIT ?", (max(1, min(int(limit), 500)),)).fetchall()]
+
+    def prune_expired_info_snapshots(self, now: Optional[Any] = None) -> int:
+        current = now if isinstance(now, datetime) else self._parse_info_time(now) or datetime.now(timezone.utc)
+        stamp = current.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        with self._immediate_tx() as db:
+            return db.execute("DELETE FROM travel_advisory_snapshots WHERE expires_at <= ?", (stamp,)).rowcount
+
+    def claim_info_delivery(
+        self, delivery_key: str, watch_id: int, chat_id: str, scope_key: str, kind: str, trip_date: str,
+        lease_owner: str = "travel-info", lease_ttl_seconds: int = 120, now: Optional[Any] = None,
+    ) -> InfoDeliveryClaim:
+        current = now if isinstance(now, datetime) else datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        now_s = current.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        expires = (current.astimezone(timezone.utc) + timedelta(seconds=lease_ttl_seconds)).strftime("%Y-%m-%d %H:%M:%S")
+        token = uuid.uuid4().hex
+        with self._immediate_tx() as db:
+            row = db.execute("SELECT * FROM travel_info_deliveries WHERE delivery_key=?", (delivery_key,)).fetchone()
+            if row is not None:
+                if row["status"] in ("SENT", "UNKNOWN"):
+                    return InfoDeliveryClaim(False, f"blocked_{row['status'].lower()}", delivery_key, attempt_no=int(row["attempt_no"] or 1))
+                if row["status"] == "IN_FLIGHT" and row["lease_expires_at"] and str(row["lease_expires_at"]) > now_s:
+                    return InfoDeliveryClaim(False, "lease_active", delivery_key, attempt_no=int(row["attempt_no"] or 1))
+                attempt = int(row["attempt_no"] or 1) + 1
+                db.execute("""UPDATE travel_info_deliveries SET status='IN_FLIGHT', lease_token=?, lease_owner=?, lease_expires_at=?, attempt_no=?, updated_at=?, error_detail=NULL WHERE delivery_key=?""", (token, lease_owner, expires, attempt, now_s, delivery_key))
+            else:
+                attempt = 1
+                db.execute("""INSERT INTO travel_info_deliveries (delivery_key, watch_id, chat_id, scope_key, kind, trip_date, status, lease_token, lease_owner, lease_expires_at, attempt_no, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'IN_FLIGHT', ?, ?, ?, 1, ?, ?)""", (delivery_key, int(watch_id), str(chat_id), str(scope_key), str(kind), str(trip_date), token, lease_owner, expires, now_s, now_s))
+        return InfoDeliveryClaim(True, "claimed", delivery_key, token, attempt)
+
+    def _mark_info_delivery(self, delivery_key: str, lease_token: Optional[str], status: str, provider_msg_id: Optional[int] = None, error_detail: Optional[str] = None) -> bool:
+        with self._immediate_tx() as db:
+            cur = db.execute("UPDATE travel_info_deliveries SET status=?, provider_msg_id=?, error_detail=?, lease_token=NULL, lease_expires_at=NULL, updated_at=? WHERE delivery_key=? AND status='IN_FLIGHT' AND (? IS NULL OR lease_token=?)", (status, provider_msg_id, error_detail, _utc_str(), delivery_key, lease_token, lease_token))
+            return cur.rowcount > 0
+
+    def mark_info_delivery_sent(self, delivery_key: str, lease_token: Optional[str], provider_msg_id: Optional[int] = None) -> bool:
+        return self._mark_info_delivery(delivery_key, lease_token, "SENT", provider_msg_id)
+
+    def mark_info_delivery_failed(self, delivery_key: str, lease_token: Optional[str], error_detail: str = "") -> bool:
+        return self._mark_info_delivery(delivery_key, lease_token, "FAILED", error_detail=error_detail)
+
+    def mark_info_delivery_unknown(self, delivery_key: str, lease_token: Optional[str], error_detail: str = "") -> bool:
+        return self._mark_info_delivery(delivery_key, lease_token, "UNKNOWN", error_detail=error_detail)
 
     @staticmethod
     def _migrate_travel_prefs_schema(conn: sqlite3.Connection) -> list[str]:

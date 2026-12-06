@@ -61,6 +61,7 @@ from travel_brief.web_report import (
 )
 from travel_brief.city_catalog import THEME_LABELS, normalize_region, normalize_theme, region_label
 from travel_brief.storage.db import TravelBriefDatabase
+from travel_brief.info_engine import TravelInfoEngine
 from travel_brief.channels.telegram import TelegramChannel
 from travel_brief.channels.telegram_limiter import SafeTelegramDispatcher, TelegramRateLimiter
 from travel_brief.channels.telegram import TELEGRAM_CAPTION_LIMIT
@@ -966,6 +967,21 @@ def run_watch_check(
     return result.summary()
 
 
+def run_info_check(demo: bool = False, dry_run: bool = False, db_path: Optional[str] = None) -> None:
+    """Run the isolated public-information tick without Telegram sends."""
+    if demo:
+        db = TravelBriefDatabase(db_path=":memory:")
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        db.upsert_info_snapshot("MOFA", "JP", "OK", now, {"level": 0}, normalized_level=0)
+        db.upsert_info_snapshot("IIAC", "D-1", "OK", now, {"fixture": "passenger"})
+        db.upsert_info_snapshot("WEATHER", "FUK", "OK", now, {"condition_ko": "맑음", "daily_summary": ["fixture"]})
+        print("✅ travel-info demo: in-memory fixture snapshots seeded; Telegram sends=0")
+        return
+    db = TravelBriefDatabase(db_path=str(db_path or (BASE_DIR / "alerts.sqlite3")))
+    engine = TravelInfoEngine(db, dry_run=True)
+    print(f"ℹ️ travel-info check (dry-run={bool(dry_run or True)}): {engine.run_once()}; Telegram sends=0")
+
+
 def run_polling_mode(demo: bool = False, live_naver: bool = True, db_path: Optional[str] = None) -> None:
     """Runs long-polling daemon for on-demand interactive travel queries.
     Equipped with 0.1s callback ACK, Single-Flight caching, and decoupled background workers.
@@ -1048,13 +1064,16 @@ def main():
     parser.add_argument("--live-naver", action="store_true", help="Fetch real-time nonstop fares from Naver Flights")
     parser.add_argument("--poll", action="store_true", help="Run in on-demand interactive polling mode")
     parser.add_argument("--check-watches", action="store_true", help="Run one travel price-watch alert tick (cron)")
+    parser.add_argument("--check-info", action="store_true", help="Run one cached public travel-information tick")
     parser.add_argument("--db-path", type=str, default=None, help="SQLite path (default: alerts.sqlite3; ignored by --demo)")
 
     args = parser.parse_args()
 
     recipients_list = [r.strip() for r in args.recipients.split(",") if r.strip()] if args.recipients else None
 
-    if args.check_watches:
+    if args.check_info:
+        run_info_check(demo=args.demo, dry_run=args.dry_run, db_path=args.db_path)
+    elif args.check_watches:
         run_watch_check(demo=args.demo, dry_run=args.dry_run, live_naver=args.live_naver, db_path=args.db_path)
     elif args.poll:
         run_polling_mode(demo=args.demo, live_naver=args.live_naver, db_path=args.db_path)

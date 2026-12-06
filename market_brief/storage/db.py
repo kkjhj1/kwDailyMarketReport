@@ -1793,6 +1793,28 @@ class MarketBriefDatabase:
         # table_name is always an internal constant (never user input).
         return {row[1] for row in db.execute(f"PRAGMA table_info({table_name})").fetchall()}
 
+    def list_travel_info_snapshots(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Read-only, older-DB-safe view of travel public-data cache rows."""
+        with self._connect() as db:
+            if not self._table_exists(db, "travel_advisory_snapshots"):
+                return []
+            rows = db.execute("SELECT * FROM travel_advisory_snapshots ORDER BY fetched_at DESC LIMIT ?", (max(1, min(int(limit), 500)),)).fetchall()
+            return [dict(row) for row in rows]
+
+    def list_travel_info_deliveries(self, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        """Read-only, older-DB-safe view of travel public-data delivery rows."""
+        with self._connect() as db:
+            if not self._table_exists(db, "travel_info_deliveries"):
+                return []
+            sql = "SELECT * FROM travel_info_deliveries"
+            params: list[Any] = []
+            if status:
+                sql += " WHERE status = ?"
+                params.append(str(status).upper())
+            sql += " ORDER BY updated_at DESC LIMIT ?"
+            params.append(max(1, min(int(limit), 500)))
+            return [dict(row) for row in db.execute(sql, params).fetchall()]
+
     @staticmethod
     def _fmt_decimal_text(value: Any) -> str | None:
         """Decimal-safe display text for TEXT numerics (never `float()`); invalid/NaN/Inf keep the raw text."""
@@ -2527,6 +2549,8 @@ class MarketBriefDatabase:
             )
             params.append(self._CHUNGYAK_LISTING_SCAN)
             rows = [dict(r) for r in conn.execute(sql, tuple(params)).fetchall()]
+            # V2 additive: 실거래 요약 (no stats table / row -> "market": None; legacy fields unchanged)
+            market_by_key = self._chungyak_market_map(conn, [str(r.get("notice_key")) for r in rows])
         except sqlite3.Error:
             return empty
         finally:
@@ -2568,6 +2592,7 @@ class MarketBriefDatabase:
                 "status": st,
                 "d_day": d_day,
                 "badge": badge,
+                "market": market_by_key.get(str(r.get("notice_key"))),
             })
         # 접수중 (마감 임박순) -> 접수예정 (시작 임박순) -> 마감 (최근 마감순)
         groups: dict[str, list[dict[str, Any]]] = {k: [] for k in rank}
@@ -2875,6 +2900,239 @@ class MarketBriefDatabase:
                 "updated_at": r.get("updated_at"),
             })
         return items, has_more
+
+    # -------------------------------------------------------------------------
+    # Chungyak V2 (실거래가 + LH 보완 수집) — read-only sidecar readers. Missing file / table -> empty results.
+    # Decimal TEXT is formatted with Decimal only (never binary float); STALE data is never labelled "최신".
+    # -------------------------------------------------------------------------
+    _CHUNGYAK_SOURCE_PROVIDERS = ("APPLYHOME", "LH")
+    _CHUNGYAK_RESOLUTION_STATUSES = ("PENDING", "EXACT", "SIGUNGU_ONLY", "AMBIGUOUS", "UNKNOWN")
+    _CHUNGYAK_LH_PROGRAM_LABELS = {
+        "PUBLIC_SALE": "공공분양", "NEWLYWED_HOPE_TOWN": "신혼희망타운", "HAPPY_HOUSING": "행복주택",
+        "NATIONAL_RENTAL": "국민임대", "PERMANENT_RENTAL": "영구임대", "PUBLIC_RENTAL": "공공임대",
+        "INTEGRATED_PUBLIC_RENTAL": "통합공공임대", "PURCHASE_RENTAL": "매입임대", "JEONSE_RENTAL": "전세임대",
+        "LONG_TERM_JEONSE": "장기전세", "RENTAL_OTHER": "임대(기타)", "SALE_OTHER": "분양(기타)", "OTHER": "기타",
+    }
+
+    @staticmethod
+    def _fmt_manwon(value: Any) -> str | None:
+        """Decimal 만원 TEXT -> '8억 2,500만' (Decimal / int only). None / invalid -> None."""
+        if value is None:
+            return None
+        try:
+            dec = Decimal(str(value).strip())
+        except (InvalidOperation, ValueError):
+            return None
+        if not dec.is_finite():
+            return None
+        dec = dec.quantize(Decimal("1"))
+        if dec <= 0:
+            return f"{int(dec):,}만"
+        eok, rest = divmod(dec, Decimal("10000"))
+        if eok == 0:
+            return f"{int(rest):,}만"
+        return f"{int(eok)}억" + (f" {int(rest):,}만" if rest else "")
+
+    @classmethod
+    def _chungyak_market_view(cls, r: dict[str, Any]) -> dict[str, Any]:
+        fresh = str(r.get("freshness") or "UNAVAILABLE")
+        as_of = str(r.get("as_of_kst") or "")
+        if fresh == "FRESH":
+            label = f"실거래 기준일 {as_of.replace('-', '.')}"
+        elif fresh == "STALE":
+            label = f"실거래 기준일 {as_of.replace('-', '.')} · 캐시 자료 (갱신 실패)"
+        else:
+            label = "실거래 자료 없음"
+        ratio_status = str(r.get("ratio_status") or "UNAVAILABLE")
+        return {
+            "source_key": r.get("source_key"),
+            "lawd_cd": r.get("lawd_cd"),
+            "resolution_status": r.get("resolution_status"),
+            "window_months": r.get("window_months"),
+            "as_of": as_of or None,
+            "freshness": fresh,
+            "freshness_label": label,
+            "stale_reason": r.get("stale_reason"),
+            "area_basis": r.get("area_basis"),
+            "area_match_status": r.get("area_match_status"),
+            "area_min_m2": cls._fmt_decimal_text(r.get("area_min_m2")),
+            "area_max_m2": cls._fmt_decimal_text(r.get("area_max_m2")),
+            "trade_count": r.get("trade_count"),
+            "trade_median_manwon": cls._fmt_decimal_text(r.get("trade_median_manwon")),
+            "trade_median_text": cls._fmt_manwon(r.get("trade_median_manwon")),
+            "trade_min_text": cls._fmt_manwon(r.get("trade_min_manwon")),
+            "trade_max_text": cls._fmt_manwon(r.get("trade_max_manwon")),
+            "jeonse_count": r.get("jeonse_count"),
+            "jeonse_median_manwon": cls._fmt_decimal_text(r.get("jeonse_median_manwon")),
+            "jeonse_median_text": cls._fmt_manwon(r.get("jeonse_median_manwon")),
+            "wolse_count": r.get("wolse_count"),
+            "wolse_deposit_median_text": cls._fmt_manwon(r.get("wolse_deposit_median_manwon")),
+            "wolse_rent_median_text": cls._fmt_manwon(r.get("wolse_rent_median_manwon")),
+            # 전세가율: only a COMPUTED ratio is exposed (NULL != 0).
+            "jeonse_ratio_pct": cls._fmt_decimal_text(r.get("jeonse_ratio_pct")) if ratio_status == "COMPUTED"
+            else None,
+            "ratio_status": ratio_status,
+            "computed_at": r.get("computed_at_utc"),
+        }
+
+    def _chungyak_market_map(self, conn: sqlite3.Connection, keys: list[str]) -> dict[str, dict[str, Any]]:
+        """source_key -> market view for the listings API (additive `market` field). No table -> {}."""
+        if not keys or not self._table_exists(conn, "chungyak_market_stats"):
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        for i in range(0, len(keys), 400):
+            chunk = keys[i:i + 400]
+            rows = conn.execute(
+                f"SELECT * FROM chungyak_market_stats WHERE source_key IN ({', '.join('?' for _ in chunk)}) "
+                "ORDER BY window_months",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                out.setdefault(str(row["source_key"]), self._chungyak_market_view(dict(row)))
+        return out
+
+    def list_chungyak_sources(self, limit: int = 100, provider: str = "") -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit or 100), 500))
+        prov = str(provider or "").strip().upper()
+        if prov and prov not in self._CHUNGYAK_SOURCE_PROVIDERS:
+            prov = ""
+        where, params = ("WHERE source_provider = ?", (prov,)) if prov else ("", ())
+        rows = self._chungyak_query(
+            "chungyak_notice_sources",
+            f"SELECT * FROM chungyak_notice_sources {where} ORDER BY updated_at DESC, source_key LIMIT ?",
+            (*params, limit),
+        )
+        out = []
+        for r in rows:
+            url = str(r.get("detail_url") or "").strip()
+            ptype = str(r.get("program_type") or "")
+            out.append({
+                "source_key": r.get("source_key"),
+                "source_provider": r.get("source_provider"),
+                "notice_key": r.get("notice_key"),
+                "canonical_project_id": r.get("canonical_project_id"),
+                "program_type": ptype or None,
+                "program_label": (self._CHUNGYAK_LH_PROGRAM_LABELS.get(ptype) if r.get("source_provider") == "LH"
+                                  else self._CHUNGYAK_NOTICE_TYPE_LABELS.get(ptype, ptype or None)),
+                "title": r.get("title"),
+                "region_sido": r.get("region_sido"),
+                "region_name": r.get("region_name"),
+                "status_text": r.get("status_text"),
+                "announce_date": r.get("announce_date"),
+                "receipt_end": r.get("receipt_end"),
+                "detail_url": url if url.lower().startswith("https://") and len(url) <= 500 else None,
+                "alert_policy": r.get("alert_policy"),
+                "first_seen_at": r.get("first_seen_at"),
+                "updated_at": r.get("updated_at"),
+            })
+        return out
+
+    def list_chungyak_projects(self, limit: int = 100) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit or 100), 500))
+        rows = self._chungyak_query(
+            "chungyak_canonical_projects",
+            "SELECT * FROM chungyak_canonical_projects ORDER BY source_count DESC, updated_at DESC, "
+            "canonical_project_id LIMIT ?",
+            (limit,),
+        )
+        return [{k: r.get(k) for k in ("canonical_project_id", "display_name", "region_sido", "primary_source_key",
+                                       "source_count", "merge_status", "created_at", "updated_at")} for r in rows]
+
+    def list_chungyak_address_resolutions(self, limit: int = 100, status: str = "") -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit or 100), 500))
+        st = str(status or "").strip().upper()
+        if st and st not in self._CHUNGYAK_RESOLUTION_STATUSES:
+            st = ""
+        where, params = ("WHERE status = ?", (st,)) if st else ("", ())
+        rows = self._chungyak_query(
+            "chungyak_address_resolutions",
+            f"SELECT * FROM chungyak_address_resolutions {where} ORDER BY updated_at DESC, source_key LIMIT ?",
+            (*params, limit),
+        )
+        return [{
+            "source_key": r.get("source_key"),
+            "address": r.get("address"),
+            "region_sido": r.get("region_sido"),
+            "status": r.get("status"),
+            "lawd_cd": r.get("lawd_cd"),
+            "sigungu_full": r.get("sigungu_full"),
+            "bjdong_name": r.get("bjdong_name"),
+            "candidates": self._json_list(r.get("candidates_json")) or [],
+            "table_version": r.get("table_version"),
+            "reason": r.get("reason"),
+            "resolved_at": r.get("resolved_at"),
+        } for r in rows]
+
+    def list_chungyak_market_summaries(self, limit: int = 100) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit or 100), 500))
+        rows = self._chungyak_query(
+            "chungyak_market_stats",
+            "SELECT * FROM chungyak_market_stats ORDER BY computed_at_utc DESC, source_key LIMIT ?",
+            (limit,),
+        )
+        names: dict[str, str] = {}
+        if rows:
+            for n in self._chungyak_query("chungyak_notices", "SELECT notice_key, house_name FROM chungyak_notices"):
+                names[str(n.get("notice_key"))] = str(n.get("house_name") or "")
+        return [{**self._chungyak_market_view(r), "house_name": names.get(str(r.get("source_key")))} for r in rows]
+
+    def get_chungyak_market_health(self) -> dict[str, Any]:
+        """Aggregates only (no raw XML): LAWD table versions, cache freshness / negative-cache codes, stats
+        freshness, resolution statuses, source providers and LH alert policies."""
+        empty: dict[str, Any] = {
+            "lawd_table": [], "cache": {"entries": 0, "fresh": 0, "expired": 0, "negative": 0, "errors": {}},
+            "stats": {}, "ratio": {}, "resolutions": {}, "sources": {}, "lh_policies": {},
+        }
+        conn = self._open_readonly_sidecar(self.CHUNGYAK_DB_FILE)
+        if conn is None:
+            return empty
+        now_s = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        out = {k: (dict(v) if isinstance(v, dict) else list(v)) for k, v in empty.items()}
+        try:
+            if self._table_exists(conn, "chungyak_lawd_codes"):
+                out["lawd_table"] = [
+                    {"version": str(r[0]), "rows": int(r[1])} for r in conn.execute(
+                        "SELECT table_version, COUNT(*) FROM chungyak_lawd_codes GROUP BY table_version "
+                        "ORDER BY table_version DESC"
+                    ).fetchall()
+                ]
+            if self._table_exists(conn, "chungyak_market_cache"):
+                cache = {"entries": 0, "fresh": 0, "expired": 0, "negative": 0, "errors": {}}
+                for r in conn.execute(
+                    "SELECT payload_text IS NOT NULL AS has_payload, expires_at_utc, error_until_utc, last_error_code "
+                    "FROM chungyak_market_cache"
+                ).fetchall():
+                    cache["entries"] += 1
+                    if r["has_payload"] and r["expires_at_utc"] and now_s < str(r["expires_at_utc"]):
+                        cache["fresh"] += 1
+                    elif r["has_payload"]:
+                        cache["expired"] += 1
+                    if r["error_until_utc"] and now_s < str(r["error_until_utc"]):
+                        cache["negative"] += 1
+                    if r["last_error_code"]:
+                        code = str(r["last_error_code"])[:40]
+                        cache["errors"][code] = cache["errors"].get(code, 0) + 1
+                out["cache"] = cache
+            if self._table_exists(conn, "chungyak_market_stats"):
+                out["stats"] = {str(r[0]): int(r[1]) for r in conn.execute(
+                    "SELECT freshness, COUNT(*) FROM chungyak_market_stats GROUP BY freshness").fetchall()}
+                out["ratio"] = {str(r[0]): int(r[1]) for r in conn.execute(
+                    "SELECT ratio_status, COUNT(*) FROM chungyak_market_stats GROUP BY ratio_status").fetchall()}
+            if self._table_exists(conn, "chungyak_address_resolutions"):
+                out["resolutions"] = {str(r[0]): int(r[1]) for r in conn.execute(
+                    "SELECT status, COUNT(*) FROM chungyak_address_resolutions GROUP BY status").fetchall()}
+            if self._table_exists(conn, "chungyak_notice_sources"):
+                out["sources"] = {str(r[0]): int(r[1]) for r in conn.execute(
+                    "SELECT source_provider, COUNT(*) FROM chungyak_notice_sources GROUP BY source_provider"
+                ).fetchall()}
+                out["lh_policies"] = {str(r[0]): int(r[1]) for r in conn.execute(
+                    "SELECT alert_policy, COUNT(*) FROM chungyak_notice_sources WHERE source_provider = 'LH' "
+                    "GROUP BY alert_policy").fetchall()}
+        except sqlite3.Error:
+            return empty
+        finally:
+            conn.close()
+        return out
 
     @staticmethod
     def _fmt_krw(value: Any) -> str | None:

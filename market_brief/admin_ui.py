@@ -2516,6 +2516,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             <div id="watchList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
             <div class="watch-section-label">✈️ 여행봇 2-Track 선호 (정기 / 특가)</div>
             <div id="watchPrefsList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
+            <div class="watch-section-label">🛂 여행 공공정보 캐시·발송 원장</div>
+            <div id="travelInfoList" class="hist-card-list"><div class="hist-meta">구형 DB에서는 표시할 데이터가 없습니다.</div></div>
           </div>
 
           <div class="hist-filter-bar">
