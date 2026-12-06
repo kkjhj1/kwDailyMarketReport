@@ -138,7 +138,8 @@ class KmaForecastClient:
     WARNING_URL = "https://apis.data.go.kr/1360000/WthrWrnInfoService/getWthrWrnList"
 
     def __init__(self, service_key: str = "", timeout: float = 2.5, cache: Any = None, opener: Callable[..., Any] = urlopen, api_key: Optional[str] = None):
-        self.service_key, self.timeout = normalize_data_go_kr_key(api_key if api_key is not None else service_key), timeout
+        raw_key = api_key if api_key is not None else (service_key or os.getenv("DATA_GO_KR_SERVICE_KEY", ""))
+        self.service_key, self.timeout = normalize_data_go_kr_key(raw_key), timeout
         self.cache, self.opener = cache or _TtlLru(), opener
 
     def _get(self, url: str, params: dict[str, Any]) -> Any:
@@ -153,16 +154,30 @@ class KmaForecastClient:
         if not self.service_key:
             return _unknown(scope_key, "KMA", "missing service key")
         try:
-            now = datetime.now(timezone.utc)
-            base = now.strftime("%Y%m%d")
-            fcst = self._get(self.FORECAST_URL, {"serviceKey": self.service_key, "pageNo": 1, "numOfRows": 1000, "dataType": "JSON", "base_date": base, "base_time": "0500", "nx": 55, "ny": 124})
+            kst_ref = datetime.now(timezone(timedelta(hours=9))) - timedelta(hours=1)
+            valid_hours = [h for h in (2, 5, 8, 11, 14, 17, 20, 23) if h <= kst_ref.hour]
+            if not valid_hours:
+                kst_ref = kst_ref - timedelta(days=1)
+                base_h = 23
+            else:
+                base_h = max(valid_hours)
+            base = kst_ref.strftime("%Y%m%d")
+            fcst = self._get(self.FORECAST_URL, {"serviceKey": self.service_key, "pageNo": 1, "numOfRows": 120, "dataType": "JSON", "base_date": base, "base_time": f"{base_h:02d}00", "nx": 55, "ny": 124})
             items = (((fcst.get("response") or {}).get("body") or {}).get("items") or {}).get("item") or []
             values = {str(i.get("category")): i.get("fcstValue") for i in items}
             if not values:
                 raise ValueError("empty KMA forecast")
-            warning = self._get(self.WARNING_URL, {"serviceKey": self.service_key, "pageNo": 1, "numOfRows": 50, "dataType": "JSON"})
+            warning = self._get(self.WARNING_URL, {"serviceKey": self.service_key, "pageNo": 1, "numOfRows": 20, "dataType": "JSON"})
             warning_items = (((warning.get("response") or {}).get("body") or {}).get("items") or {}).get("item") or []
-            severe = bool(warning_items)
+            active_icn = [
+                w for w in warning_items
+                if "해제" not in str(w.get("title", ""))
+                and (
+                    not w.get("title")
+                    or any(tok in str(w.get("title", "")) for tok in ("인천", "수도권", "서울", "경기", "서해중부", "전국"))
+                )
+            ]
+            severe = bool(active_icn)
             condition = "맑음" if str(values.get("SKY", "1")) == "1" else "흐림"
             snap = SharedWeatherSnapshot(scope_key, "OK", _num(values.get("TMP")), _num(values.get("REH")), _num(values.get("PCP")), None, condition, "기상청 공식 특보" if severe else "", severe, "OFFICIAL_KMA" if severe else "", (), _observed_at(), "KMA")
             return self.cache.put(scope_key, snap)

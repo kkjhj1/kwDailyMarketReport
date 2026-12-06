@@ -80,13 +80,20 @@ class MofaAdvisoryClient:
     @staticmethod
     def _region_match(row: dict[str, Any], hint: str) -> bool:
         h = hint.strip().casefold()
+        remark = str(row.get("remark", ""))
         values = " ".join(str(row.get(k, "")) for k in ("region_ty", "continent_nm", "country_nm", "remark", "country_eng_nm"))
+        # MOFA often encodes US advisory as remark="하와이 제외한 지역" (meaning mainland/Guam/CNMI apply, Hawaii is excluded)
+        excludes_hawaii = ("하와이" in remark and "제외" in remark) or ("except hawaii" in remark.casefold())
         if h in {"northern mariana", "northern mariana islands", "cnmi"}:
-            return any(token in values.casefold() for token in ("northern mariana", "cnmi", "사이판"))
+            return excludes_hawaii or any(token in values.casefold() for token in ("northern mariana", "cnmi", "사이판"))
         if h == "guam":
-            return "guam" in values.casefold() or "괌" in values
+            return excludes_hawaii or "guam" in values.casefold() or "괌" in values
         if h == "hawaii":
+            if excludes_hawaii:
+                return False
             return "hawai" in values.casefold() or "하와이" in values
+        if h == "mainland":
+            return excludes_hawaii or h in values.casefold()
         return h in values.casefold()
 
     def fetch(self, iso2: str, region_hint: Optional[str] = None, etag: Optional[str] = None) -> PublicDataResult:
@@ -125,7 +132,7 @@ class MofaAdvisoryClient:
 
 
 class IiacAirportClient:
-    FORECAST_ENDPOINT = "https://apis.data.go.kr/B551177/StatusOfPassenger/getPassengerForecast"
+    FORECAST_ENDPOINT = "https://apis.data.go.kr/B551177/passgrAnncmt/getPassgrAnncmt"
     PARKING_ENDPOINT = "https://apis.data.go.kr/B551177/StatusOfParking/getStatusOfParking"
 
     def __init__(self, service_key: Optional[str] = None, timeout: float = 2.5, opener: Callable[..., Any] = urlopen):
