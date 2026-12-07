@@ -92,6 +92,7 @@ from kids_compass.food_safety import (
     FoodItem,
     get_food_item,
     list_foods_by_category,
+    list_risk_foods,
     search_foods,
 )
 from kids_compass.home_play import (
@@ -140,6 +141,7 @@ ST_CHILD_NICKNAME, ST_CHILD_BIRTH, ST_CHILD_REGION = "CHILD_NICKNAME", "CHILD_BI
 ST_CHILD_WEIGHT_EDIT = "CHILD_WEIGHT_EDIT"
 ST_PREG_NICKNAME, ST_PREG_DUE, ST_PREG_REGION = "PREGNANCY_NICKNAME", "PREGNANCY_DUE_DATE", "PREGNANCY_REGION"
 ST_FOOD_SEARCH = "FOOD_SEARCH"
+ST_FOOD_VIEW = "FOOD_VIEW"
 ST_FEEDBACK_INPUT = "FEEDBACK_INPUT"
 REGION_STEPS = (ST_CHILD_REGION, ST_PREG_REGION)
 
@@ -295,16 +297,38 @@ FOOD_CATEGORY_BUTTONS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def build_food_hub_keyboard() -> dict[str, Any]:
-    rows = [[tg_btn(label, cb("fd", "c", category)) for label, category, _ in FOOD_CATEGORY_BUTTONS[:2]],
-            [tg_btn(label, cb("fd", "c", category)) for label, category, _ in FOOD_CATEGORY_BUTTONS[2:]],
-            [tg_btn("🔍 음식 이름 검색", cb("fd", "q"))],
-            HOME_ROW]
+def build_food_hub_keyboard(has_pregnancy: bool = False, is_pregnancy: bool = False) -> dict[str, Any]:
+    has_pregnancy = has_pregnancy or is_pregnancy
+    rows = [[tg_btn("🚫 지금 금지·주의 전체", cb("fd", "r", 0)),
+             tg_btn("🔍 음식 이름 검색", cb("fd", "q"))],
+            [tg_btn(label, cb("fd", "c", category, 0)) for label, category, _ in FOOD_CATEGORY_BUTTONS[:2]],
+            [tg_btn(label, cb("fd", "c", category, 0)) for label, category, _ in FOOD_CATEGORY_BUTTONS[2:]]]
+    if has_pregnancy and not is_pregnancy:
+        rows.append([tg_btn("🤰 임신기 기준 보기", cb("fd", "p"))])
+    elif has_pregnancy and is_pregnancy:
+        rows.append([tg_btn("👧 아이 기준 보기", cb("fd"))])
+    rows.append(HOME_ROW)
     return _kb(rows)
 
 
-def build_food_list_keyboard(items: list[FoodItem]) -> dict[str, Any]:
-    rows = [[tg_btn(f"🥣 {item.name}", cb("fd", "i", item.food_id))] for item in items[:8]]
+def build_food_list_keyboard(items: list[FoodItem], page: int = 0, list_action: str = "r",
+                             list_arg: Optional[str] = None) -> dict[str, Any]:
+    page_size = 8
+    total_pages = max(1, (len(items) + page_size - 1) // page_size)
+    page = min(max(0, int(page)), total_pages - 1)
+    shown = items[page * page_size:(page + 1) * page_size]
+    rows = [[tg_btn(f"🥣 {item.name}", cb("fd", "i", item.food_id))] for item in shown]
+    if total_pages > 1:
+        if list_action == "c" and list_arg:
+            page_callback = lambda p: cb("fd", "c", list_arg, p)
+        else:
+            page_callback = lambda p: cb("fd", "r", p)
+        nav: list[dict[str, str]] = []
+        if page > 0:
+            nav.append(tg_btn("◀ 이전", page_callback(page - 1)))
+        if page < total_pages - 1:
+            nav.append(tg_btn("다음 ▶", page_callback(page + 1)))
+        rows.append(nav)
     rows += [[tg_btn("🔍 음식 이름 검색", cb("fd", "q"))]]
     rows += tg_footer(back_callback=cb("fd"), home_callback=cb("home"))
     return _kb(rows)
@@ -342,8 +366,9 @@ def get_kids_guide_url(content_id: str) -> Optional[str]:
     return f"{base.rstrip('/')}/kids/guide/{content_id}"
 
 
-def build_food_detail_keyboard(content_id: Optional[str] = None) -> dict[str, Any]:
-    rows = [[tg_btn(NAV_BACK, cb("fd")), tg_btn("🔍 다시 검색", cb("fd", "q"))]]
+def build_food_detail_keyboard(content_id: Optional[str] = None,
+                               back_callback: Optional[str] = None) -> dict[str, Any]:
+    rows = [[tg_btn(NAV_BACK, back_callback or cb("fd")), tg_btn("🔍 다시 검색", cb("fd", "q"))]]
     if content_id and (url := get_kids_guide_url(content_id)):
         rows.append([_url_btn("📖 상세 가이드 보기", url)])
     rows.append(HOME_ROW)
@@ -1366,12 +1391,18 @@ class KidsCompassInteractiveBot:
             self._show_home(chat_id, mid)
 
     # ---------- food catalogue (Pull only) ----------
-    def _food_context(self, chat_id: int) -> tuple[str, Optional[int], bool]:
+    def _food_context(self, chat_id: int, prefer_pregnancy: Optional[bool] = None) -> tuple[str, Optional[int], bool]:
         children = self.db.list_children(chat_id)
+        pregnancy = self.db.get_pregnancy(chat_id)
+        if prefer_pregnancy is None:
+            state = self.db.get_onboarding_state(chat_id, self._clock())
+            payload = (state or {}).get("payload") or {}
+            prefer_pregnancy = bool(payload.get("food_pregnancy_view"))
+        if prefer_pregnancy and pregnancy is not None:
+            return f"{pregnancy.nickname} 태교", None, True
         if children:
             child = children[0]  # DB order keeps the primary child first.
             return child.nickname, child.age_months(self._clock().date()), False
-        pregnancy = self.db.get_pregnancy(chat_id)
         if pregnancy is not None:
             return f"{pregnancy.nickname} 태교", None, True
         return "우리 아이", None, False
@@ -1381,12 +1412,26 @@ class KidsCompassInteractiveBot:
         if action == "":
             self.db.clear_onboarding_state(chat_id)
             self._show_food(chat_id, mid)
+        elif action == "p":
+            if self.db.get_pregnancy(chat_id) is None:
+                self._show_food(chat_id, mid)
+                return
+            self.db.set_onboarding_state(chat_id, secrets.token_hex(4), "FOOD", ST_FOOD_VIEW,
+                                         {"food_pregnancy_view": True}, self._clock() + ONBOARDING_TTL)
+            self._show_food(chat_id, mid)
+        elif action == "r":
+            page = int(args[1]) if len(args) > 1 else 0
+            items = list_risk_foods(age_months, is_pregnancy=is_pregnancy, db=self.db)
+            title = "🚫 지금 금지·주의 전체"
+            self._safe_edit_or_send(chat_id, mid, format_food_list_html(title, items, age_months, is_pregnancy, page),
+                                    build_food_list_keyboard(items, page, "r"))
         elif action == "c":
             category = args[1] if len(args) > 1 else ""
+            page = int(args[2]) if len(args) > 2 else 0
             items = list_foods_by_category(category, db=self.db)
             title = next((label for _, code, label in FOOD_CATEGORY_BUTTONS if code == category), category)
-            self._safe_edit_or_send(chat_id, mid, format_food_list_html(title, items, age_months, is_pregnancy),
-                                    build_food_list_keyboard(items))
+            self._safe_edit_or_send(chat_id, mid, format_food_list_html(title, items, age_months, is_pregnancy, page),
+                                    build_food_list_keyboard(items, page, "c", category))
         elif action == "i":
             item = get_food_item(args[1], db=self.db) if len(args) > 1 else None
             if item is None:
@@ -1394,9 +1439,10 @@ class KidsCompassInteractiveBot:
                 return
             self._safe_edit_or_send(chat_id, mid,
                                     format_food_detail_html(item, subject_label, age_months, is_pregnancy),
-                                    build_food_detail_keyboard(item.food_id))
+                                    build_food_detail_keyboard(item.food_id, cb("fd", "p") if is_pregnancy else None))
         elif action == "q":
-            self.db.set_onboarding_state(chat_id, secrets.token_hex(4), "FOOD", ST_FOOD_SEARCH, {},
+            self.db.set_onboarding_state(chat_id, secrets.token_hex(4), "FOOD", ST_FOOD_SEARCH,
+                                         {"food_pregnancy_view": is_pregnancy},
                                          self._clock() + ONBOARDING_TTL)
             self._safe_edit_or_send(chat_id, mid,
                                     "🔍 <b>음식 이름 검색</b>\n궁금한 음식 이름을 입력해 주세요\n(예: 꿀, 복숭아, 소고기)",
@@ -1406,8 +1452,8 @@ class KidsCompassInteractiveBot:
 
     def _show_food(self, chat_id: int, mid: Optional[int]) -> None:
         subject_label, age_months, is_pregnancy = self._food_context(chat_id)
-        self._safe_edit_or_send(chat_id, mid, format_food_hub_html(subject_label, age_months, is_pregnancy),
-                                build_food_hub_keyboard())
+        self._safe_edit_or_send(chat_id, mid, format_food_hub_html(subject_label, age_months, is_pregnancy, self.db),
+                                build_food_hub_keyboard(self.db.get_pregnancy(chat_id) is not None, is_pregnancy))
 
     def _show_food_search(self, chat_id: int, mid: Optional[int], query: str) -> None:
         query = str(query).strip()[:40]
@@ -1415,7 +1461,8 @@ class KidsCompassInteractiveBot:
         items = search_foods(query, db=self.db)
         # Keep the state open so a miss or a second plain-text query remains useful;
         # /cancel or the hub button explicitly exits the search mode.
-        self.db.set_onboarding_state(chat_id, secrets.token_hex(4), "FOOD", ST_FOOD_SEARCH, {},
+        self.db.set_onboarding_state(chat_id, secrets.token_hex(4), "FOOD", ST_FOOD_SEARCH,
+                                     {"food_pregnancy_view": is_pregnancy},
                                      self._clock() + ONBOARDING_TTL)
         title = f"'{query}' 검색 결과"
         shown = items[:8]

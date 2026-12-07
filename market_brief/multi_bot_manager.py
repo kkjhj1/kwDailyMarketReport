@@ -2734,7 +2734,9 @@ class DynamicBotManager:
         try:
             # booking events are relative to today -> re-seed once per day (not once per update)
             from datetime import date as _date
-            self._seed_once("kids_bot", kc_db_path, lambda: seed_all(kc_db), epoch=_date.today().isoformat())
+            from kids_compass.food_safety import FOOD_CATALOG_VERSION, FOOD_ITEMS
+            catalog_epoch = f"{_date.today().isoformat()}|{FOOD_CATALOG_VERSION}|{len(FOOD_ITEMS)}"
+            self._seed_once("kids_bot", kc_db_path, lambda: seed_all(kc_db), epoch=catalog_epoch)
             if "callback_query" in item:
                 cq = item["callback_query"]
                 cb_data = str(cq.get("data") or "")

@@ -12,7 +12,11 @@ from typing import Literal, Optional
 
 
 FoodCategory = Literal["FORBIDDEN", "PROTEIN", "PRODUCE", "DAIRY_GRAIN", "ALLERGY"]
-FoodRiskLevel = Literal["FORBIDDEN_UNDER_12M", "CHOKING_HAZARD", "HIGH_ALLERGY", "SAFE"]
+FoodRiskLevel = Literal[
+    "FORBIDDEN_UNDER_12M", "CHOKING_HAZARD", "HIGH_ALLERGY", "RAW_UNDERCOOKED",
+    "LIMIT", "FORBIDDEN_ALL_AGES", "SAFE",
+]
+FOOD_CATALOG_VERSION = "risk-first-v1"
 
 FOOD_DISCLAIMER = (
     "일반적인 이유식·영양 참고 정보이며 알레르기 반응이나 개인 질환이 있는 경우 "
@@ -31,12 +35,14 @@ class FoodItem:
     prep_tip: str
     allergy_note: str
     safety_warning: str
+    pregnancy_risk: str = "SAFE"
+    pregnancy_note: str = ""
 
 
 FOOD_ITEMS: tuple[FoodItem, ...] = (
     FoodItem("honey", "꿀", ("벌꿀", "꿀물"), "FORBIDDEN", 12, "FORBIDDEN_UNDER_12M",
              "돌 전에는 조리·음료에 넣지 마세요.", "알레르기보다 영아 보툴리누스증 위험이 먼저입니다.",
-             "영아 보툴리누스증 위험으로 돌 전 절대 금지"),
+             "영아 보툴리누스증 위험으로 돌(12개월) 미만 절대 금지"),
     FoodItem("cow_milk", "생우유", ("우유", "소 우유"), "FORBIDDEN", 12, "FORBIDDEN_UNDER_12M",
              "돌 이후에도 처음에는 소량을 음식에 사용하고 음료 대체는 천천히 시작하세요.",
              "우유 단백질 반응이 의심되면 중단하고 상담하세요.", "돌 전 주 음료로 주지 말고, 음료 대체는 돌 이후 권장"),
@@ -95,6 +101,49 @@ FOOD_ITEMS: tuple[FoodItem, ...] = (
              "무가당·무염 제품을 물이나 죽에 아주 묽게 풀어 소량 테스트하세요.", "고위험 알레르기 식품이므로 처음에는 낮 시간에 한 가지씩 시도하세요.", "통땅콩은 금지하고, 끈적한 덩어리째 주지 마세요."),
     FoodItem("processed_meat", "햄·소시지·어묵", ("햄", "소시지", "어묵", "가공육"), "DAIRY_GRAIN", 24, "SAFE",
              "가능하면 늦게 시작하고, 먹이더라도 데쳐서 잘게 잘라 주세요.", "제품별 우유·밀·대두 등 원료를 확인하세요.", "24개월 이후에도 나트륨·첨가물 주의"),
+    FoodItem("honey_bakery", "꿀빵·꿀 과자", ("꿀빵", "꿀과자", "허니브레드"), "FORBIDDEN", 12,
+             "FORBIDDEN_UNDER_12M", "돌 전에는 꿀이 들어간 빵·과자도 주지 마세요.",
+             "꿀이 들어간 제품은 원재료명을 확인하세요.", "꿀이 들어간 음식은 생후 12개월 전 절대 금지"),
+    FoodItem("raw_seafood_meat", "생선회·육회·생조개", ("회", "육회", "생조개", "생굴"), "FORBIDDEN", 36,
+             "RAW_UNDERCOOKED", "소아는 물론 임신부도 생식 대신 속까지 완전히 익혀 드세요.",
+             "생식은 세균·기생충 감염 위험이 있어 피하세요.", "생선회·육회·생조개는 소아·임신부 모두 완전히 익혀 섭취",
+             "AVOID", "소아·임신부 모두 날것은 피하고 속까지 완전히 익혀 드세요."),
+    FoodItem("undercooked_egg", "반숙·날달걀", ("반숙", "날달걀", "생달걀", "날계란"), "FORBIDDEN", 24,
+             "RAW_UNDERCOOKED", "흰자와 노른자가 모두 굳도록 완전히 익혀 주세요.",
+             "달걀은 고위험 알레르기 식품이므로 반응도 관찰하세요.", "반숙·날달걀은 피하고 완숙으로 섭취",
+             "AVOID", "소아·임신부 모두 완숙으로 드세요."),
+    FoodItem("alcohol", "알코올·술", ("술", "소주", "맥주", "와인"), "FORBIDDEN", 240,
+             "FORBIDDEN_ALL_AGES", "소아에게는 어떤 양도 주지 마세요.",
+             "알코올이 들어간 음식·음료도 원재료를 확인하세요.", "소아·임신부 전면 금지",
+             "AVOID", "소아·임신부 모두 알코올을 피하세요."),
+    FoodItem("unpasteurized_dairy", "비살균 유제품", ("비살균 우유", "생치즈", "비살균 치즈"), "FORBIDDEN", 36,
+             "RAW_UNDERCOOKED", "살균·멸균 표시가 있는 제품을 선택하세요.",
+             "리스테리아 등 식중독 위험이 있어 제품 표시를 확인하세요.", "비살균 유제품은 피하고 살균 제품 선택",
+             "AVOID", "소아·임신부 모두 살균 제품을 선택하세요."),
+    FoodItem("high_mercury_fish", "고수은 생선", ("상어", "황새치", "옥돔", "참치 대형어"), "PROTEIN", 24,
+             "LIMIT", "고수은 어종은 피하고 저수은 생선을 선택하세요.",
+             "생선은 완전히 익혀 먹고 어종과 섭취 빈도를 확인하세요.", "고수은 생선은 피하고 연어·대구 등 저수은 생선을 권장",
+             "AVOID", "고수은 어종은 피하고 저수은 생선을 선택하세요."),
+    FoodItem("caffeine_drinks", "카페인 음료", ("커피", "에너지드링크", "카페인", "콜라"), "FORBIDDEN", 36,
+             "LIMIT", "소아에게는 카페인 음료를 주지 않는 것이 좋습니다.",
+             "커피·차·에너지드링크·콜라의 카페인 함량을 확인하세요.", "카페인 음료는 섭취를 피하거나 최소화",
+             "LIMIT", "임신기에는 카페인 섭취량을 제한하고 전문의와 상담하세요."),
+    FoodItem("sweet_chocolate", "초콜릿", ("초코", "초콜릿"), "DAIRY_GRAIN", 24,
+             "LIMIT", "소량만 간식으로 주고 자주 주지 마세요.",
+             "당류와 카페인이 들어갈 수 있어 성분표를 확인하세요.", "당류·카페인이 많아 소량만 섭취",
+             "LIMIT", "당류와 카페인이 있어 소량만 드세요."),
+    FoodItem("sugar_drinks", "탄산·가당음료", ("탄산음료", "가당음료", "단 음료"), "FORBIDDEN", 24,
+             "LIMIT", "물과 무가당 음료를 기본으로 하고 가당음료는 피하세요.",
+             "액상 당류는 충치와 과도한 당 섭취로 이어질 수 있습니다.", "가당음료는 피하고 물·무가당 음료 권장"),
+    FoodItem("pure_fruit_juice", "100% 과일주스", ("100% 주스", "과일주스", "주스"), "PRODUCE", 12,
+             "LIMIT", "돌 전에는 주스 대신 통과일을 익혀 으깨 주세요.",
+             "100%라도 당류가 있어 물처럼 마시지 않게 하세요.", "100% 주스도 소량만, 통과일을 우선 권장"),
+    FoodItem("popcorn_marshmallow", "팝콘·마시멜로", ("팝콘", "마시멜로", "마쉬멜로"), "FORBIDDEN", 48,
+             "CHOKING_HAZARD", "만 4세 전에는 주지 말고, 이후에도 보호자가 지켜보세요.",
+             "단단하고 끈적한 형태는 기도로 넘어갈 위험이 큽니다.", "만 4세 미만 질식 위험"),
+    FoodItem("salty_spicy", "젓갈·매운음식", ("젓갈", "매운 음식", "매운맛"), "DAIRY_GRAIN", 24,
+             "LIMIT", "간을 약하게 하고 매운 양념·젓갈은 피하거나 아주 적게 주세요.",
+             "나트륨과 자극이 많아 어린아이에게 적합하지 않습니다.", "젓갈·매운음식은 피하거나 아주 소량만 섭취"),
 )
 
 
@@ -117,6 +166,8 @@ def _food_from_catalog_row(row: dict) -> FoodItem:
         prep_tip=str(detail.get("prep_tip", "")),
         allergy_note=str(detail.get("allergy_note", "")),
         safety_warning=str(row.get("safety_note", "")),
+        pregnancy_risk=str(detail.get("pregnancy_risk", "SAFE")),
+        pregnancy_note=str(detail.get("pregnancy_note", "")),
     )
 
 
@@ -139,14 +190,26 @@ def get_food(food_id: str, db=None) -> Optional[FoodItem]:
 def evaluate_food_for_child(food: FoodItem, age_months: Optional[int], is_pregnancy: bool = False) -> tuple[str, str]:
     """Return ``(status, human-readable guidance)`` for a child or pregnancy profile."""
     if is_pregnancy:
-        return "INFO", "🤰 임신기 안내: 날것·생선회·카페인은 주의하고 식재료는 충분히 익혀 드세요."
+        if food.pregnancy_risk == "AVOID":
+            return "BLOCKED", f"🚫 임신기 피하기: {food.pregnancy_note or food.safety_warning}"
+        if food.pregnancy_risk == "LIMIT":
+            return "CAUTION", f"⚠️ 임신기 제한: {food.pregnancy_note or food.safety_warning}"
+        return "INFO", f"🤰 임신기 안내: {food.pregnancy_note or '위생적으로 준비하고 충분히 익혀 드세요.'}"
     if age_months is None:
-        return "INFO", f"권장 시작: 생후 {food.min_months}개월 이후"
+        return "INFO", f"권장 시작: 생후 {food.min_months}개월 이후 · {food.safety_warning}"
+    if food.risk_level == "FORBIDDEN_ALL_AGES":
+        return "BLOCKED", f"🚫 전 연령 금지: {food.safety_warning}"
     if age_months < food.min_months:
         if food.risk_level == "FORBIDDEN_UNDER_12M":
-            return "BLOCKED", "🚨 돌(12개월) 미만 절대 금지!"
-        return "BLOCKED", f"🚫 아직 이릅니다! (생후 {food.min_months}개월 이후 권장)"
-    return "OK", f"✅ 현재 월령({age_months}개월) 섭취 가능 · 조리·주의사항 확인"
+            return "BLOCKED", f"🚨 {food.safety_warning}"
+        return "BLOCKED", f"🚫 아직 이릅니다: {food.safety_warning} (생후 {food.min_months}개월 이후 권장)"
+    if food.risk_level == "RAW_UNDERCOOKED":
+        return "CAUTION", f"⚠️ 날것·덜 익힌 음식 주의: {food.safety_warning}"
+    if food.risk_level == "LIMIT":
+        return "CAUTION", f"⚠️ 섭취 제한: {food.safety_warning}"
+    if food.risk_level == "HIGH_ALLERGY":
+        return "CAUTION", f"⚠️ 고위험 알레르기: {food.safety_warning}"
+    return "OK", f"✅ 현재 월령({age_months}개월) 섭취 가능 · {food.safety_warning}"
 
 
 def _search_key(value: str) -> str:
@@ -186,6 +249,41 @@ def list_foods_by_category(category: str, db=None) -> list[FoodItem]:
     return [item for item in source if item.category == wanted]
 
 
+def list_risk_foods(age_months: Optional[int], is_pregnancy: bool = False, db=None) -> list[FoodItem]:
+    """Return the current profile's highest-priority food risks in stable catalogue order."""
+    source = FOOD_ITEMS
+    if db is not None:
+        try:
+            rows = db.list_catalog_items("FOOD", limit=1000)
+            if rows:
+                source = tuple(_food_from_catalog_row(row) for row in rows)
+        except (AttributeError, TypeError):
+            pass
+
+    def is_risk(item: FoodItem) -> bool:
+        status, _ = evaluate_food_for_child(item, age_months, is_pregnancy)
+        return (
+            status == "BLOCKED"
+            or (age_months is None and item.risk_level == "FORBIDDEN_UNDER_12M")
+            or item.risk_level in {"CHOKING_HAZARD", "RAW_UNDERCOOKED", "FORBIDDEN_ALL_AGES"}
+            or (is_pregnancy and item.pregnancy_risk == "AVOID")
+        )
+
+    priority = {
+        "FORBIDDEN_ALL_AGES": 0,
+        "FORBIDDEN_UNDER_12M": 1,
+        "RAW_UNDERCOOKED": 2,
+        "CHOKING_HAZARD": 3,
+        "LIMIT": 4,
+        "HIGH_ALLERGY": 5,
+        "SAFE": 6,
+    }
+    return sorted(
+        (item for item in source if is_risk(item)),
+        key=lambda item: (priority.get(item.risk_level, 9), item.min_months, item.food_id),
+    )
+
+
 def build_food_catalog_seed_rows() -> list[dict]:
     return [
         {
@@ -197,6 +295,7 @@ def build_food_catalog_seed_rows() -> list[dict]:
             "detail": {
                 "aliases": list(item.aliases), "risk_level": item.risk_level,
                 "prep_tip": item.prep_tip, "allergy_note": item.allergy_note,
+                "pregnancy_risk": item.pregnancy_risk, "pregnancy_note": item.pregnancy_note,
             },
             "min_months": item.min_months, "max_months": 240,
             "safety_note": item.safety_warning, "source": "SEED",

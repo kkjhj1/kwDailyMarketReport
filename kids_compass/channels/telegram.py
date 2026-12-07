@@ -24,6 +24,7 @@ from kids_compass.food_safety import (
     FOOD_DISCLAIMER,
     FoodItem,
     evaluate_food_for_child,
+    list_risk_foods,
 )
 from kids_compass.fever_engine import (
     CROSS_ALLOWED_WITH_CAUTION,
@@ -108,37 +109,42 @@ def fits_limits(html_text: str) -> bool:
 
 
 def format_food_hub_html(subject_label: str, age_months: Optional[int],
-                         is_pregnancy: bool = False) -> str:
-    """Compact Pull-only entry card for the food-safety catalogue."""
+                         is_pregnancy: bool = False, db=None) -> str:
+    """Risk-first Pull-only entry card for the food-safety catalogue."""
     if is_pregnancy:
-        summary = "🤰 임신 중에는 날것·생선회·카페인을 주의하고 식재료를 충분히 익혀 드세요."
+        profile_label = "임신기"
     elif age_months is None:
-        summary = "👶 월령을 등록하면 꿀·생우유·질식 위험 음식의 시작 시기를 맞춰 안내해요."
+        profile_label = "월령 미등록"
     else:
-        cautions = []
-        if age_months < 12:
-            cautions.append("꿀·생우유 금지")
-        if age_months < 48:
-            cautions.append("통견과류·방울토마토·포도 질식 주의")
-        summary = "⚠️ 지금 주의: " + (" · ".join(cautions) if cautions else "질식·알레르기 주의")
+        profile_label = f"생후 {age_months}개월"
+    risks = list_risk_foods(age_months, is_pregnancy=is_pregnancy, db=db)[:5]
+    risk_lines = [f"🚨 지금({profile_label}) 먹이면 안 되는 음식 TOP"]
+    if risks:
+        risk_lines.extend(f"• {esc(item.name)} · {esc(item.safety_warning)}" for item in risks)
+    else:
+        risk_lines.append("• 현재 등록된 금지·주의 품목이 없어요. 조리·알레르기 주의사항을 확인하세요.")
     return "\n".join([
         "🥣 <b>먹거리·이유식·음식 안전 사전</b>",
         f"👧 기준: <b>{esc(subject_label)}</b>",
         TG_DIVIDER,
-        tg_quote(summary),
+        tg_quote("\n".join(risk_lines)),
         "카테고리를 고르거나 음식 이름으로 검색해 보세요 👇",
     ])
 
 
 def format_food_list_html(title: str, items: list[FoodItem], age_months: Optional[int],
-                         is_pregnancy: bool = False) -> str:
+                         is_pregnancy: bool = False, page: int = 0) -> str:
     """Render a short list with an evaluated status for every food."""
-    lines = [f"🥣 <b>{esc(title)}</b>", ""]
-    if not items:
+    page_size = 8
+    total_pages = max(1, (len(items) + page_size - 1) // page_size)
+    page = min(max(0, int(page)), total_pages - 1)
+    shown = items[page * page_size:(page + 1) * page_size]
+    lines = [f"🥣 <b>{esc(title)}</b> · {page + 1}/{total_pages}", ""]
+    if not shown:
         lines.append("조건에 맞는 음식이 없어요. 다른 이름으로 검색해 보세요.")
-    for item in items[:8]:
+    for item in shown:
         status, guidance = evaluate_food_for_child(item, age_months, is_pregnancy)
-        icon = {"OK": "✅", "BLOCKED": "🚫", "INFO": "ℹ️"}.get(status, "ℹ️")
+        icon = {"OK": "✅", "BLOCKED": "🚫", "CAUTION": "⚠️", "INFO": "ℹ️"}.get(status, "ℹ️")
         lines.append(f"{icon} <b>{esc(item.name)}</b> · {esc(guidance)}")
         if item.risk_level != "SAFE":
             lines.append(f"   ⚠️ {esc(item.safety_warning)}")
@@ -149,7 +155,7 @@ def format_food_detail_html(food: FoodItem, subject_label: str, age_months: Opti
                             is_pregnancy: bool = False) -> str:
     """Render one food card, including preparation and safety notes."""
     status, guidance = evaluate_food_for_child(food, age_months, is_pregnancy)
-    banner = {"OK": "✅", "BLOCKED": "🚫", "INFO": "ℹ️"}.get(status, "ℹ️")
+    banner = {"OK": "✅", "BLOCKED": "🚫", "CAUTION": "⚠️", "INFO": "ℹ️"}.get(status, "ℹ️")
     age_label = "임신기" if is_pregnancy else (f"생후 {age_months}개월" if age_months is not None else "월령 미등록")
     lines = [
         f"🥣 <b>{esc(food.name)}</b>",

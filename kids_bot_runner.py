@@ -48,7 +48,12 @@ from kids_compass.channels.telegram import (
     format_combined_milestone_push_html,
     measure_message,
 )
-from kids_compass.collector import SEED_EXPERIENCES, seed_all
+from kids_compass.collector import (
+    SEED_EXPERIENCES,
+    build_catalog_seed_rows,
+    build_food_catalog_seed_rows,
+    seed_all,
+)
 from kids_compass.channels.telegram import PUSH_MESSAGE_SENTINEL
 from kids_compass.interactive_bot import (
     KidsCompassInteractiveBot,
@@ -422,6 +427,9 @@ def main() -> None:
         db.upsert_experiences(SEED_EXPERIENCES)
         db.upsert_booking_events(build_booking_events())
         db.upsert_milestone_definitions(SEED_MILESTONES)
+        # Existing databases may already contain experiences and the previous FOOD seed. Keep IMPORT/ADMIN rows
+        # protected while adding or refreshing the current built-in catalogue.
+        db.seed_content_catalog(build_catalog_seed_rows() + build_food_catalog_seed_rows())
 
     token = get_kids_bot_token()
     if args.dispatch_weekend:
