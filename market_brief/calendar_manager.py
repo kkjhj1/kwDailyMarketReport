@@ -68,10 +68,14 @@ ECONOMIC_EVENTS_2026: dict[date, tuple[str, ...]] = _build_economic_events_2026(
 
 
 def _build_economic_events_2027() -> dict[date, tuple[str, ...]]:
-    # KRX 파생상품 동시 만기일(3·6·9·12월 둘째 목요일) + 2027 수능 시행일.
-    # FOMC / 금통위 2027 일정은 공식 발표 후 추가한다.
+    # Curated static calendar (sources: Fed 2027 tentative FOMC rate-decision schedule — announcement day in KST,
+    # 한국은행 2027 통화정책방향 결정회의 일정, KRX 파생상품 동시 만기일, 교육부 2027 수능 시행일).
     events: dict[date, list[str]] = {}
     groups = (
+        ((date(2027, 1, 28), date(2027, 3, 18), date(2027, 4, 29), date(2027, 6, 10),
+          date(2027, 7, 29), date(2027, 9, 16), date(2027, 11, 18)), _FOMC),
+        ((date(2027, 1, 14), date(2027, 2, 25), date(2027, 4, 9), date(2027, 5, 27),
+          date(2027, 7, 15), date(2027, 8, 26), date(2027, 10, 15), date(2027, 11, 25)), _BOK),
         ((date(2027, 3, 11), date(2027, 6, 10), date(2027, 9, 9), date(2027, 12, 9)), _WITCHING),
         ((date(2027, 11, 18),), _CSAT),
     )
