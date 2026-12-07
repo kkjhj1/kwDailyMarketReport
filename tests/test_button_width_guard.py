@@ -38,7 +38,7 @@ MAX_CALLBACK_BYTES = 64
 # Width assumed for an unknown f-string placeholder in the static scan
 # (≈ one Hangul syllable). Runtime checks cover real values.
 PLACEHOLDER_UNITS = 2
-BUTTON_FUNCS = {"_btn", "_url_btn", "InlineKeyboardButton", "KeyboardButton"}
+BUTTON_FUNCS = {"_btn", "_url_btn", "tg_btn", "tg_url_btn", "InlineKeyboardButton", "KeyboardButton"}
 _ZERO_WIDTH = {0xFE0F, 0xFE0E, 0x200D, 0x200B}
 
 

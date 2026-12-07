@@ -49,6 +49,97 @@ def test_formatters_escape_by_default():
     assert ui.tg_hint("a<b") == "<i>a&lt;b</i>"
 
 
+def _units(text: str) -> int:
+    """Same 360px rule as tests/test_button_width_guard.py::display_units."""
+    import unicodedata
+
+    n = 0
+    for ch in text:
+        code = ord(ch)
+        if code in {0xFE0F, 0xFE0E, 0x200D, 0x200B} or unicodedata.combining(ch):
+            continue
+        n += 2 if code > 0x2600 or unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return n
+
+
+def test_canonical_nav_constants_fit_two_columns():
+    assert (ui.NAV_LIST, ui.NAV_CANCEL, ui.NAV_CONFIRM, ui.NAV_REFRESH) == ("📋 목록", "✖ 취소", "✅ 확인", "🔄 새로고침")
+    assert (ui.NAV_NEXT, ui.NAV_SETTINGS, ui.NAV_DELETE, ui.NAV_UNSUB) == ("▶ 다음", "⚙️ 설정", "🗑 삭제", "❌ 구독 해지")
+    labels = [ui.NAV_HOME, ui.NAV_BACK, ui.NAV_LIST, ui.NAV_CANCEL, ui.NAV_CONFIRM, ui.NAV_REFRESH,
+              ui.NAV_NEXT, ui.NAV_SETTINGS, ui.NAV_DELETE, ui.NAV_UNSUB, ui.NAV_PORTAL]
+    assert all(_units(t) <= 16 for t in labels), [(t, _units(t)) for t in labels]
+    for name in ("NAV_LIST", "NAV_UNSUB", "tg_btn", "tg_url_btn", "tg_footer", "tg_pager",
+                 "tg_confirm_row", "tg_fit_rows", "validate_callback_data"):
+        assert name in ui.__all__
+
+
+def test_validate_callback_data_byte_boundary_and_no_truncation():
+    ok = "a" * 64
+    assert ui.validate_callback_data(ok) is ok
+    assert ui.validate_callback_data("가" * 21) == "가" * 21  # 63 bytes
+    with pytest.raises(ValueError):
+        ui.validate_callback_data("a" * 65)
+    with pytest.raises(ValueError):
+        ui.validate_callback_data("가" * 22)  # 66 bytes, only 22 chars
+    with pytest.raises(ValueError):
+        ui.validate_callback_data("")
+    with pytest.raises(TypeError):
+        ui.validate_callback_data(None)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        ui.validate_callback_data(b"x")  # type: ignore[arg-type]
+
+
+def test_tg_btn_and_url_btn():
+    assert ui.tg_btn("x", "a:b") == {"text": "x", "callback_data": "a:b"}
+    with pytest.raises(ValueError):
+        ui.tg_btn("x", "z" * 65)
+    assert ui.tg_url_btn("go", "https://t.me/x") == {"text": "go", "url": "https://t.me/x"}
+    for bad in ("", "   "):
+        with pytest.raises(ValueError):
+            ui.tg_url_btn("go", bad)
+
+
+def test_tg_footer_layouts():
+    assert ui.tg_footer() == []
+    assert ui.tg_footer(back_callback="b") == [[{"text": ui.NAV_BACK, "callback_data": "b"}]]
+    assert ui.tg_footer(home_callback="h") == [[{"text": ui.NAV_HOME, "callback_data": "h"}]]
+    assert ui.tg_footer(back_callback="b", home_callback="h", portal_url="https://t.me/m") == [
+        [{"text": ui.NAV_BACK, "callback_data": "b"}, {"text": ui.NAV_HOME, "callback_data": "h"}],
+        [{"text": ui.NAV_PORTAL, "url": "https://t.me/m"}],
+    ]
+    assert ui.tg_footer(home_callback="h", home_label=ui.NAV_LIST) == [[{"text": ui.NAV_LIST, "callback_data": "h"}]]
+
+
+def test_tg_pager():
+    assert ui.tg_pager("p", 0, 1) == [{"text": "1/1", "callback_data": "p:0"}]
+    assert ui.tg_pager("p", 0, 3) == [{"text": "1/3", "callback_data": "p:0"},
+                                      {"text": ui.NAV_NEXT, "callback_data": "p:1"}]
+    assert [b["callback_data"] for b in ui.tg_pager("p", 1, 3)] == ["p:0", "p:1", "p:2"]
+    assert [b["callback_data"] for b in ui.tg_pager("p", 2, 3)] == ["p:1", "p:2"]
+
+
+def test_tg_confirm_row():
+    assert ui.tg_confirm_row("y", "n") == [{"text": ui.NAV_CONFIRM, "callback_data": "y"},
+                                           {"text": ui.NAV_CANCEL, "callback_data": "n"}]
+    assert ui.tg_confirm_row("y", "n", confirm_label="🔴 해지")[0]["text"] == "🔴 해지"
+    with pytest.raises(ValueError):
+        ui.tg_confirm_row("y" * 65, "n")
+
+
+def test_tg_fit_rows_packs_copies_and_validates():
+    btns = [ui.tg_btn(str(i), f"c:{i}") for i in range(7)]
+    rows = ui.tg_fit_rows(btns, cols=2)
+    assert [len(r) for r in rows] == [2, 2, 2, 1]
+    assert rows[0][0] == btns[0] and rows[0][0] is not btns[0]
+    assert ui.tg_fit_rows([], cols=3) == []
+    assert ui.tg_fit_rows([{"text": "u", "url": "https://x"}], cols=1) == [[{"text": "u", "url": "https://x"}]]
+    for bad in (0, 6, True, 2.0):
+        with pytest.raises(ValueError):
+            ui.tg_fit_rows(btns, cols=bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        ui.tg_fit_rows([{"text": "x", "callback_data": "z" * 65}])
+
+
 def test_helper_is_stdlib_only():
     src = (ROOT / "market_brief/channels/tg_ui_style.py").read_text(encoding="utf-8")
     imports = re.findall(r"^\s*(?:from|import)\s+([\w.]+)", src, re.M)

@@ -6,7 +6,16 @@ Equipped with:
 4. Immediate Callback Acknowledgement to eliminate button spinner lag.
 """
 from __future__ import annotations
-from market_brief.channels.tg_ui_style import NAV_HOME, TG_DIVIDER
+from market_brief.channels.tg_ui_style import (
+    NAV_CANCEL,
+    NAV_HOME,
+    TG_DIVIDER,
+    tg_btn,
+    tg_confirm_row,
+    tg_fit_rows,
+    tg_footer,
+    tg_url_btn,
+)
 from datetime import datetime
 import html
 import logging
@@ -147,6 +156,38 @@ def _hidden_new_sub_target(data: str) -> Optional[BotServiceType]:
     return None if bot_type.is_public else bot_type
 
 
+UNSUB_CONFIRM_LABEL = "🔴 해지 확정"
+SUB_CONFIRM_LABEL = "✅ 구독 확정"
+_UNSUB_CONFIRM_HINT = f"아래 [{UNSUB_CONFIRM_LABEL}] 또는 [{NAV_CANCEL}]를"
+_SUB_CONFIRM_HINT = f"아래 [{SUB_CONFIRM_LABEL}] 또는 [{NAV_CANCEL}]를"
+
+
+def _unsub_confirm_row(bot_value: str, context_str: str) -> list[dict[str, str]]:
+    """`[🔴 해지 확정 | ✖ 취소]` -> `sub:do_unsub:<bot>:<ctx>` / `sub:cancel_unsub:<ctx>`."""
+    return tg_confirm_row(
+        f"sub:do_unsub:{bot_value}:{context_str}",
+        f"sub:cancel_unsub:{context_str}",
+        confirm_label=UNSUB_CONFIRM_LABEL,
+    )
+
+
+def _sub_confirm_row(bot_value: str, context_str: str) -> list[dict[str, str]]:
+    """`[✅ 구독 확정 | ✖ 취소]` -> `sub:do_sub:<bot>:<ctx>` / `sub:cancel_sub:<ctx>`."""
+    return tg_confirm_row(
+        f"sub:do_sub:{bot_value}:{context_str}",
+        f"sub:cancel_sub:{context_str}",
+        confirm_label=SUB_CONFIRM_LABEL,
+    )
+
+
+def _browse_footer() -> list[list[dict[str, str]]]:
+    """Shared `[📂 카테고리 | 📋 구독 관리]` + `[🏠 홈]` footer of the browse views."""
+    return [
+        [tg_btn("📂 카테고리", "cat:home"), tg_btn("📋 구독 관리", "nav:subs")],
+        *tg_footer(home_callback="nav:main"),
+    ]
+
+
 def render_hidden_unsub_confirm_view(
     bot_type: BotServiceType, context_str: str = "subs"
 ) -> tuple[str, dict[str, Any]]:
@@ -154,12 +195,9 @@ def render_hidden_unsub_confirm_view(
     text = (
         f"⚠️ <b>[{html.escape(bot_type.short_name)}] 구독을 정말 해지하시겠습니까?</b>\n"
         f"{TG_DIVIDER}\n"
-        f"<i>아래 [🔴 해지 확정] 또는 [↩️ 취소]를 선택해 주세요.</i>"
+        f"<i>{_UNSUB_CONFIRM_HINT} 선택해 주세요.</i>"
     )
-    keyboard = [[
-        {"text": "🔴 해지 확정", "callback_data": f"sub:do_unsub:{bot_type.value}:{context_str}"},
-        {"text": "↩️ 취소", "callback_data": f"sub:cancel_unsub:{context_str}"},
-    ]]
+    keyboard = [_unsub_confirm_row(bot_type.value, context_str)]
     return text, {"inline_keyboard": keyboard}
 
 
@@ -226,26 +264,20 @@ def render_main_menu(
     active_public = [b for b in BotServiceType if b.is_public and (subs or {}).get(b, False)]
     if len(active_public) == 1:
         b = active_public[0]
-        keyboard.append([{"text": f"🚀 {b.short_name} 바로가기", "url": _bot_deep_link(b)}])
+        keyboard.append([tg_url_btn(f"🚀 {b.short_name} 바로가기", _bot_deep_link(b))])
     elif active_public:
         # Direct-entry URL buttons are capped so the hub stays compact as the bot lineup grows.
         entry_btns = [
-            {"text": f"🚀 {_short_chip(b)} 입장", "url": _bot_deep_link(b)}
+            tg_url_btn(f"🚀 {_short_chip(b)} 입장", _bot_deep_link(b))
             for b in active_public[:MAIN_MENU_ENTRY_MAX]
         ]
-        keyboard.extend(entry_btns[i:i + 2] for i in range(0, len(entry_btns), 2))
+        keyboard.extend(tg_fit_rows(entry_btns, cols=2))
 
     subs_btn_text = f"📋 내 구독 ({len(active_public)})" if subs is not None else "📋 내 구독"
     keyboard.extend([
-        [
-            {"text": subs_btn_text, "callback_data": "nav:subs"},
-            {"text": "📂 봇 찾기", "callback_data": "cat:home"},
-        ],
-        [{"text": "💎 등급 혜택", "callback_data": "nav:tiers"}],
-        [
-            {"text": "💬 고객센터", "callback_data": "support:home"},
-            {"text": "❓ 이용안내", "callback_data": "nav:help"},
-        ],
+        [tg_btn(subs_btn_text, "nav:subs"), tg_btn("📂 봇 찾기", "cat:home")],
+        [tg_btn("💎 등급 혜택", "nav:tiers")],
+        [tg_btn("💬 고객센터", "support:home"), tg_btn("❓ 이용안내", "nav:help")],
     ])
     return text, {"inline_keyboard": keyboard}
 
@@ -267,14 +299,14 @@ def render_subscription_view(
         target_name = html.escape(target_bot.short_name if target_bot else confirming_bot_id)
         notice_part = (
             f"\n⚠️ <b>[{target_name}] 구독을 정말 해지하시겠습니까?</b>\n"
-            f"<i>아래 [🔴 해지 확정] 또는 [↩️ 취소]를 선택해 주세요.</i>\n"
+            f"<i>{_UNSUB_CONFIRM_HINT} 선택해 주세요.</i>\n"
         )
     elif confirming_sub_bot_id:
         target_bot = next((b for b in BotServiceType if b.value == confirming_sub_bot_id), None)
         target_name = html.escape(target_bot.short_name if target_bot else confirming_sub_bot_id)
         notice_part = (
             f"\n⚠️ <b>[{target_name}] 알림을 구독하시겠습니까?</b>\n"
-            f"<i>아래 [✅ 구독 확정] 또는 [↩️ 취소]를 선택해 주세요.</i>\n"
+            f"<i>{_SUB_CONFIRM_HINT} 선택해 주세요.</i>\n"
         )
 
     # Role split: this screen manages ONLY current subscriptions; discovery lives in `cat:home` / `cat:all`.
@@ -311,30 +343,16 @@ def render_subscription_view(
     keyboard = []
     for bot in subscribed_public:
         if confirming_bot_id == bot.value:
-            keyboard.append([
-                {"text": "🔴 해지 확정", "callback_data": f"sub:do_unsub:{bot.value}:subs"},
-                {"text": "↩️ 취소", "callback_data": "sub:cancel_unsub:subs"},
-            ])
+            keyboard.append(_unsub_confirm_row(bot.value, "subs"))
         else:
             keyboard.append(_bot_action_row(bot, True, "subs"))
     if pending_sub_bot is not None:
-        keyboard.append([
-            {"text": "✅ 구독 확정", "callback_data": f"sub:do_sub:{pending_sub_bot.value}:subs"},
-            {"text": "↩️ 취소", "callback_data": "sub:cancel_sub:subs"},
-        ])
+        keyboard.append(_sub_confirm_row(pending_sub_bot.value, "subs"))
 
     keyboard.extend([
-        [
-            {"text": "📂 봇 찾기", "callback_data": "cat:home"},
-            {"text": "📋 전체 봇", "callback_data": "cat:all"},
-        ],
-        [
-            {"text": "💎 등급 혜택", "callback_data": "nav:tiers"},
-            {"text": "💬 고객센터", "callback_data": "support:home"},
-        ],
-        [
-            {"text": NAV_HOME, "callback_data": "nav:main"},
-        ],
+        [tg_btn("📂 봇 찾기", "cat:home"), tg_btn("📋 전체 봇", "cat:all")],
+        [tg_btn("💎 등급 혜택", "nav:tiers"), tg_btn("💬 고객센터", "support:home")],
+        *tg_footer(home_callback="nav:main"),
     ])
 
     return text, {"inline_keyboard": keyboard}
@@ -359,12 +377,12 @@ def render_category_view(
         target_bot = next((b for b in BotServiceType if b.value == confirming_bot_id), None)
         target_name = html.escape(target_bot.short_name if target_bot else confirming_bot_id)
         lines.append(f"⚠️ <b>[{target_name}] 구독을 정말 해지하시겠습니까?</b>")
-        lines.append("<i>아래 [🔴 해지 확정] 또는 [↩️ 취소]를 터치하세요.</i>\n")
+        lines.append(f"<i>{_UNSUB_CONFIRM_HINT} 터치하세요.</i>\n")
     elif confirming_sub_bot_id:
         target_bot = next((b for b in BotServiceType if b.value == confirming_sub_bot_id), None)
         target_name = html.escape(target_bot.short_name if target_bot else confirming_sub_bot_id)
         lines.append(f"⚠️ <b>[{target_name}] 알림을 구독하시겠습니까?</b>")
-        lines.append("<i>아래 [✅ 구독 확정] 또는 [↩️ 취소]를 터치하세요.</i>\n")
+        lines.append(f"<i>{_SUB_CONFIRM_HINT} 터치하세요.</i>\n")
 
     if not bots:
         lines.append("<i>현재 준비 중인 카테고리입니다. 신규 봇이 곧 출시됩니다!</i>")
@@ -383,27 +401,13 @@ def render_category_view(
         is_sub = subs.get(b, False)
 
         if confirming_bot_id == b.value:
-            keyboard.append([
-                {"text": "🔴 해지 확정", "callback_data": f"sub:do_unsub:{b.value}:cat:{category.value}"},
-                {"text": "↩️ 취소", "callback_data": f"sub:cancel_unsub:cat:{category.value}"},
-            ])
+            keyboard.append(_unsub_confirm_row(b.value, f"cat:{category.value}"))
         elif confirming_sub_bot_id == b.value:
-            keyboard.append([
-                {"text": "✅ 구독 확정", "callback_data": f"sub:do_sub:{b.value}:cat:{category.value}"},
-                {"text": "↩️ 취소", "callback_data": f"sub:cancel_sub:cat:{category.value}"},
-            ])
+            keyboard.append(_sub_confirm_row(b.value, f"cat:{category.value}"))
         else:
             keyboard.append(_bot_action_row(b, is_sub, f"cat:{category.value}"))
 
-    keyboard.extend([
-        [
-            {"text": "📂 카테고리", "callback_data": "cat:home"},
-            {"text": "📋 구독 관리", "callback_data": "nav:subs"},
-        ],
-        [
-            {"text": NAV_HOME, "callback_data": "nav:main"},
-        ],
-    ])
+    keyboard.extend(_browse_footer())
 
     return "\n".join(lines), {"inline_keyboard": keyboard}
 
@@ -486,12 +490,12 @@ def render_catalog_all_view(
         target_bot = next((b for b in BotServiceType if b.value == confirming_bot_id), None)
         target_name = html.escape(target_bot.short_name if target_bot else confirming_bot_id)
         lines.append(f"\n⚠️ <b>[{target_name}] 구독을 정말 해지하시겠습니까?</b>")
-        lines.append("<i>아래 [🔴 해지 확정] 또는 [↩️ 취소]를 터치하세요.</i>")
+        lines.append(f"<i>{_UNSUB_CONFIRM_HINT} 터치하세요.</i>")
     elif confirming_sub_bot_id:
         target_bot = next((b for b in BotServiceType if b.value == confirming_sub_bot_id), None)
         target_name = html.escape(target_bot.short_name if target_bot else confirming_sub_bot_id)
         lines.append(f"\n⚠️ <b>[{target_name}] 알림을 구독하시겠습니까?</b>")
-        lines.append("<i>아래 [✅ 구독 확정] 또는 [↩️ 취소]를 터치하세요.</i>")
+        lines.append(f"<i>{_SUB_CONFIRM_HINT} 터치하세요.</i>")
 
     lines.append("")
     for i, b in enumerate(CATALOG_ALL_ORDER, 1):
@@ -503,29 +507,15 @@ def render_catalog_all_view(
     keyboard = []
     for b in CATALOG_ALL_ORDER:
         if confirming_bot_id == b.value:
-            keyboard.append([
-                {"text": "🔴 해지 확정", "callback_data": f"sub:do_unsub:{b.value}:all"},
-                {"text": "↩️ 취소", "callback_data": "sub:cancel_unsub:all"},
-            ])
+            keyboard.append(_unsub_confirm_row(b.value, "all"))
             continue
         elif confirming_sub_bot_id == b.value:
-            keyboard.append([
-                {"text": "✅ 구독 확정", "callback_data": f"sub:do_sub:{b.value}:all"},
-                {"text": "↩️ 취소", "callback_data": "sub:cancel_sub:all"},
-            ])
+            keyboard.append(_sub_confirm_row(b.value, "all"))
             continue
 
         keyboard.append(_bot_action_row(b, subs.get(b, False), "all"))
 
-    keyboard.extend([
-        [
-            {"text": "📂 카테고리", "callback_data": "cat:home"},
-            {"text": "📋 구독 관리", "callback_data": "nav:subs"},
-        ],
-        [
-            {"text": NAV_HOME, "callback_data": "nav:main"},
-        ],
-    ])
+    keyboard.extend(_browse_footer())
     return "\n".join(lines), {"inline_keyboard": keyboard}
 
 
@@ -601,14 +591,14 @@ def render_quota_swap_view(
             f"<i>교체할 봇을 선택해 주세요.</i>"
         )
     keyboard = [
-        [{
-            "text": f"🔄 {old_b.short_name} ➔ {bot_type.short_name}",
-            "callback_data": build_swap_callback_data(old_b, bot_type, context_str),
-        }]
+        [tg_btn(
+            f"🔄 {old_b.short_name} ➔ {bot_type.short_name}",
+            build_swap_callback_data(old_b, bot_type, context_str),
+        )]
         for old_b in swappable_bots
     ]
-    keyboard.append([{"text": "💎 등급 업그레이드", "callback_data": "support:upgrade_menu"}])
-    keyboard.append([{"text": "↩️ 돌아가기", "callback_data": "nav:subs"}])
+    keyboard.append([tg_btn("💎 등급 업그레이드", "support:upgrade_menu")])
+    keyboard.extend(tg_footer(back_callback="nav:subs", home_callback="nav:main"))
     return text, {"inline_keyboard": keyboard}
 
 
@@ -618,7 +608,7 @@ def render_swap_result_view(
     """Renders swap success (with deep link onboarding) or the failure reason."""
     if not ok:
         text = f"⚠️ <b>구독 교체 실패</b>\n\n{html.escape(msg)}"
-        return text, {"inline_keyboard": [[{"text": "📋 구독 관리", "callback_data": "nav:subs"}]]}
+        return text, {"inline_keyboard": [[tg_btn("📋 구독 관리", "nav:subs")]]}
 
     text = (
         f"🔄 <b>{html.escape(msg)}</b>\n\n"
@@ -648,12 +638,12 @@ def render_search_results_view(
         target_bot = next((b for b in BotServiceType if b.value == confirming_bot_id), None)
         target_name = html.escape(target_bot.short_name if target_bot else confirming_bot_id)
         lines.append(f"⚠️ <b>[{target_name}] 구독을 정말 해지하시겠습니까?</b>")
-        lines.append("<i>아래 [🔴 해지 확정] 또는 [↩️ 취소]를 터치하세요.</i>\n")
+        lines.append(f"<i>{_UNSUB_CONFIRM_HINT} 터치하세요.</i>\n")
     elif confirming_sub_bot_id:
         target_bot = next((b for b in BotServiceType if b.value == confirming_sub_bot_id), None)
         target_name = html.escape(target_bot.short_name if target_bot else confirming_sub_bot_id)
         lines.append(f"⚠️ <b>[{target_name}] 알림을 구독하시겠습니까?</b>")
-        lines.append("<i>아래 [✅ 구독 확정] 또는 [↩️ 취소]를 터치하세요.</i>\n")
+        lines.append(f"<i>{_SUB_CONFIRM_HINT} 터치하세요.</i>\n")
 
     if not matched_bots:
         lines.append(f"'{clean_q}'와(과) 일치하는 봇을 찾지 못했습니다. 😢\n")
@@ -672,27 +662,13 @@ def render_search_results_view(
         is_sub = subs.get(b, False)
 
         if confirming_bot_id == b.value:
-            keyboard.append([
-                {"text": "🔴 해지 확정", "callback_data": f"sub:do_unsub:{b.value}:search:{cb_q}"},
-                {"text": "↩️ 취소", "callback_data": f"sub:cancel_unsub:search:{cb_q}"},
-            ])
+            keyboard.append(_unsub_confirm_row(b.value, f"search:{cb_q}"))
         elif confirming_sub_bot_id == b.value:
-            keyboard.append([
-                {"text": "✅ 구독 확정", "callback_data": f"sub:do_sub:{b.value}:search:{cb_q}"},
-                {"text": "↩️ 취소", "callback_data": f"sub:cancel_sub:search:{cb_q}"},
-            ])
+            keyboard.append(_sub_confirm_row(b.value, f"search:{cb_q}"))
         else:
             keyboard.append(_bot_action_row(b, is_sub, f"search:{cb_q}"))
 
-    keyboard.extend([
-        [
-            {"text": "📂 카테고리", "callback_data": "cat:home"},
-            {"text": "📋 구독 관리", "callback_data": "nav:subs"},
-        ],
-        [
-            {"text": NAV_HOME, "callback_data": "nav:main"},
-        ],
-    ])
+    keyboard.extend(_browse_footer())
 
     return "\n".join(lines), {"inline_keyboard": keyboard}
 
@@ -1153,6 +1129,23 @@ def _handle_callback_query_scoped(
 
         _sync_domain_alerts(db, user_id, bot_type.value, active=True)
         text, markup = render_subscribe_onboarding_view(bot_type, f"cat:{bot_type.category.value}")
+        _safe_edit_or_send(client, chat_id, message_id, text, markup)
+        return
+
+    # Compatibility: menu:unsub:ask:<bot_id> (Router 2-step confirm) -> category view confirm row, no DB write.
+    if data.startswith("menu:unsub:ask:"):
+        bot_raw = data.split(":", 3)[3]
+        try:
+            bot_type = BotServiceType(bot_raw)
+        except ValueError:
+            text, markup = render_main_menu(user)
+            _safe_edit_or_send(client, chat_id, message_id, text, markup)
+            return
+        subs = db.get_user_subscriptions(user_id)
+        if bot_type.is_public:
+            text, markup = render_category_view(bot_type.category, user, subs, confirming_bot_id=bot_type.value)
+        else:
+            text, markup = render_hidden_unsub_confirm_view(bot_type)
         _safe_edit_or_send(client, chat_id, message_id, text, markup)
         return
 

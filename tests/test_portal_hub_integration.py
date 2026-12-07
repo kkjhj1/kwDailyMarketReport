@@ -1237,7 +1237,7 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
         self.assertEqual(rows[0][0]["text"], "🚀 시황 입장")
         self.assertEqual(rows[1], [
             {"text": "✅ 구독 확정", "callback_data": "sub:do_sub:kids_bot:subs"},
-            {"text": "↩️ 취소", "callback_data": "sub:cancel_sub:subs"},
+            {"text": "✖ 취소", "callback_data": "sub:cancel_sub:subs"},
         ])
         cbs = [b.get("callback_data") for b in _all_buttons(markup)]
         self.assertEqual(sum(1 for cb in cbs if cb and cb.startswith("sub:do_sub:")), 1)
@@ -1247,7 +1247,7 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
         _, m_empty = render_subscription_view(user, none_subs, confirming_sub_bot_id="travel_bot")
         self.assertEqual(m_empty["inline_keyboard"][0], [
             {"text": "✅ 구독 확정", "callback_data": "sub:do_sub:travel_bot:subs"},
-            {"text": "↩️ 취소", "callback_data": "sub:cancel_sub:subs"},
+            {"text": "✖ 취소", "callback_data": "sub:cancel_sub:subs"},
         ])
 
         # Hidden, unknown, or already-subscribed targets get no confirm row
@@ -1260,8 +1260,34 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
         _, m_unsub = render_subscription_view(user, subs, confirming_bot_id="brief_bot")
         self.assertEqual(m_unsub["inline_keyboard"][0], [
             {"text": "🔴 해지 확정", "callback_data": "sub:do_unsub:brief_bot:subs"},
-            {"text": "↩️ 취소", "callback_data": "sub:cancel_unsub:subs"},
+            {"text": "✖ 취소", "callback_data": "sub:cancel_unsub:subs"},
         ])
+
+    def test_menu_unsub_ask_compat_renders_confirm_without_db_write(self):
+        """Router-style `menu:unsub:ask:<id>` on the portal shows the 2-step confirm row, no DB change."""
+        from portal_hub.interactive import handle_callback_query
+
+        db = PortalDatabase(":memory:")
+        db.get_or_create_user(user_id=77, chat_id=77, username="u", first_name="t")
+        db.subscribe(77, BotServiceType.BRIEF)
+        client = MagicMock()
+        client.edit_message_text.return_value = True
+        cq = {
+            "id": "q1",
+            "data": "menu:unsub:ask:brief_bot",
+            "from": {"id": 77, "first_name": "t"},
+            "message": {"message_id": 5, "chat": {"id": 77}},
+        }
+        handle_callback_query(cq, db, client)
+        self.assertTrue(db.get_user_subscriptions(77)[BotServiceType.BRIEF])
+        markup = client.edit_message_text.call_args.kwargs["reply_markup"]
+        self.assertIn(
+            [
+                {"text": "🔴 해지 확정", "callback_data": "sub:do_unsub:brief_bot:cat:FINANCE"},
+                {"text": "✖ 취소", "callback_data": "sub:cancel_unsub:cat:FINANCE"},
+            ],
+            markup["inline_keyboard"],
+        )
 
     def test_category_home_dynamic_counts(self):
         text, markup = render_category_home_view()

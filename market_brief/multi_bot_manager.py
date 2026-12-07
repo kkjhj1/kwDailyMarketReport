@@ -16,7 +16,19 @@ Supports:
 """
 from __future__ import annotations
 
-from market_brief.channels.tg_ui_style import NAV_HOME, NAV_PORTAL, TG_DIVIDER
+from market_brief.channels.tg_ui_style import (
+    NAV_CANCEL,
+    NAV_HOME,
+    NAV_LIST,
+    NAV_PORTAL,
+    NAV_UNSUB,
+    TG_DIVIDER,
+    tg_btn,
+    tg_confirm_row,
+    tg_fit_rows,
+    tg_footer,
+    tg_url_btn,
+)
 import asyncio
 from datetime import datetime
 import functools
@@ -532,6 +544,24 @@ def _preview_button_text(short_label: str) -> str:
     return text if _button_units(text) <= FULL_WIDTH_BUTTON_UNITS else PREVIEW_BUTTON_TEXT
 
 
+HALF_WIDTH_BUTTON_UNITS = 16
+
+
+def _fit_button_units(text: str, limit: int = HALF_WIDTH_BUTTON_UNITS) -> str:
+    """Shortens a label to `limit` display units with a trailing `…` (callback data is never touched)."""
+    if _button_units(text) <= limit:
+        return text
+    out = text
+    while out and _button_units(out + "…") > limit:
+        out = out[:-1]
+    return out.rstrip() + "…"
+
+
+def _menu_compact_label(icon: str, name: str, is_sub: bool) -> str:
+    """2-column menu chip: `📈 시황` / `✅ 📈 시황` (<= 16u)."""
+    return _fit_button_units(f"{'✅ ' if is_sub else ''}{icon} {name}")
+
+
 def _swap_button_text(active: dict[str, Any], target: dict[str, Any]) -> str:
     """`🔄 📈 시황 → 🎓 입시` (<= 34u); drops the icons first if the names are long."""
     text = f"🔄 {active['icon_emoji']} {active['bot_name']} → {target['icon_emoji']} {target['name']}"
@@ -866,6 +896,11 @@ class MultiBotInteractionRouter:
                 )
             banner_notice = f"⚠️ {res['message']}\n\n"
 
+        elif cb.startswith("menu:unsub:ask:"):
+            # 2-step destructive confirm ([TG-04]): render only, no DB change.
+            target_bot_id = cb.split(":", 3)[3]
+            return self._render_menu_unsub_confirm(menu_bot, uid, target_bot_id)
+
         elif cb.startswith("menu:unsub:"):
             target_bot_id = cb.split(":", 2)[2]
             res = self.engine.unsubscribe_bot(uid, target_bot_id, actor="USER", reason="MENU_BOT_UNSUB")
@@ -926,23 +961,20 @@ class MultiBotInteractionRouter:
         lines.append(TG_DIVIDER)
         lines.append("📡 <b>[구독 가능한 정보봇 목록]</b>")
 
-        keyboard: list[list[dict[str, Any]]] = []
+        bot_buttons: list[dict[str, Any]] = []
         for b in info_bots:
             is_sub = b["bot_id"] in active_ids
             status_tag = "✅ 구독중" if is_sub else "➕ 선택가능"
             lines.append(f"• {b['icon_emoji']} <b>{html.escape(b['name'])}</b> ({html.escape(b['category'])}) — <i>{status_tag}</i>")
-            btn_label = f"{'✅ ' if is_sub else ''}{b['icon_emoji']} {b['name']} {'(구독중 · 관리)' if is_sub else '선택하기'}"
-            keyboard.append([{"text": btn_label, "callback_data": f"menu:bot:{b['bot_id']}"}])
+            bot_buttons.append(
+                tg_btn(_menu_compact_label(b["icon_emoji"], b["name"], is_sub), f"menu:bot:{b['bot_id']}")
+            )
+        keyboard: list[list[dict[str, Any]]] = tg_fit_rows(bot_buttons, cols=2)
 
         lines.append("")
         lines.append("💡 <i>아래 버튼을 눌러 각 정보봇 상세 안내 확인, 대화방 이동 및 구독/탈퇴를 진행하세요.</i>")
 
-        keyboard.append(
-            [
-                {"text": "📦 구독·탈퇴", "callback_data": "menu:my_subs"},
-                {"text": "👑 등급 혜택", "callback_data": "menu:tiers"},
-            ]
-        )
+        keyboard.append([tg_btn("📦 구독·탈퇴", "menu:my_subs"), tg_btn("👑 등급 혜택", "menu:tiers")])
 
         return {
             "bot_id": menu_bot.bot_id,
@@ -990,16 +1022,16 @@ class MultiBotInteractionRouter:
         keyboard: list[list[dict[str, Any]]] = []
         if uname:
             keyboard.append(
-                [{"text": f"🚀 {target.icon_emoji} {target.name} 바로가기", "url": f"https://t.me/{uname}?start=menu"}]
+                [tg_url_btn(f"🚀 {target.icon_emoji} {target.name} 바로가기", f"https://t.me/{uname}?start=menu")]
             )
             lines.append(f"\n🔗 직접 접속: @{html.escape(uname)} 에 들어가서 대화를 걸면 등급 검증 후 즉시 구독됩니다.")
 
         if is_sub:
-            keyboard.append([{"text": f"❌ {target.name} 구독 탈퇴(해지)하기", "callback_data": f"menu:unsub:{target.bot_id}"}])
+            keyboard.append([tg_btn(NAV_UNSUB, f"menu:unsub:ask:{target.bot_id}")])
         else:
-            keyboard.append([{"text": f"✅ {target.name} 즉시 구독 신청", "callback_data": f"menu:sub:{target.bot_id}"}])
+            keyboard.append([tg_btn(f"✅ {target.name} 구독 신청", f"menu:sub:{target.bot_id}")])
 
-        keyboard.append([{"text": "⬅️ 전체 정보봇 목록으로 돌아가기", "callback_data": "menu:home"}])
+        keyboard.append([tg_btn(NAV_LIST, "menu:home")])
 
         return {
             "bot_id": menu_bot.bot_id,
@@ -1042,10 +1074,11 @@ class MultiBotInteractionRouter:
             for s in active_subs:
                 lines.append(f"• {s['icon_emoji']} <b>{html.escape(s['bot_name'])}</b> (구독일: <code>{(s['subscribed_at'] or '')[:10]}</code>)")
                 keyboard.append(
-                    [{"text": f"❌ {s['icon_emoji']} {s['bot_name']} 탈퇴(해지)", "callback_data": f"menu:unsub:{s['bot_id']}"}]
+                    [tg_btn(_fit_button_units(f"{NAV_UNSUB} · {s['bot_name']}", FULL_WIDTH_BUTTON_UNITS),
+                            f"menu:unsub:ask:{s['bot_id']}")]
                 )
 
-        keyboard.append([{"text": "⬅️ 전체 정보봇 목록으로 돌아가기", "callback_data": "menu:home"}])
+        keyboard.append([tg_btn(NAV_LIST, "menu:home")])
         return {
             "bot_id": menu_bot.bot_id,
             "reply_html": "\n".join(lines),
@@ -1073,13 +1106,42 @@ class MultiBotInteractionRouter:
                 "💡 <i>예시: 화이트(무료) 등급에서 [시황봇]을 선택 중일 때 [트렌드봇]을 이용하시려면, 기존 [시황봇]을 탈퇴하거나 원클릭 교체 버튼을 통해 전환하실 수 있습니다.</i>",
             ]
         )
-        keyboard = [[{"text": "⬅️ 전체 정보봇 목록으로 돌아가기", "callback_data": "menu:home"}]]
+        keyboard = [[tg_btn(NAV_LIST, "menu:home")]]
         return {
             "bot_id": menu_bot.bot_id,
             "reply_html": "\n".join(lines),
             "inline_keyboard": keyboard,
             "callback_toast": None,
             "result_code": "MENU_TIERS",
+            "user_profile": user,
+        }
+
+    def _render_menu_unsub_confirm(self, menu_bot: BotRecord, uid: str, target_bot_id: str) -> dict[str, Any]:
+        """Step 1 of unsubscribe: confirm card only (no DB write). Confirm -> legacy `menu:unsub:<id>`."""
+        user = self.engine.get_user_profile(uid)
+        target = self.engine.get_bot(target_bot_id)
+        if not target or not user:
+            return self._handle_menu_bot(menu_bot, uid, "", "", "/start", "menu:home")
+        label = html.escape(f"{target.icon_emoji} {target.name}")
+        lines = [
+            f"⚠️ <b>[{label}] 구독을 정말 해지하시겠습니까?</b>",
+            TG_DIVIDER,
+            f"<i>[{NAV_UNSUB}]를 누르면 즉시 해지되고, [{NAV_CANCEL}]를 누르면 구독이 유지됩니다.</i>",
+        ]
+        keyboard = [
+            tg_confirm_row(
+                f"menu:unsub:{target.bot_id}",
+                f"menu:bot:{target.bot_id}",
+                confirm_label=NAV_UNSUB,
+            ),
+            [tg_btn(NAV_LIST, "menu:home")],
+        ]
+        return {
+            "bot_id": menu_bot.bot_id,
+            "reply_html": "\n".join(lines),
+            "inline_keyboard": keyboard,
+            "callback_toast": None,
+            "result_code": "MENU_UNSUB_CONFIRM",
             "user_profile": user,
         }
 
@@ -1114,28 +1176,16 @@ class MultiBotInteractionRouter:
                 code = opt["code"]
                 label = opt.get("button_label") or opt["label"]
                 prefix_mark = "✅ " if selected_code == code else ""
-                btn_row.append(
-                    {
-                        "text": f"{prefix_mark}{label}",
-                        "callback_data": f"info:target:{bot.bot_id}:{code}"[:64],
-                    }
-                )
+                btn_row.append(tg_btn(f"{prefix_mark}{label}", f"info:target:{bot.bot_id}:{code}"))
             kb.append(btn_row)
 
         if selected_code:
             short_lbl = self._resolve_target_short_label(bot, selected_code)
-            kb.append(
-                [
-                    {
-                        "text": _preview_button_text(short_lbl),
-                        "callback_data": f"info:preview:{bot.bot_id}:{selected_code}"[:64],
-                    }
-                ]
-            )
+            kb.append([tg_btn(_preview_button_text(short_lbl), f"info:preview:{bot.bot_id}:{selected_code}")])
 
-        kb.append([{"text": f"❌ {bot.name} 구독 탈퇴(해지)", "callback_data": f"info:unsub:{bot.bot_id}"}])
+        kb.append([tg_btn(f"❌ {bot.name} 구독 탈퇴(해지)", f"info:unsub:{bot.bot_id}")])
         menu_handle = menu_uname or os.environ.get("PORTAL_BOT_USERNAME") or "KwMenu_bot"
-        kb.append([{"text": NAV_PORTAL, "url": f"https://t.me/{menu_handle}?start=from_sub"}])
+        kb.extend(tg_footer(portal_url=f"https://t.me/{menu_handle}?start=from_sub"))
         return kb
 
     def _resolve_target_short_label(self, bot: BotRecord, target_code: str) -> str:
@@ -1578,7 +1628,7 @@ class MultiBotInteractionRouter:
                     f"{html.escape(bot.description or '최신 맞춤 브리핑 정보입니다.')}"
                 )
                 kb = []
-            kb.append([{"text": "🔄 대상 다시 선택하기", "callback_data": f"info:retarget:{bot.bot_id}"[:64]}])
+            kb.append([tg_btn("🔄 대상 다시 선택하기", f"info:retarget:{bot.bot_id}")])
 
         if menu_uname:
             kb.append([{"text": "🧭 메뉴봇(다른 정보봇 보기)", "url": f"https://t.me/{menu_uname}"}])
@@ -1721,18 +1771,8 @@ class MultiBotInteractionRouter:
                 "👇 아래 <b>[📋 직전 발송 정보 보기]</b> 버튼을 누르시면 구독 직전에 발송되었던 최신 맞춤 브리핑을 즉시 확인하실 수 있습니다!",
             ]
             kb = [
-                [
-                    {
-                        "text": _preview_button_text(short_label),
-                        "callback_data": f"info:preview:{bot.bot_id}:{target_code}"[:64],
-                    }
-                ],
-                [
-                    {
-                        "text": "🔄 대상 다시 선택하기",
-                        "callback_data": f"info:retarget:{bot.bot_id}"[:64],
-                    }
-                ],
+                [tg_btn(_preview_button_text(short_label), f"info:preview:{bot.bot_id}:{target_code}")],
+                [tg_btn("🔄 대상 다시 선택하기", f"info:retarget:{bot.bot_id}")],
                 [{"text": f"❌ {bot.name} 구독 탈퇴(해지)", "callback_data": f"info:unsub:{bot.bot_id}"}],
             ]
             if menu_uname:
@@ -1961,7 +2001,7 @@ class MultiBotInteractionRouter:
         kb: list[list[dict[str, Any]]] = []
         if menu_uname:
             kb.append([{"text": "🧭 메뉴봇에서 구독하기", "url": f"https://t.me/{menu_uname}"}])
-        kb.append([{"text": "🔄 이 봇 다시 구독하기", "callback_data": f"info:sub:{normalize_bot_id(bot.bot_id)}"[:64]}])
+        kb.append([tg_btn("🔄 이 봇 다시 구독하기", f"info:sub:{normalize_bot_id(bot.bot_id)}")])
         return {
             "bot_id": bot.bot_id,
             "reply_html": "\n".join(lines),
@@ -2000,16 +2040,11 @@ class MultiBotInteractionRouter:
         keyboard: list[list[dict[str, Any]]] = []
         for s in active_subs:
             keyboard.append(
-                [
-                    {
-                        "text": _swap_button_text(s, target_bot_info),
-                        "callback_data": f"{prefix}:swap:{s['bot_id']}:{target_bot_info['bot_id']}",
-                    }
-                ]
+                [tg_btn(_swap_button_text(s, target_bot_info), f"{prefix}:swap:{s['bot_id']}:{target_bot_info['bot_id']}")]
             )
 
         if prefix == "menu":
-            keyboard.append([{"text": "⬅️ 전체 정보봇 목록으로 돌아가기", "callback_data": "menu:home"}])
+            keyboard.append([tg_btn(NAV_LIST, "menu:home")])
         else:
             menu_meta = res.get("menu_bot")
             if menu_meta and menu_meta.get("telegram_username"):

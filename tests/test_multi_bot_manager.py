@@ -377,5 +377,97 @@ class PollBackoffTests(unittest.TestCase):
         asyncio.run(mgr.stop())
 
 
+class MenuBotRouterUiTests(unittest.TestCase):
+    """Router menu-bot UI: 2-col home grid, compact labels, [📋 목록] footer, 2-step unsubscribe."""
+
+    UID = "9001"
+
+    def setUp(self):
+        import tempfile
+
+        from market_brief.storage.db import MarketBriefDatabase
+        from market_brief.subscription_engine import SubscriptionEngine
+
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.engine = SubscriptionEngine(MarketBriefDatabase(db_path=str(Path(self._tmp.name) / "r.sqlite3")))
+        self.router = mbm.MultiBotInteractionRouter(self.engine)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _cb(self, data: str) -> dict:
+        return self.router.handle_interaction("menu_bot", self.UID, full_name="t", callback_data=data)
+
+    def _is_sub(self, bot_id: str) -> bool:
+        prof = self.engine.get_user_profile(self.UID) or {}
+        return any(s["bot_id"] == bot_id for s in prof.get("active_subscriptions", []))
+
+    @staticmethod
+    def _flat(out: dict) -> list[dict]:
+        return [b for row in out["inline_keyboard"] for b in row]
+
+    def test_home_is_two_column_grid_with_compact_labels(self):
+        out = self._cb("menu:home")
+        self.assertEqual(out["result_code"], "MENU_HOME")
+        kb = out["inline_keyboard"]
+        info = [b for b in self.engine.list_bots() if b["bot_type"] == "INFO" and b["is_active"]]
+        n = len(info)
+        bot_rows = kb[:-1]
+        self.assertEqual([len(r) for r in bot_rows], [2] * (n // 2) + ([1] if n % 2 else []))
+        self.assertEqual(kb[-1], [{"text": "📦 구독·탈퇴", "callback_data": "menu:my_subs"},
+                                  {"text": "👑 등급 혜택", "callback_data": "menu:tiers"}])
+        for row in bot_rows:
+            for b in row:
+                self.assertTrue(b["callback_data"].startswith("menu:bot:"))
+                self.assertLessEqual(mbm._button_units(b["text"]), 16, b["text"])
+                self.assertNotIn("선택하기", b["text"])
+        if n == 7:
+            self.assertEqual([len(r) for r in bot_rows], [2, 2, 2, 1])
+
+    def test_compact_label_marks_subscription_and_truncates_long_names(self):
+        self.assertEqual(mbm._menu_compact_label("📈", "시황", True), "✅ 📈 시황")
+        self.assertEqual(mbm._menu_compact_label("📈", "시황", False), "📈 시황")
+        long_lbl = mbm._menu_compact_label("📈", "아주아주긴정보봇이름입니다", True)
+        self.assertTrue(long_lbl.endswith("…"))
+        self.assertLessEqual(mbm._button_units(long_lbl), 16)
+
+    def test_unsubscribe_is_two_step_and_legacy_direct_route_still_works(self):
+        self.engine.attempt_subscribe(self.UID, "brief_bot", full_name="t")
+        self.assertTrue(self._is_sub("brief_bot"))
+
+        detail = self._cb("menu:bot:brief_bot")
+        flat = self._flat(detail)
+        self.assertIn({"text": "❌ 구독 해지", "callback_data": "menu:unsub:ask:brief_bot"}, flat)
+        self.assertEqual(detail["inline_keyboard"][-1], [{"text": "📋 목록", "callback_data": "menu:home"}])
+        self.assertFalse(any(b.get("callback_data") == "menu:unsub:brief_bot" for b in flat))
+
+        ask = self._cb("menu:unsub:ask:brief_bot")
+        self.assertEqual(ask["result_code"], "MENU_UNSUB_CONFIRM")
+        self.assertTrue(self._is_sub("brief_bot"))  # ask never writes
+        self.assertEqual(ask["inline_keyboard"][0], [
+            {"text": "❌ 구독 해지", "callback_data": "menu:unsub:brief_bot"},
+            {"text": "✖ 취소", "callback_data": "menu:bot:brief_bot"},
+        ])
+
+        self._cb("menu:unsub:brief_bot")  # legacy direct route = confirm
+        self.assertFalse(self._is_sub("brief_bot"))
+
+    def test_my_subs_and_tiers_use_list_footer(self):
+        self.engine.attempt_subscribe(self.UID, "brief_bot", full_name="t")
+        subs = self._cb("menu:my_subs")
+        self.assertEqual(subs["inline_keyboard"][-1], [{"text": "📋 목록", "callback_data": "menu:home"}])
+        unsub_btns = [b for b in self._flat(subs) if b["callback_data"].startswith("menu:unsub:")]
+        self.assertTrue(unsub_btns)
+        self.assertTrue(all(b["callback_data"].startswith("menu:unsub:ask:") for b in unsub_btns))
+        self.assertTrue(all(b["text"].startswith("❌ 구독 해지") for b in unsub_btns))
+        tiers = self._cb("menu:tiers")
+        self.assertEqual(tiers["inline_keyboard"], [[{"text": "📋 목록", "callback_data": "menu:home"}]])
+
+    def test_no_callback_truncation_and_no_verbose_back_label_in_source(self):
+        src = (BASE_DIR / "market_brief" / "multi_bot_manager.py").read_text(encoding="utf-8")
+        self.assertNotIn("[:64]", src)
+        self.assertNotIn("전체 정보봇 목록으로 돌아가기", src)
+
+
 if __name__ == "__main__":
     unittest.main()
