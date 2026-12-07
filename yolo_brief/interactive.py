@@ -12,6 +12,7 @@ import logging
 from typing import Any, Callable, Optional
 
 from market_brief.channels.http_keepalive import answer_callback_once, callback_ack_scope
+from market_brief.channels.tg_ui_style import NAV_BACK, NAV_REFRESH, tg_btn
 
 from yolo_brief.channels.telegram import YoloTelegramChannel
 from yolo_brief.channels.telegram_card import (
@@ -590,8 +591,8 @@ class YoloInteractiveBot:
                         reply_markup={
                             "inline_keyboard": [
                                 [
-                                    {"text": "🔁 다시 시도", "callback_data": "yolo:unsub:ask"},
-                                    {"text": "↩️ 추천 보드로", "callback_data": "yolo:view:weekend"},
+                                    tg_btn(NAV_REFRESH, "yolo:unsub:ask"),
+                                    tg_btn(NAV_BACK, "yolo:view:weekend"),
                                 ]
                             ]
                         },

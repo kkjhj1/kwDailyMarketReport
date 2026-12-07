@@ -5,7 +5,19 @@
 """
 from __future__ import annotations
 
-from market_brief.channels.tg_ui_style import TG_DIVIDER
+from market_brief.channels.tg_ui_style import (
+    NAV_BACK,
+    NAV_CANCEL,
+    NAV_NEXT,
+    NAV_SETTINGS,
+    NAV_UNSUB,
+    TG_DIVIDER,
+    tg_btn,
+    tg_confirm_row,
+    tg_fit_rows,
+    tg_url_btn,
+)
+from market_brief.channels.tg_ui_style import validate_callback_data as _shared_validate_callback_data
 import html
 import re
 from typing import Any, Optional, Sequence
@@ -45,17 +57,15 @@ def measure_message(html_text: str) -> tuple[int, int]:
 
 
 def validate_callback_data(callback_data: str) -> str:
-    """Enforces [TG-04] 64-byte UTF-8 callback_data limit."""
-    raw_bytes = callback_data.encode("utf-8")
-    if len(raw_bytes) > MAX_CALLBACK_BYTES:
-        raise ValueError(
-            f"[TG-04 Violation] callback_data exceeds 64 bytes ({len(raw_bytes)}B): {callback_data!r}"
-        )
-    return callback_data
+    """[TG-04] Delegates to the shared ``tg_ui_style`` validator (never truncates).
 
-
-def _btn(text: str, callback_data: str) -> dict[str, str]:
-    return {"text": text, "callback_data": validate_callback_data(callback_data)}
+    Kept under this name for backward compatibility; the ``[TG-04 Violation]``
+    message prefix is part of the existing contract.
+    """
+    try:
+        return _shared_validate_callback_data(callback_data)
+    except ValueError as exc:
+        raise ValueError(f"[TG-04 Violation] {exc}") from exc
 
 
 def build_archetype_keyboard(
@@ -66,9 +76,9 @@ def build_archetype_keyboard(
     for arc in SoloArchetype:
         prefix = "✅ " if current == arc else ""
         label = f"{prefix}{arc.emoji} {arc.label}"
-        rows.append([_btn(label, f"yolo:set:{arc.value}")])
+        rows.append([tg_btn(label, f"yolo:set:{arc.value}")])
     if current is not None:
-        rows.append([_btn("↩️ 내 큐레이션 보드로", "yolo:view:weekend")])
+        rows.append([tg_btn(NAV_BACK, "yolo:view:weekend")])
     return {"inline_keyboard": rows}
 
 
@@ -103,17 +113,10 @@ def build_item_action_rows(match: Optional[MatchResult]) -> list[list[dict[str, 
     save_row: list[dict[str, str]] = []
     done_row: list[dict[str, str]] = []
     for idx, item in enumerate(match.items[:3], start=1):
-        guide_cb = f"yolo:guide:{item.id}"
-        sav_cb = f"yolo:log:sav:{item.id}"
-        done_cb = f"yolo:log:done:{item.id}"
-        if (
-            len(guide_cb.encode("utf-8")) > MAX_CALLBACK_BYTES
-            or len(done_cb.encode("utf-8")) > MAX_CALLBACK_BYTES
-        ):
-            continue  # [TG-04] never emit an oversized callback
-        guide_row.append(_btn(f"📘 {idx}번", guide_cb))
-        save_row.append(_btn(f"⭐ {idx}번 찜", sav_cb))
-        done_row.append(_btn(f"✅ {idx}번 다녀옴", done_cb))
+        # [TG-04] tg_btn fails fast on oversize callbacks (never truncated or silently skipped).
+        guide_row.append(tg_btn(f"📘 {idx}번", f"yolo:guide:{item.id}"))
+        save_row.append(tg_btn(f"⭐ {idx}번 찜", f"yolo:log:sav:{item.id}"))
+        done_row.append(tg_btn(f"✅ {idx}번 다녀옴", f"yolo:log:done:{item.id}"))
     return [row for row in (guide_row, save_row, done_row) if row]
 
 
@@ -123,27 +126,20 @@ def build_time_slot_row(current: TimeSlot) -> list[dict[str, str]]:
         label = _SLOT_BUTTON_LABELS[slot]
         if slot == current:
             label = f"✔{label}"
-        row.append(_btn(label, f"yolo:slot:{slot.callback_code}"))
+        row.append(tg_btn(label, f"yolo:slot:{slot.callback_code}"))
     return row
 
 
 def build_time_slot_rows(current: TimeSlot) -> list[list[dict[str, str]]]:
     """Time slots as a 2x2 grid: `⚡2시간`(7u) / `🌤반나절`(8u) / `🧳하루·1박`(10u) overflow 4 columns at 360px."""
-    row = build_time_slot_row(current)
-    return [row[i:i + 2] for i in range(0, len(row), 2)]
+    return tg_fit_rows(build_time_slot_row(current), cols=2)
 
 
 def build_guide_detail_row(match: Optional[MatchResult]) -> list[dict[str, str]]:
-    """Phase D Row 1: `[📘 1번] [📘 2번] [📘 3번]` (`yolo:guide:<id>`, `<= 64B`)."""
+    """Phase D Row 1: `[📘 1번] [📘 2번] [📘 3번]` (`yolo:guide:<id>`, `<= 64B`, fail-fast)."""
     if match is None or match.blocked_by_weather_no_fallback or not match.items:
         return []
-    row: list[dict[str, str]] = []
-    for idx, item in enumerate(match.items[:3], start=1):
-        guide_cb = f"yolo:guide:{item.id}"
-        if len(guide_cb.encode("utf-8")) > MAX_CALLBACK_BYTES:
-            continue  # [TG-04] never emit an oversized callback
-        row.append(_btn(f"📘 {idx}번", guide_cb))
-    return row
+    return [tg_btn(f"📘 {idx}번", f"yolo:guide:{item.id}") for idx, item in enumerate(match.items[:3], start=1)]
 
 
 def build_main_keyboard(
@@ -160,17 +156,17 @@ def build_main_keyboard(
         rows.append(detail_row)
     elif match is not None and match.blocked_by_weather_no_fallback:
         # The blocked card tells the user to switch the indoor fallback on: keep it one tap away.
-        rows.append([_btn("☔ 실내대체 켜기", "yolo:cfg:fb:1")])
+        rows.append([tg_btn("☔ 실내대체 켜기", "yolo:cfg:fb:1")])
     rows.append(
         [
-            _btn("🔀 다른 코스", "yolo:view:next"),
-            _btn("🎯 맞춤 플랜", "yolo:plan:all"),
+            tg_btn(NAV_NEXT, "yolo:view:next"),
+            tg_btn("🎯 맞춤 플랜", "yolo:plan:all"),
         ]
     )
     rows.append(
         [
-            _btn("⭐ 보관함", "yolo:view:saved"),
-            _btn("⚙️ 설정·더보기", "yolo:more"),
+            tg_btn("⭐ 보관함", "yolo:view:saved"),
+            tg_btn(NAV_SETTINGS, "yolo:more"),
         ]
     )
     return {"inline_keyboard": rows}
@@ -183,19 +179,19 @@ def build_more_keyboard(user: YoloUserProfile) -> dict[str, Any]:
     rows: list[list[dict[str, str]]] = [
         *build_time_slot_rows(TimeSlot(user.preferred_time_slot)),
         [
-            _btn("🧩 성향·MBTI", "yolo:profile"),
-            _btn("📍 지역 변경", "yolo:area:menu"),
+            tg_btn("🧩 성향·MBTI", "yolo:profile"),
+            tg_btn("📍 지역 변경", "yolo:area:menu"),
         ],
         [
-            _btn(fb_label, f"yolo:cfg:fb:{fb_next}"),
-            _btn("🌧️ 우천 대체", "yolo:view:rain"),
+            tg_btn(fb_label, f"yolo:cfg:fb:{fb_next}"),
+            tg_btn("🌧️ 우천 대체", "yolo:view:rain"),
         ],
-        [_btn("🎬 집콕·OTT", "yo:menu")],
+        [tg_btn("🎬 집콕·OTT", "yo:menu")],
         [
-            _btn("🎯 주 성향 변경", "yolo:menu"),
-            _btn("🔕 구독 해지", "yolo:unsub:ask"),
+            tg_btn("🎯 주 성향 변경", "yolo:menu"),
+            tg_btn(NAV_UNSUB, "yolo:unsub:ask"),
         ],
-        [_btn("↩️ 추천 보드로", "yolo:view:weekend")],
+        [tg_btn(NAV_BACK, "yolo:view:weekend")],
     ]
     return {"inline_keyboard": rows}
 
@@ -234,22 +230,32 @@ def render_help_card(user: Optional[YoloUserProfile] = None) -> tuple[str, dict[
         "🏠 <code>/start</code> — 성향 다시 고르기",
         TG_DIVIDER,
         "📘 <b>N번</b> (상세): 1인 실행 요령·준비물·찜/다녀옴",
-        "🔀 <b>다른 코스</b>: 이번 추천을 넘기고 새 코스",
+        "▶ <b>다음</b>: 이번 추천을 넘기고 새 코스",
         "⭐ <b>보관함</b>: 찜·완료 기록",
         "⚙️ <b>설정·더보기</b>: 시간대·성향·지역·실내대체·해지",
     ]
     has_arc = user is not None and user.archetype is not None
     rows: list[list[dict[str, str]]] = [
         [
-            _btn("🏄 추천 보기", "yolo:view:weekend") if has_arc else _btn("🎯 성향 고르기", "yolo:menu"),
-            _btn("🎯 맞춤 플랜", "yolo:plan:all"),
+            tg_btn("🏄 추천 보기", "yolo:view:weekend") if has_arc else tg_btn("🎯 성향 고르기", "yolo:menu"),
+            tg_btn("🎯 맞춤 플랜", "yolo:plan:all"),
         ],
-        [_btn("⚙️ 설정·더보기", "yolo:more")],
+        [tg_btn(NAV_SETTINGS, "yolo:more")],
     ]
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
 PLAN_SUPPORTED_HINT = "지원: 무료/1만원/3만원, 2시간/반나절/하루, 집콕/외출"
+_PLAN_SETTING_FILTERS: tuple[tuple[str, str], ...] = (
+    ("전체", "yolo:plan:all"),
+    ("🏠 집콕", "yolo:plan:home"),
+    ("🚶 외출", "yolo:plan:out"),
+)
+_PLAN_BUDGET_FILTERS: tuple[tuple[str, str], ...] = (
+    ("무료", "yolo:plan:0"),
+    ("1만원", "yolo:plan:10k"),
+    ("3만원", "yolo:plan:30k"),
+)
 
 
 def _plan_unrecognized_lines(query: Any) -> list[str]:
@@ -330,35 +336,25 @@ def render_plan_card(
         if unrecognized_lines:
             full_html += "\n" + "\n".join(unrecognized_lines)
 
-    filter_rows = [
-        [_btn("전체", "yolo:plan:all"), _btn("🏠 집콕", "yolo:plan:home"), _btn("🚶 외출", "yolo:plan:out")],
-        [_btn("무료", "yolo:plan:0"), _btn("1만원", "yolo:plan:10k"), _btn("3만원", "yolo:plan:30k")],
+    filter_rows = tg_fit_rows([tg_btn(label, data) for label, data in _PLAN_SETTING_FILTERS], cols=3)
+    filter_rows += tg_fit_rows([tg_btn(label, data) for label, data in _PLAN_BUDGET_FILTERS], cols=3)
+    # [TG-04] fail-fast: oversize guide callbacks raise instead of being silently dropped.
+    guide_row = [
+        tg_btn(f"📘 {idx}번", f"yolo:guide:{item.id}") for idx, item in enumerate(plan_result.items[:3], start=1)
     ]
-    guide_row: list[dict[str, str]] = []
-    for idx, item in enumerate(plan_result.items[:3], start=1):
-        callback = f"yolo:guide:{item.id}"
-        if len(callback.encode("utf-8")) <= MAX_CALLBACK_BYTES:
-            guide_row.append(_btn(f"📘 {idx}번", callback))
     rows = filter_rows + ([guide_row] if guide_row else [])
-    rows.append([_btn("↩️ 추천 보드로", "yolo:view:weekend")])
+    rows.append([tg_btn(NAV_BACK, "yolo:view:weekend")])
     return full_html, {"inline_keyboard": rows}
 
 
 def build_area_keyboard(user: YoloUserProfile) -> dict[str, Any]:
     """7 weather areas (`yolo:area:<SHORT>`), 2 per row, plus a back button."""
-    rows: list[list[dict[str, str]]] = []
-    row: list[dict[str, str]] = []
-    for short, code in AREA_SHORT_CODES.items():
-        label = AREA_NAMES[code]
-        if code == user.weather_area_code:
-            label = f"✔ {label}"
-        row.append(_btn(label, f"yolo:area:{short}"))
-        if len(row) == 2:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row)
-    rows.append([_btn("↩️ 내 큐레이션 보드로", "yolo:view:weekend")])
+    buttons = [
+        tg_btn(f"✔ {AREA_NAMES[code]}" if code == user.weather_area_code else AREA_NAMES[code], f"yolo:area:{short}")
+        for short, code in AREA_SHORT_CODES.items()
+    ]
+    rows = tg_fit_rows(buttons, cols=2)
+    rows.append([tg_btn(NAV_BACK, "yolo:view:weekend")])
     return {"inline_keyboard": rows}
 
 
@@ -505,9 +501,7 @@ def render_curation_card(
 
     # v2.0: 1행에 웹 매거진 URL 버튼 (URL 버튼은 callback_data 없음)
     keyboard = build_main_keyboard(user, match)
-    keyboard["inline_keyboard"].insert(
-        0, [{"text": WEB_MAGAZINE_BUTTON_TEXT, "url": WEB_MAGAZINE_URL}]
-    )
+    keyboard["inline_keyboard"].insert(0, [tg_url_btn(WEB_MAGAZINE_BUTTON_TEXT, WEB_MAGAZINE_URL)])
     return full_html, keyboard
 
 
@@ -521,10 +515,7 @@ def render_unsub_confirm_card() -> tuple[str, dict[str, Any]]:
     )
     keyboard = {
         "inline_keyboard": [
-            [
-                _btn("✅ 네, 해지", "yolo:unsub:ok"),
-                _btn("↩️ 아니오, 유지", "yolo:unsub:no"),
-            ]
+            tg_confirm_row("yolo:unsub:ok", "yolo:unsub:no", confirm_label=NAV_UNSUB, cancel_label=NAV_CANCEL)
         ]
     }
     return text, keyboard
@@ -538,7 +529,7 @@ def render_unsubscribed_card() -> tuple[str, dict[str, Any]]:
     )
     keyboard = {
         "inline_keyboard": [
-            [_btn("🔄 다시 성향 고르고 시작하기", "yolo:menu")]
+            [tg_btn("🔄 다시 성향 고르고 시작하기", "yolo:menu")]
         ]
     }
     return text, keyboard
@@ -567,8 +558,8 @@ def render_guide_card(
         )
         kb = {
             "inline_keyboard": [
-                [_btn("☔ 안전한 실내 대체 코스 보기", "yolo:view:weekend")],
-                [_btn("⭐ 내 찜·완료 보관함", "yolo:view:saved")],
+                [tg_btn("☔ 안전한 실내 대체 코스 보기", "yolo:view:weekend")],
+                [tg_btn("⭐ 내 찜·완료 보관함", "yolo:view:saved")],
             ]
         }
         return blocked_text, kb
@@ -642,20 +633,18 @@ def render_guide_card(
     rows: list[list[dict[str, str]]] = []
     action_url = str(curation.action_url or "")
     if action_url.startswith("https://"):
-        rows.append([{"text": "🔗 상세·1인 예약 안내 바로가기", "url": action_url}])
-    sav_cb = f"yolo:log:sav:{curation.id}"
-    done_cb = f"yolo:log:done:{curation.id}"
-    if len(done_cb.encode("utf-8")) <= MAX_CALLBACK_BYTES:
-        rows.append(
-            [
-                _btn("⭐ 이 코스 찜", sav_cb),
-                _btn("✅ 다녀옴 완료", done_cb),
-            ]
-        )
+        rows.append([tg_url_btn("🔗 상세·1인 예약 안내 바로가기", action_url)])
+    # [TG-04] fail-fast: oversize save/done callbacks raise instead of being silently dropped.
     rows.append(
         [
-            _btn("⭐ 내 보관함", "yolo:view:saved"),
-            _btn("↩️ 추천 보드로", "yolo:view:weekend"),
+            tg_btn("⭐ 이 코스 찜", f"yolo:log:sav:{curation.id}"),
+            tg_btn("✅ 다녀옴 완료", f"yolo:log:done:{curation.id}"),
+        ]
+    )
+    rows.append(
+        [
+            tg_btn("⭐ 내 보관함", "yolo:view:saved"),
+            tg_btn(NAV_BACK, "yolo:view:weekend"),
         ]
     )
     return full_html, {"inline_keyboard": rows}
@@ -704,10 +693,8 @@ def render_saved_locker_card(
             lines.append(
                 f"{idx}. {c.emoji} <b>{html.escape(c.title)}</b> <code>[Lv.{c.solo_difficulty}]</code>"
             )
-            g_cb = f"yolo:guide:{c.id}"
-            if len(g_cb.encode("utf-8")) <= MAX_CALLBACK_BYTES:
-                short_title = c.title[:14] + ("…" if len(c.title) > 14 else "")
-                guide_buttons.append([_btn(f"📘 가이드 · {short_title}", g_cb)])
+            short_title = c.title[:14] + ("…" if len(c.title) > 14 else "")
+            guide_buttons.append([tg_btn(f"📘 가이드 · {short_title}", f"yolo:guide:{c.id}")])
 
     lines.append("")
     lines.append(f"✅ <b>내가 다녀온 완료 코스 ({len(safe_done)}건)</b>")
@@ -719,32 +706,27 @@ def render_saved_locker_card(
 
     full_html = "\n".join(lines)
     rows = guide_buttons[:4]
-    rows.append([_btn("↩️ 내 큐레이션 보드로", "yolo:view:weekend")])
+    rows.append([tg_btn(NAV_BACK, "yolo:view:weekend")])
     return full_html, {"inline_keyboard": rows}
 
 
 def build_profile_keyboard(user: YoloUserProfile) -> dict[str, Any]:
     """Builds inline keyboard for Solo Level (1..5) and 16 MBTI types (`<= 64B`)."""
-    lvl_row: list[dict[str, str]] = []
-    for lvl in range(1, 6):
-        prefix = "✔" if user.solo_level == lvl else ""
-        lvl_row.append(_btn(f"{prefix}Lv.{lvl}", f"yolo:lvl:{lvl}"))
-
-    mbti_rows: list[list[dict[str, str]]] = []
-    for i in range(0, len(VALID_MBTI_TYPES), 4):
-        chunk = VALID_MBTI_TYPES[i : i + 4]
-        row: list[dict[str, str]] = []
-        for code in chunk:
-            prefix = "✔" if user.mbti == code else ""
-            row.append(_btn(f"{prefix}{code}", f"yolo:mbti:{code}"))
-        mbti_rows.append(row)
+    lvl_rows = tg_fit_rows(
+        [tg_btn(f"{'✔' if user.solo_level == lvl else ''}Lv.{lvl}", f"yolo:lvl:{lvl}") for lvl in range(1, 6)],
+        cols=5,
+    )
+    mbti_rows = tg_fit_rows(
+        [tg_btn(f"{'✔' if user.mbti == code else ''}{code}", f"yolo:mbti:{code}") for code in VALID_MBTI_TYPES],
+        cols=4,
+    )
 
     rows: list[list[dict[str, str]]] = [
-        lvl_row,
+        *lvl_rows,
         *mbti_rows,
         [
-            _btn("🎯 주 성향 변경", "yolo:menu"),
-            _btn("↩️ 큐레이션 보드", "yolo:view:weekend"),
+            tg_btn("🎯 주 성향 변경", "yolo:menu"),
+            tg_btn(NAV_BACK, "yolo:view:weekend"),
         ],
     ]
     return {"inline_keyboard": rows}
@@ -851,18 +833,15 @@ def render_ott_platform_card(
     if warn_empty:
         lines.append("⚠️ <b>OTT를 1개 이상 골라야 다음 단계로 넘어갈 수 있어요.</b>")
     lines.append("ℹ️ <i>고른 OTT 밖의 작품은 절대 섞지 않아요.</i>")
-    rows: list[list[dict[str, str]]] = []
-    row: list[dict[str, str]] = []
-    for code in PLATFORM_CODES:
-        label = PLATFORM_LABELS[code]
-        row.append(_btn(f"✅ {label}" if code in chosen else label, f"yo:p:{code}"))
-        if len(row) == 2:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row)
-    rows.append([_btn("▶ 다음: 인생작 고르기", "yo:p:go")])
-    rows.append([_btn("↩️ 설정·더보기", OTT_BACK_TO_MORE)])
+    rows = tg_fit_rows(
+        [
+            tg_btn(f"✅ {PLATFORM_LABELS[code]}" if code in chosen else PLATFORM_LABELS[code], f"yo:p:{code}")
+            for code in PLATFORM_CODES
+        ],
+        cols=2,
+    )
+    rows.append([tg_btn("▶ 다음: 인생작 고르기", "yo:p:go")])
+    rows.append([tg_btn(NAV_BACK, OTT_BACK_TO_MORE)])
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
@@ -877,20 +856,10 @@ def render_ott_anchor_card(
         "재밌게 본 작품을 하나 고르면 비슷한 결로 찾아드려요.",
         f"현재 기준작: <b>{html.escape(current.title) if current else '없음'}</b>",
     ]
-    rows: list[list[dict[str, str]]] = []
-    row: list[dict[str, str]] = []
-    for anchor in anchors:
-        cb = f"yo:a:{anchor.id}"
-        if len(cb.encode("utf-8")) > MAX_CALLBACK_BYTES:
-            continue
-        row.append(_btn(anchor.anchor_label, cb))
-        if len(row) == 2:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row)
-    rows.append([_btn("⏭ 건너뛰기", "yo:a:skip")])
-    rows.append([_btn("↩️ 이전 단계", "yo:cfg")])
+    # [TG-04] fail-fast: oversize anchor callbacks raise instead of being silently dropped.
+    rows = tg_fit_rows([tg_btn(anchor.anchor_label, f"yo:a:{anchor.id}") for anchor in anchors], cols=2)
+    rows.append([tg_btn("⏭ 건너뛰기", "yo:a:skip")])
+    rows.append([tg_btn(NAV_BACK, "yo:cfg")])
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
@@ -908,14 +877,14 @@ def render_ott_mood_card(user: YoloUserProfile) -> tuple[str, dict[str, Any]]:
         "ℹ️ <i>짧게 = 90분 이내 단편(부족하면 120분까지), 시리즈 = 연속물·장편</i>",
     ]
     mood_btns = [
-        _btn(f"✔{MOOD_LABELS[m]}" if m == mood else MOOD_LABELS[m], f"yo:m:{m}") for m in MOOD_CODES
+        tg_btn(f"✔{MOOD_LABELS[m]}" if m == mood else MOOD_LABELS[m], f"yo:m:{m}") for m in MOOD_CODES
     ]
-    rows: list[list[dict[str, str]]] = [mood_btns[i:i + 2] for i in range(0, len(mood_btns), 2)]
+    rows = tg_fit_rows(mood_btns, cols=2)
     rows.append(
-        [_btn(f"✔{RUNTIME_LABELS[r]}" if r == runtime else RUNTIME_LABELS[r], f"yo:t:{r}") for r in RUNTIME_CODES]
+        [tg_btn(f"✔{RUNTIME_LABELS[r]}" if r == runtime else RUNTIME_LABELS[r], f"yo:t:{r}") for r in RUNTIME_CODES]
     )
-    rows.append([_btn("🎬 3편 추천 받기", "yo:go")])
-    rows.append([_btn("↩️ 이전 단계", "yo:p:go")])
+    rows.append([tg_btn("🎬 3편 추천 받기", "yo:go")])
+    rows.append([tg_btn(NAV_BACK, "yo:p:go")])
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
@@ -988,17 +957,16 @@ def render_ott_card(
         for idx, pick in enumerate(picks, start=1):
             cid = pick.content.id
             cbs = (f"yo:f:{cid}:ok", f"yo:f:{cid}:sn", f"yo:f:{cid}:bd", f"yo:why:{cid}")
-            if any(len(cb.encode("utf-8")) > MAX_CALLBACK_BYTES for cb in cbs):
-                continue  # [TG-04] never emit an oversized callback
-            feedback_rows[0].append(_btn(f"👍 {idx}번", cbs[0]))
-            feedback_rows[1].append(_btn(f"👀 {idx}번", cbs[1]))
-            feedback_rows[2].append(_btn(f"👎 {idx}번", cbs[2]))
-            feedback_rows[3].append(_btn(f"💡 {idx}번", cbs[3]))
+            # [TG-04] fail-fast: tg_btn raises on oversize callbacks (never silently skipped).
+            feedback_rows[0].append(tg_btn(f"👍 {idx}번", cbs[0]))
+            feedback_rows[1].append(tg_btn(f"👀 {idx}번", cbs[1]))
+            feedback_rows[2].append(tg_btn(f"👎 {idx}번", cbs[2]))
+            feedback_rows[3].append(tg_btn(f"💡 {idx}번", cbs[3]))
         rows.extend(r for r in feedback_rows if r)
-        rows.append([_btn("🔀 다른 3편", "yo:next"), _btn("⚙️ 취향 수정", "yo:cfg")])
+        rows.append([tg_btn("🔀 다른 3편", "yo:next"), tg_btn("⚙️ 취향 수정", "yo:cfg")])
     else:
-        rows.append([_btn("⏱ 전체 길이로", "yo:t:all"), _btn("⚙️ 취향 수정", "yo:cfg")])
-    rows.append([_btn("↩️ 설정·더보기", OTT_BACK_TO_MORE)])
+        rows.append([tg_btn("⏱ 전체 길이로", "yo:t:all"), tg_btn("⚙️ 취향 수정", "yo:cfg")])
+    rows.append([tg_btn(NAV_BACK, OTT_BACK_TO_MORE)])
     return text, {"inline_keyboard": rows}
 
 
@@ -1010,11 +978,11 @@ def render_ott_dislike_reason_card(content: Any) -> tuple[str, dict[str, Any]]:
         TG_DIVIDER,
         "어떤 점이 별로였나요? <i>(선택)</i>",
     ]
-    rows: list[list[dict[str, str]]] = []
     cbs = [f"yo:r:{content.id}:{code}" for code in ("g", "p", "m")]
-    if all(len(cb.encode("utf-8")) <= MAX_CALLBACK_BYTES for cb in cbs):
-        rows.append([_btn("🎭 장르", cbs[0]), _btn("🐢 전개", cbs[1]), _btn("🌧️ 분위기", cbs[2])])
-    rows.append([_btn("⏭ 건너뛰고 추천 보기", "yo:go")])
+    rows: list[list[dict[str, str]]] = [
+        [tg_btn("🎭 장르", cbs[0]), tg_btn("🐢 전개", cbs[1]), tg_btn("🌧️ 분위기", cbs[2])]
+    ]
+    rows.append([tg_btn("⏭ 건너뛰고 추천 보기", "yo:go")])
     return _ott_fit("\n".join(lines), "👎 반영했어요."), {"inline_keyboard": rows}
 
 
@@ -1059,9 +1027,9 @@ def render_ott_why_card(
             ott_availability_line(availability, selected_platforms, now),
         ]
     )
-    rows: list[list[dict[str, str]]] = []
     cbs = (f"yo:f:{content.id}:ok", f"yo:f:{content.id}:sn", f"yo:f:{content.id}:bd")
-    if all(len(cb.encode("utf-8")) <= MAX_CALLBACK_BYTES for cb in cbs):
-        rows.append([_btn("👍 좋아요", cbs[0]), _btn("👀 봤어요", cbs[1]), _btn("👎 별로", cbs[2])])
-    rows.append([_btn("↩️ 추천으로", "yo:go")])
+    rows: list[list[dict[str, str]]] = [
+        [tg_btn("👍 좋아요", cbs[0]), tg_btn("👀 봤어요", cbs[1]), tg_btn("👎 별로", cbs[2])]
+    ]
+    rows.append([tg_btn(NAV_BACK, "yo:go")])
     return _ott_fit("\n".join(lines), slim), {"inline_keyboard": rows}
