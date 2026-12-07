@@ -6,6 +6,16 @@ Tables (all surfaced in Admin via `market_brief/admin_sync_registry.py`):
 - chungyak_regular_subs    : 08:00 정기 다이제스트 구독
 - chungyak_deliveries      : 발송 원장 (lease + SENT/UNKNOWN 재발송 차단, QUEUED_MORNING)
 
+V2 additive tables (DDL declared in the domain modules, executed by `_init_schema`, all `[ADMIN-SYNC]` registered):
+- `chungyak_brief/lh_collector.py`     : chungyak_notice_sources, chungyak_canonical_projects
+- `chungyak_brief/address_resolver.py` : chungyak_address_resolutions, chungyak_lawd_codes
+- `chungyak_brief/market_data.py`      : chungyak_market_cache (ADMIN_EXEMPT), chungyak_market_stats
+- `chungyak_brief/watch_radar.py`      : 주거 레이더 chungyak_watch_rules, chungyak_market_observations,
+  chungyak_watch_events, chungyak_watch_deliveries (own quota ledger, never mixed with chungyak_deliveries),
+  chungyak_market_collection_runs
+The V2 migration only INSERTs (OR IGNORE) into the new tables; the 4 legacy tables, `content_hash`, `revision` and the
+delivery ledger are never rewritten.
+
 Delivery ledger invariants ([PROD-LIVE]):
 - SENT / UNKNOWN are terminal: never re-reserved, and they suppress REGULAR_DAILY for the same notice revision.
 - A PENDING row whose lease expired without a recorded result becomes UNKNOWN (never retried).
@@ -24,6 +34,10 @@ from typing import Any, Iterator, Optional
 import uuid
 
 from chungyak_brief import BOT_ID
+from chungyak_brief import address_resolver as _addr
+from chungyak_brief import lh_collector as _lh
+from chungyak_brief import market_data as _mkt
+from chungyak_brief import watch_radar as _watch
 from chungyak_brief.models import (
     AREA_BUCKETS,
     AccountType,
@@ -167,6 +181,9 @@ NOTICE_MIGRATIONS: tuple[tuple[str, str], ...] = (
     # 입주예정월 "YYYY.MM" (additive sidecar, excluded from content_hash).
     ("move_in_ym", "ALTER TABLE chungyak_notices ADD COLUMN move_in_ym TEXT DEFAULT NULL"),
 )
+V2_SCHEMA_SQL: tuple[str, ...] = _lh.SOURCE_SCHEMA_SQL + _addr.ADDRESS_SCHEMA_SQL + _mkt.MARKET_SCHEMA_SQL
+# 주거 통합 레이더 V1 (additive, DDL in `chungyak_brief/watch_radar.py`, [ADMIN-SYNC] registered).
+WATCH_SCHEMA_SQL: tuple[str, ...] = _watch.WATCH_SCHEMA_SQL
 CMPET_COLUMNS: tuple[str, ...] = ("max_cmpet_rate", "cmpet_summary")
 SIDECAR_COLUMNS: tuple[str, ...] = ("move_in_ym",)
 # 주택형별 상세(Mdl) enrichment: outside content_hash; incoming None never overwrites stored values (Fail-Open).
@@ -302,6 +319,74 @@ class ChungyakDatabase:
             for col, ddl in PROFILE_MIGRATIONS + PROFILE_FLAG_MIGRATIONS:
                 if col not in profile_cols:
                     conn.execute(ddl)
+            # V2 additive schema + idempotent 1:1 APPLYHOME source mapping (INSERT OR IGNORE only).
+            for stmt in V2_SCHEMA_SQL + WATCH_SCHEMA_SQL:
+                conn.execute(stmt)
+            ts = _utc_text(None)
+            _addr.seed_lawd_codes(conn, ts)
+            _lh.migrate_applyhome_sources(conn, ts)
+
+    # Public transaction / read handles for the additive domain modules (주거 레이더 `watch_radar.WatchRadar`).
+    def transaction(self) -> Any:
+        """`BEGIN IMMEDIATE` write transaction (context manager)."""
+        return self._tx()
+
+    def reader(self) -> Any:
+        """Read-only connection handle (context manager)."""
+        return self._read()
+
+    # ------------------------------------------------------------------ V2: sources / address / market
+    def verify_source_mapping(self) -> dict[str, Any]:
+        """notices == APPLYHOME sources (1:1), no missing / orphan rows, every source has a project."""
+        with self._read() as conn:
+            return _lh.verify_source_mapping(conn)
+
+    def store_lh_notices(self, notices: Any, now: Optional[datetime] = None) -> dict[str, int]:
+        with self._tx() as conn:
+            return _lh.store_lh_notices(conn, list(notices), _utc_text(now))
+
+    def list_sources(self, provider: Optional[str] = None) -> list[dict[str, Any]]:
+        sql, params = "SELECT * FROM chungyak_notice_sources", []
+        if provider:
+            sql += " WHERE source_provider = ?"
+            params.append(str(provider))
+        with self._read() as conn:
+            rows = conn.execute(sql + " ORDER BY source_key", params).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_related_lh_sources(self, notice_key: str) -> list[dict[str, Any]]:
+        with self._read() as conn:
+            return _lh.list_related_lh_sources(conn, notice_key)
+
+    def save_address_resolution(
+        self, source_key: str, address: str, region_sido: Optional[str], res: Any, now: Optional[datetime] = None
+    ) -> None:
+        with self._tx() as conn:
+            _addr.save_resolution(conn, source_key, address, region_sido, res, _utc_text(now))
+
+    def get_address_resolution(self, source_key: str) -> Optional[dict[str, Any]]:
+        with self._read() as conn:
+            return _addr.get_resolution(conn, source_key)
+
+    def market_cache_get(self, cache_key: str) -> Optional[dict[str, Any]]:
+        with self._read() as conn:
+            return _mkt.cache_get(conn, cache_key)
+
+    def market_cache_put_success(self, **kwargs: Any) -> None:
+        with self._tx() as conn:
+            _mkt.cache_put_success(conn, **kwargs)
+
+    def market_cache_put_failure(self, **kwargs: Any) -> None:
+        with self._tx() as conn:
+            _mkt.cache_put_failure(conn, **kwargs)
+
+    def save_market_stats(self, stats: Any, now: Optional[datetime] = None) -> None:
+        with self._tx() as conn:
+            _mkt.stats_save(conn, stats, now or utc_now())
+
+    def get_market_stats(self, source_key: str, window: Optional[int] = None) -> Optional[Any]:
+        with self._read() as conn:
+            return _mkt.stats_load(conn, source_key, window)
 
     def close(self) -> None:
         if self._mem_conn is not None:
@@ -415,6 +500,7 @@ class ChungyakDatabase:
                 conn.execute(
                     f"INSERT INTO chungyak_notices ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})", vals
                 )
+                _lh.register_applyhome_notice(conn, row, ts)  # V2 1:1 source mapping (additive tables only)
                 notice.revision = 1
                 return "NEW"
             if not incoming_cmpet:

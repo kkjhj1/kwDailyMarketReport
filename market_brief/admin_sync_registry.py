@@ -22,6 +22,7 @@ SCHEMA_SOURCES: tuple[str, ...] = (
     "chungyak_brief/lh_collector.py",
     "chungyak_brief/address_resolver.py",
     "chungyak_brief/market_data.py",
+    "chungyak_brief/watch_radar.py",
     "silver_care/storage/db.py",
 )
 
@@ -227,6 +228,42 @@ ADMIN_SYNC_REGISTRY: dict[str, dict[str, Any]] = {
         "admin_api": ["GET /api/chungyak/market-summaries", "GET /api/chungyak/listings"],
         "db_reader": "MarketBriefDatabase.list_chungyak_market_summaries",
         "description": "청약봇 공고별 실거래 매매·전월세 Decimal 통계(FRESH/STALE/UNAVAILABLE · 전세가율 COMPUTED만) — 청약 알림 현황 > 실거래가",
+    },
+    # --- Chungyak 주거 통합 레이더 V1 (DDL `chungyak_brief/watch_radar.py`), same read-only sidecar ------------
+    "chungyak_watch_rules": {
+        "bot_id": "chungyak_bot",
+        "db_file": "chungyak_brief.sqlite3",
+        "admin_api": ["GET /api/chungyak/watch-rules"],
+        "db_reader": "MarketBriefDatabase.list_chungyak_watch_rules",
+        "description": "청약봇 주거 레이더 감시 규칙(APT/REGION · aptSeq · ±2㎡ · 예산 · rule_version · backfill NONE, 마스킹 chat_id) — 청약 알림 현황 > 주거 레이더",
+    },
+    "chungyak_market_observations": {
+        "bot_id": "chungyak_bot",
+        "db_file": "chungyak_brief.sqlite3",
+        "admin_api": ["GET /api/chungyak/watch-observations"],
+        "db_reader": "MarketBriefDatabase.list_chungyak_watch_observations",
+        "description": "청약봇 주거 레이더 매매 실거래 관측 SSOT(source_row_key · ACTIVE/REVOKED 공식 해제만) — 청약 알림 현황 > 주거 레이더",
+    },
+    "chungyak_watch_events": {
+        "bot_id": "chungyak_bot",
+        "db_file": "chungyak_brief.sqlite3",
+        "admin_api": ["GET /api/chungyak/watch-events"],
+        "db_reader": "MarketBriefDatabase.list_chungyak_watch_events",
+        "description": "청약봇 주거 레이더 이벤트(BUDGET_BELOW/NEW_HIGH/SHARP_DROP · FRESH 전용 · 멱등키 · QUEUED_MORNING/WINDOW_MISSED) — 청약 알림 현황 > 주거 레이더",
+    },
+    "chungyak_watch_deliveries": {
+        "bot_id": "chungyak_bot",
+        "db_file": "chungyak_brief.sqlite3",
+        "admin_api": ["GET /api/chungyak/watch-deliveries"],
+        "db_reader": "MarketBriefDatabase.list_chungyak_watch_deliveries",
+        "description": "청약봇 주거 레이더 발송 원장(하루 3슬롯 quota · SENT/UNKNOWN/FAILED, chungyak_deliveries와 분리) — 청약 알림 현황 > 주거 레이더",
+    },
+    "chungyak_market_collection_runs": {
+        "bot_id": "chungyak_bot",
+        "db_file": "chungyak_brief.sqlite3",
+        "admin_api": ["GET /api/chungyak/watch-health"],
+        "db_reader": "MarketBriefDatabase.get_chungyak_watch_health",
+        "description": "청약봇 주거 레이더 수집 배치 manifest(RUNNING/FRESH/STALE/UNAVAILABLE/ERROR · 초기백필) — 청약 알림 현황 > 주거 레이더 상태",
     },
     # --- SilverCare (sidecar `silver_care.sqlite3`, read-only aggregate from Admin) -------------------
     "silver_benefits": {

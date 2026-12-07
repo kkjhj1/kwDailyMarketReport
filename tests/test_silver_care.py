@@ -9,6 +9,7 @@ from datetime import date
 
 import pytest
 
+from market_brief.channels.tg_ui_style import NAV_SETTINGS
 from silver_care.channels.telegram import (
     SafeTelegramDispatcher,
     SilverTelegramChannel,
@@ -845,7 +846,7 @@ class TestAgeQuickStart:
         assert (p.alias, p.birth_year, p.sido_code) == ("", 1958, "ALL") and p.is_age_only
         datas = _all_callbacks(ch.calls[-1][3])
         assert cb("prx", p.id, 13) in datas and cb("m") in datas
-        assert "🔄 연령대 다시 선택" in json.dumps(ch.calls[-1][3], ensure_ascii=False)
+        assert NAV_SETTINGS in json.dumps(ch.calls[-1][3], ensure_ascii=False)
         _tap(bot, cb("age", 65))  # second tap reuses the same profile
         assert len(db.list_parents(7)) == 1
 

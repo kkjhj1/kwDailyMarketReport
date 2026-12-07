@@ -1955,6 +1955,41 @@ def create_admin_app(
         verify_admin_token(request)
         return db.get_chungyak_market_health()
 
+    # Chungyak 주거 통합 레이더 V1: GET-only read-only sidecar readers (no edit / resend / lease-release API in V1).
+    def _watch_filter(value: str, allowed: tuple[str, ...], name: str) -> str:
+        norm = (value or "").strip().upper()
+        if norm and norm not in allowed:
+            raise HTTPException(status_code=400, detail=f"{name}는 {', '.join(allowed)} 중 하나여야 합니다.")
+        return norm
+
+    @app.get("/api/chungyak/watch-rules")
+    def list_chungyak_watch_rules_api(request: Request, limit: int = 100):
+        verify_admin_token(request)
+        return db.list_chungyak_watch_rules(limit=max(1, min(int(limit), 500)))
+
+    @app.get("/api/chungyak/watch-observations")
+    def list_chungyak_watch_observations_api(request: Request, status: str = "", limit: int = 100):
+        verify_admin_token(request)
+        st = _watch_filter(status, MarketBriefDatabase.CHUNGYAK_WATCH_OBS_STATUSES, "status")
+        return db.list_chungyak_watch_observations(limit=max(1, min(int(limit), 500)), status=st)
+
+    @app.get("/api/chungyak/watch-events")
+    def list_chungyak_watch_events_api(request: Request, state: str = "", limit: int = 100):
+        verify_admin_token(request)
+        st = _watch_filter(state, MarketBriefDatabase.CHUNGYAK_WATCH_EVENT_STATES, "state")
+        return db.list_chungyak_watch_events(limit=max(1, min(int(limit), 500)), state=st)
+
+    @app.get("/api/chungyak/watch-deliveries")
+    def list_chungyak_watch_deliveries_api(request: Request, status: str = "", limit: int = 100):
+        verify_admin_token(request)
+        st = _watch_filter(status, MarketBriefDatabase.CHUNGYAK_WATCH_DELIVERY_STATUSES, "status")
+        return db.list_chungyak_watch_deliveries(limit=max(1, min(int(limit), 500)), status=st)
+
+    @app.get("/api/chungyak/watch-health")
+    def get_chungyak_watch_health_api(request: Request, limit: int = 20):
+        verify_admin_token(request)
+        return db.get_chungyak_watch_health(limit=max(1, min(int(limit), 100)))
+
     # 👵 SilverCare (sidecar silver_care.sqlite3; read-only aggregate, no chat ids). Missing DB -> zero counts.
     @app.get("/api/platform/silver/overview")
     def get_silver_overview_api(request: Request, limit: int = 10):

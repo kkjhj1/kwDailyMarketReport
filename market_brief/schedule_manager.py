@@ -284,6 +284,27 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         days_mode="DAILY",
         max_daily_runs=1,
     ),
+    "chungyak_watch_collect": TaskSpec(
+        task_id="chungyak_watch_collect",
+        bot_id="chungyak_bot",
+        label="주거 레이더 실거래 수집",
+        description="매일 07:35 관심 단지·지역 매매 실거래를 수집·판정합니다 (발송 없음, FRESH 배치만 이벤트 생성).",
+        priority=14,
+        default_times=("07:35",),
+        days_mode="DAILY",
+        max_daily_runs=4,
+    ),
+    "chungyak_watch_dispatch": TaskSpec(
+        task_id="chungyak_watch_dispatch",
+        bot_id="chungyak_bot",
+        label="주거 레이더 알림 발송",
+        description="08:00~08:15 윈도우 내 예산 이하·신고가·급락 알림을 1인 하루 3건까지 발송합니다 "
+                    "(윈도우 밖 보상 발송 금지).",
+        priority=15,
+        default_times=("08:05",),
+        days_mode="DAILY",
+        max_daily_runs=1,
+    ),
 }
 
 

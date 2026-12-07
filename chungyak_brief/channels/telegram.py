@@ -322,6 +322,92 @@ def split_blocks(
     return out
 
 
+# ---------------------------------------------------------------------------------------------------------
+# V2: 실거래가 요약 (`cy:mk:<idx>`) / LH 관련 공고 (`cy:lh:<idx>`). Summary only (counts · medians · 기준일);
+# raw trade lists / XML stay out of Telegram. STALE is labelled "캐시 자료", never "최신".
+# ---------------------------------------------------------------------------------------------------------
+_RATIO_REASON_LABELS = {
+    "AREA_NOT_MATCHED": "면적 기준 불일치",
+    "INSUFFICIENT_SAMPLE": "표본 부족",
+    "NO_DATA": "거래 없음",
+    "UNAVAILABLE": "자료 없음",
+}
+_AREA_MATCH_LABELS = {
+    "MATCHED": "전용 {lo}~{hi}㎡ (±5㎡) 기준",
+    "UNFILTERED_MISSING_NOTICE_AREA": "공고 면적 미상 · 지역 전체(면적 무관)",
+    "UNKNOWN": "면적 기준 미확인 · 지역 전체(면적 무관)",
+    "INCOMPATIBLE_BASIS": "공급면적 공고 · 전용면적 통계 미산출",
+}
+
+
+def _count(value: Optional[int]) -> str:
+    return "-" if value is None else str(int(value))
+
+
+def render_market_block(house_name: str, stats: Any, *, region_label: str = "") -> str:
+    """[TG-01] single block, always within limits; every dynamic string escaped."""
+    from chungyak_brief.market_data import format_manwon, freshness_label
+
+    lines = [f"📈 <b>{esc(_clip(house_name, 30))}</b> 실거래 요약"]
+    where = region_label or (stats.lawd_cd or "")
+    lines.append(f"📍 {esc(_clip(where, 24))} · 최근 {esc(stats.window_months)}개월")
+    if stats.freshness == "UNAVAILABLE":
+        reason = _clip(stats.stale_reason or "자료 없음", 30)
+        lines.append(f"⚠️ 실거래 자료를 불러오지 못했어요 <i>({esc(reason)})</i>")
+        return "\n".join(lines)
+    if stats.area_match_status == "INCOMPATIBLE_BASIS":
+        lines.append("📐 " + esc(_AREA_MATCH_LABELS["INCOMPATIBLE_BASIS"]))
+        lines.append(f"🗓 {esc(freshness_label(stats))}")
+        return "\n".join(lines)
+    trade = format_manwon(stats.trade_median_manwon)
+    span = ""
+    if stats.trade_min_manwon is not None and stats.trade_max_manwon is not None:
+        span = f" ({esc(format_manwon(stats.trade_min_manwon))}~{esc(format_manwon(stats.trade_max_manwon))})"
+    lines.append(f"🏷 매매 {_count(stats.trade_count)}건" + (f" · 중앙 <b>{esc(trade)}</b>{span}" if trade else ""))
+    jeonse = format_manwon(stats.jeonse_median_manwon)
+    lines.append(f"🔑 전세 {_count(stats.jeonse_count)}건" + (f" · 중앙 <b>{esc(jeonse)}</b>" if jeonse else ""))
+    if stats.wolse_count:
+        lines.append(
+            f"💸 월세 {_count(stats.wolse_count)}건 · 보증금 {esc(format_manwon(stats.wolse_deposit_median_manwon))}"
+            f" / 월 {esc(format_manwon(stats.wolse_rent_median_manwon))}"
+        )
+    if stats.ratio_status == "COMPUTED" and stats.jeonse_ratio_pct is not None:
+        lines.append(f"📊 전세가율 <b>{esc(decimal_text(stats.jeonse_ratio_pct))}%</b>")
+    else:
+        lines.append(f"📊 전세가율 미산출 <i>({esc(_RATIO_REASON_LABELS.get(stats.ratio_status, '자료 없음'))})</i>")
+    area_tpl = _AREA_MATCH_LABELS.get(stats.area_match_status, _AREA_MATCH_LABELS["UNKNOWN"])
+    lo = decimal_text(stats.area_min_m2 if stats.area_min_m2 is not None else stats.area_max_m2) or "?"
+    hi = decimal_text(stats.area_max_m2 if stats.area_max_m2 is not None else stats.area_min_m2) or "?"
+    lines.append("📐 " + esc(area_tpl.format(lo=lo, hi=hi)))
+    lines.append(f"🗓 {esc(freshness_label(stats))}")
+    block = "\n".join(lines)
+    return block if within_limits(block) else _plain_compact(block, 600)
+
+
+def render_lh_sources_block(house_name: str, sources: list[dict[str, Any]], *, max_items: int = 5) -> str:
+    """LH 관련 공고 (canonical project 로 묶인 원천). program_type label preserved; https links only."""
+    from chungyak_brief.lh_collector import PROGRAM_TYPE_LABELS
+
+    lines = [f"🏛 <b>{esc(_clip(house_name, 30))}</b> LH 관련 공고 {len(sources)}건"]
+    for src in sources[:max_items]:
+        label = PROGRAM_TYPE_LABELS.get(str(src.get("program_type") or ""), "기타")
+        end = str(src.get("receipt_end") or "")
+        end_txt = end[5:].replace("-", ".") if len(end) >= 10 else "미정"
+        status = _clip(src.get("status_text") or "", 10)
+        lines.append(
+            f"• <b>{esc(label)}</b> {esc(_clip(src.get('title') or '', 36))}"
+            + (f" · {esc(status)}" if status else "") + f" · 마감 {esc(end_txt)}"
+        )
+        link = _safe_link(str(src.get("detail_url") or ""))
+        if link:
+            lines.append(f'  🔗 <a href="{esc(link)}">LH 청약센터 공고</a>')
+    if len(sources) > max_items:
+        lines.append(f"<i>외 {len(sources) - max_items}건</i>")
+    lines.append("<i>ℹ️ LH 공고는 조회 전용이며 알림은 별도 활성화 전까지 발송되지 않아요.</i>")
+    block = "\n".join(lines)
+    return block if within_limits(block) else _plain_compact(block, 600)
+
+
 class ChungyakTelegramChannel:
     def __init__(
         self,

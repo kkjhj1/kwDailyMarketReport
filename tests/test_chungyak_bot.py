@@ -1799,7 +1799,7 @@ class CalendarBotTests(unittest.TestCase):
         return [n.notice_key for n in items]
 
     def walk_pages(self, week: str = "0", filt: str = "a", kind: str = "r") -> list[dict]:
-        """Follow `다음 ▶` from page 0 until it disappears; returns every page view."""
+        """Follow `▶ 다음` (NAV_NEXT) from page 0 until it disappears; returns every page view."""
         views: list[dict] = []
         data: str | None = f"cy:cal:{week}:{filt}:{kind}:0"
         while data is not None:
@@ -1807,7 +1807,7 @@ class CalendarBotTests(unittest.TestCase):
             self.cb(data)
             view = self.last_view()
             views.append(view)
-            nxt = [b for row in view["reply_markup"]["inline_keyboard"] for b in row if b.get("text") == "다음 ▶"]
+            nxt = [b for row in view["reply_markup"]["inline_keyboard"] for b in row if b.get("text") == "▶ 다음"]
             data = nxt[0]["callback_data"] if nxt else None
         return views
 
@@ -1982,7 +1982,7 @@ class CalendarBotTests(unittest.TestCase):
             self.assertNotIn("&<>", text)
             texts = [b.get("text") for row in kb["inline_keyboard"] for b in row]
             self.assertEqual("◀ 이전" in texts, idx > 0)
-            self.assertEqual("다음 ▶" in texts, idx < total_pages - 1)
+            self.assertEqual("▶ 다음" in texts, idx < total_pages - 1)
             if idx > 0:
                 self.assertIn(f"cy:cal:0:a:r:{idx - 1}", self.datas(kb))
             self.assert_all_callbacks_ok(kb)
@@ -2022,7 +2022,7 @@ class CalendarBotTests(unittest.TestCase):
                 self.assertIn("📄 1/1페이지 · 총 0건", text)
                 texts = [b.get("text") for row in kb["inline_keyboard"] for b in row]
                 self.assertNotIn("◀ 이전", texts)
-                self.assertNotIn("다음 ▶", texts)
+                self.assertNotIn("▶ 다음", texts)
 
     def test_xss_escaped_in_name_region_and_type(self):
         self.db.upsert_notice(make_notice("Z", house_name=XSS, region_sido=XSS, region_sigungu=None,
@@ -2923,7 +2923,7 @@ class SlimListPaginationTests(unittest.TestCase):
         last = self.last_view()
         self.assertIn("3/3쪽", last["text"])
         self.assertEqual(last["text"].count("🏢 "), 1)
-        self.assertNotIn("다음 ▶", self.texts(last["reply_markup"]))
+        self.assertNotIn("▶ 다음", self.texts(last["reply_markup"]))
         for legacy in ("cy:list", "cy:list:abc", "cy:list:-1", "cy:list:99999"):
             with self.subTest(data=legacy):
                 self.cb(legacy)

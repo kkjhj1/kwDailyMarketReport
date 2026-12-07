@@ -4,7 +4,7 @@ Two top tabs:
 - `📋 청약 물건` (`listings`):
   `fetch('/api/chungyak/listings?status=..[&region=..|&regions=a,b][&notice_type=..][&max_price=..]')` -> clean cards
   (server-computed D-day badge, 🔒 규제 / 🏗 입주예정월 tags, 단지명, 지역·세대수, 접수기간·발표일, 최저분양가·면적,
-  경쟁률, 청약홈 링크). The page URL's `?region=` / `?regions=` / `?max_price=` (personalized link from the bot's
+  경쟁률, 청약홈 링크, V2 `market` 실거래 요약 row when the server attached one). The page URL's `?region=` / `?regions=` / `?max_price=` (personalized link from the bot's
   `🌐 웹에서 크게 보기`) pre-select the 지역 / 예산 filters (string compare only, never numeric parsing).
   With a 예산 set, 분양가 미공개 notices are hidden unless `가격 미공개 포함` (`include_unknown_price=true`, synced to
   the page URL) is checked; the checkbox is disabled/dimmed while 예산 is `전체`.
@@ -84,6 +84,7 @@ button:focus-visible,a.btn:focus-visible,select:focus-visible{outline:3px solid 
   border-bottom:1px dashed #eaecf0;min-width:0}
 .rows li:last-child{border-bottom:0}
 .rows .k{color:#667085}
+.mk-note{display:block;font-size:12px;color:#667085;min-width:0}
 .card a.btn{display:flex;align-items:center;justify-content:center;margin-top:8px;text-decoration:none;
   color:#1570ef;font-weight:600;width:100%}
 .mbar{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr) minmax(0,auto);align-items:center;gap:8px;
@@ -205,7 +206,19 @@ _JS = r"""
     }
     if (money.length) out += row('분양', money.join(' · '));
     if (it.cmpet_summary) out += row('경쟁률', '📊 <b>' + esc(it.cmpet_summary) + '</b>');
+    out += marketRow(it.market);
     return out + '</ul>' + linkBtn(it.homepage_url) + '</article>';
+  }
+  // V2 실거래 요약: server-formatted text only (never re-parsed); STALE shows the server's '캐시 자료' label;
+  // 전세가율 is present only when the server computed it (NULL != 0).
+  function marketRow(m) {
+    if (!m || typeof m !== 'object' || m.freshness === 'UNAVAILABLE') return '';
+    var parts = [];
+    if (m.trade_median_text) parts.push('매매 중앙 <b>' + esc(m.trade_median_text) + '</b> (' + esc(m.trade_count) + '건)');
+    if (m.jeonse_median_text) parts.push('전세 중앙 <b>' + esc(m.jeonse_median_text) + '</b>');
+    if (m.jeonse_ratio_pct) parts.push('전세가율 ' + esc(m.jeonse_ratio_pct) + '%');
+    if (!parts.length) parts.push('최근 거래 없음');
+    return row('실거래', '📈 ' + parts.join(' · ') + '<span class="mk-note">' + esc(m.freshness_label || '') + '</span>');
   }
   // 관심지역 2곳 이상은 하나의 콤마 결합 option 값으로 유지한다 (서버 region 값에는 콤마가 없다).
   function regionLabel(v) {

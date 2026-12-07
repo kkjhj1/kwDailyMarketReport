@@ -3134,6 +3134,142 @@ class MarketBriefDatabase:
             conn.close()
         return out
 
+    # -------------------------------------------------------------------------
+    # Chungyak 주거 통합 레이더 V1 (read-only sidecar; missing DB / table -> [] / empty; chat_id masked; no float)
+    # -------------------------------------------------------------------------
+    CHUNGYAK_WATCH_EVENT_STATES = (
+        "DETECTED", "QUEUED_MORNING", "PENDING", "SENT", "UNKNOWN", "FAILED", "WINDOW_MISSED",
+        "SUPPRESSED_QUOTA", "SUPPRESSED_REVOKED", "SUPPRESSED_RULE",
+    )
+    CHUNGYAK_WATCH_DELIVERY_STATUSES = ("PENDING", "SENT", "UNKNOWN", "FAILED")
+    CHUNGYAK_WATCH_OBS_STATUSES = ("ACTIVE", "REVOKED")
+
+    def list_chungyak_watch_rules(self, limit: int = 100) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit or 100), 500))
+        rows = self._chungyak_query(
+            "chungyak_watch_rules",
+            "SELECT * FROM chungyak_watch_rules ORDER BY is_active DESC, updated_at DESC, rule_id DESC LIMIT ?",
+            (limit,),
+        )
+        return [{
+            "rule_id": r.get("rule_id"),
+            "chat_id_masked": self._mask_chat_id(r.get("chat_id")),
+            "label": r.get("label"),
+            "target_kind": r.get("target_kind"),
+            "apt_seq": r.get("apt_seq"),
+            "apt_name": r.get("apt_name"),
+            "lawd_cd": r.get("lawd_cd"),
+            "area_min_m2": r.get("area_min_m2"),
+            "area_max_m2": r.get("area_max_m2"),
+            "area_tolerance_m2": r.get("area_tolerance_m2"),
+            "budget_manwon": r.get("budget_manwon"),
+            "notify_budget": self._chungyak_flag(r.get("notify_budget")),
+            "notify_new_high": self._chungyak_flag(r.get("notify_new_high")),
+            "notify_sharp_drop": self._chungyak_flag(r.get("notify_sharp_drop")),
+            "history_months": r.get("history_months"),
+            "rule_version": r.get("rule_version"),
+            "effective_at_utc": r.get("effective_at_utc"),
+            "backfill_policy": r.get("backfill_policy"),
+            "is_active": self._chungyak_flag(r.get("is_active")),
+            "updated_at": r.get("updated_at"),
+        } for r in rows]
+
+    def list_chungyak_watch_observations(self, limit: int = 100, status: str = "") -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit or 100), 500))
+        st = str(status or "").strip().upper()
+        if st and st not in self.CHUNGYAK_WATCH_OBS_STATUSES:
+            st = ""
+        where, params = ("WHERE status = ?", (st,)) if st else ("", ())
+        rows = self._chungyak_query(
+            "chungyak_market_observations",
+            f"SELECT * FROM chungyak_market_observations {where} ORDER BY observation_id DESC LIMIT ?",
+            (*params, limit),
+        )
+        keys = ("observation_id", "provider", "apt_seq", "apt_name", "lawd_cd", "umd_name", "floor", "deal_date",
+                "area_m2", "amount_manwon", "status", "first_observed_at_utc", "last_observed_at_utc",
+                "first_batch_id", "revoked_at_utc", "revocation_source_key")
+        return [{k: r.get(k) for k in keys} for r in rows]
+
+    def list_chungyak_watch_events(self, limit: int = 100, state: str = "") -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit or 100), 500))
+        st = str(state or "").strip().upper()
+        if st and st not in self.CHUNGYAK_WATCH_EVENT_STATES:
+            st = ""
+        where, params = ("WHERE state = ?", (st,)) if st else ("", ())
+        rows = self._chungyak_query(
+            "chungyak_watch_events",
+            f"SELECT * FROM chungyak_watch_events {where} ORDER BY event_id DESC LIMIT ?",
+            (*params, limit),
+        )
+        keys = ("event_id", "rule_id", "rule_version", "observation_id", "event_type", "state", "idempotency_key",
+                "collection_batch_id", "source_freshness", "source_as_of_kst", "metric_value", "baseline_value",
+                "delta_value", "delta_pct", "sample_count", "scheduled_at_kst", "detected_at_utc", "updated_at")
+        return [{**{k: r.get(k) for k in keys}, "chat_id_masked": self._mask_chat_id(r.get("chat_id"))}
+                for r in rows]
+
+    def list_chungyak_watch_deliveries(self, limit: int = 100, status: str = "") -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit or 100), 500))
+        st = str(status or "").strip().upper()
+        if st and st not in self.CHUNGYAK_WATCH_DELIVERY_STATUSES:
+            st = ""
+        where, params = ("WHERE status = ?", (st,)) if st else ("", ())
+        rows = self._chungyak_query(
+            "chungyak_watch_deliveries",
+            f"SELECT * FROM chungyak_watch_deliveries {where} ORDER BY created_at_utc DESC, delivery_key LIMIT ?",
+            (*params, limit),
+        )
+        keys = ("delivery_key", "event_id", "rule_id", "channel_type", "quota_date_kst", "quota_slot", "status",
+                "attempt_no", "provider_msg_id", "scheduled_at_kst", "trigger_context", "error_detail",
+                "created_at_utc", "updated_at_utc")
+        return [{**{k: r.get(k) for k in keys}, "chat_id_masked": self._mask_chat_id(r.get("chat_id"))}
+                for r in rows]
+
+    def get_chungyak_watch_health(self, limit: int = 20) -> dict[str, Any]:
+        """Collection run manifest + aggregate counts (FRESH 상태 / 관측 / 이벤트 / 오늘 quota). Read-only."""
+        limit = max(1, min(int(limit or 20), 100))
+        empty: dict[str, Any] = {"runs": [], "run_status": {}, "observations": {}, "events": {}, "deliveries": {},
+                                 "rules": {"active": 0, "total": 0}, "quota_today": {"date": None, "used": 0,
+                                                                                    "chats": 0}}
+        conn = self._open_readonly_sidecar(self.CHUNGYAK_DB_FILE)
+        if conn is None:
+            return empty
+        today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()  # KST (fixed +09:00)
+        out: dict[str, Any] = {k: (dict(v) if isinstance(v, dict) else list(v)) for k, v in empty.items()}
+        out["quota_today"]["date"] = today
+        try:
+            if self._table_exists(conn, "chungyak_market_collection_runs"):
+                out["runs"] = [dict(r) for r in conn.execute(
+                    "SELECT batch_id, scope_key, status, months, required_pages, successful_pages, row_count, "
+                    "new_observations, revoked_observations, events_created, initial_backfill, as_of_kst, "
+                    "trigger_context, started_at_utc, finished_at_utc, error_detail "
+                    "FROM chungyak_market_collection_runs ORDER BY started_at_utc DESC, batch_id LIMIT ?", (limit,)
+                ).fetchall()]
+                out["run_status"] = {str(r[0]): int(r[1]) for r in conn.execute(
+                    "SELECT status, COUNT(*) FROM chungyak_market_collection_runs GROUP BY status").fetchall()}
+            if self._table_exists(conn, "chungyak_market_observations"):
+                out["observations"] = {str(r[0]): int(r[1]) for r in conn.execute(
+                    "SELECT status, COUNT(*) FROM chungyak_market_observations GROUP BY status").fetchall()}
+            if self._table_exists(conn, "chungyak_watch_events"):
+                out["events"] = {str(r[0]): int(r[1]) for r in conn.execute(
+                    "SELECT state, COUNT(*) FROM chungyak_watch_events GROUP BY state").fetchall()}
+            if self._table_exists(conn, "chungyak_watch_deliveries"):
+                out["deliveries"] = {str(r[0]): int(r[1]) for r in conn.execute(
+                    "SELECT status, COUNT(*) FROM chungyak_watch_deliveries GROUP BY status").fetchall()}
+                row = conn.execute(
+                    "SELECT COUNT(*), COUNT(DISTINCT chat_id) FROM chungyak_watch_deliveries WHERE quota_date_kst = ?",
+                    (today,),
+                ).fetchone()
+                out["quota_today"].update(used=int(row[0]), chats=int(row[1]))
+            if self._table_exists(conn, "chungyak_watch_rules"):
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(is_active = 1), 0), COUNT(*) FROM chungyak_watch_rules").fetchone()
+                out["rules"] = {"active": int(row[0]), "total": int(row[1])}
+        except sqlite3.Error:
+            return empty
+        finally:
+            conn.close()
+        return out
+
     @staticmethod
     def _fmt_krw(value: Any) -> str | None:
         if value is None or isinstance(value, bool):

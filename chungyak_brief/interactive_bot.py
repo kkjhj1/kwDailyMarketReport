@@ -34,10 +34,27 @@ from chungyak_brief.channels.telegram import (
     callback_ok,
     esc,
     measure_message,
+    render_lh_sources_block,
+    render_market_block,
     render_notice_block,
     split_blocks,
 )
+from market_brief.channels.tg_ui_style import (
+    NAV_BACK,
+    NAV_DELETE,
+    NAV_HOME,
+    NAV_LIST,
+    NAV_NEXT,
+    NAV_REFRESH,
+    tg_btn,
+    tg_confirm_row,
+    tg_fit_rows,
+    tg_footer,
+    tg_pager,
+    tg_url_btn,
+)
 from chungyak_brief.channels.telegram_limiter import SafeTelegramDispatcher, TelegramRateLimiter
+from chungyak_brief.channels.watch_telegram import COMMANDS_RADAR, WatchRadarUI
 from chungyak_brief.eligibility import EligibilityEngine, should_notify
 from chungyak_brief.models import (
     _SIDO_ALIASES,
@@ -63,6 +80,7 @@ from chungyak_brief.models import (
     to_decimal,
 )
 from chungyak_brief.storage.db import ChungyakDatabase, SubscriptionGateBlocked
+from chungyak_brief.watch_radar import WatchRadar
 
 logger = logging.getLogger(__name__)
 
@@ -437,12 +455,12 @@ class ChungyakAlertService:
 
     def _keyboard(self, profile: Optional[UserProfile] = None) -> dict[str, Any]:
         rows: list[list[dict[str, Any]]] = [[
-            {"text": "⚙️ 내 조건", "callback_data": "cy:home"},
-            {"text": "📋 진행중 공고", "callback_data": "cy:list"},
+            _btn("⚙️ 내 조건", "cy:home"),
+            _btn("📋 진행중 공고", "cy:list"),
         ]]
         web = portal_web_url(profile)
         if web:
-            rows.append([{"text": "🌐 웹에서 크게 보기", "url": web}])
+            rows.append([tg_url_btn("🌐 웹에서 크게 보기", web)])
         return {"inline_keyboard": rows}
 
     def _send_bundle(
@@ -633,6 +651,7 @@ HELP_TEXT = (
     "📋 /today — 오늘 진행중 공고\n"
     "📅 /cal — 청약 캘린더 (접수·마감·발표)\n"
     "🔔 /settings — 알림 설정\n"
+    "🛰 /radar — 주거 레이더: 관심 단지·지역 실거래 (예산 이하·신고가·급락, 하루 3건)\n"
     "🌙 22:00~07:30 맞춤 알림은 08:00에 모아 보내요.\n"
     + DISCLAIMER
 )
@@ -645,6 +664,7 @@ COMMANDS_REGULAR = ("/regular", "/정기")
 COMMANDS_CAL = ("/cal", "/일정", "/캘린더")
 COMMANDS_ALL = (
     COMMANDS_HOME + COMMANDS_TODAY + COMMANDS_REGULAR + COMMANDS_CAL + ("/settings", "/설정", "/help", "/도움말")
+    + COMMANDS_RADAR
 )
 
 # ---------------------------------------------------------------------------------------------------------
@@ -735,9 +755,16 @@ def _cal_day_label(d: date) -> str:
 
 
 def _btn(text: str, data: str) -> dict[str, str]:
+    """Thin adapter: keep the chungyak ASCII guard, then build via the shared ``tg_btn``."""
     if not callback_ok(data):
         raise ValueError(f"callback_data must be ASCII <= 64 bytes: {data!r}")
-    return {"text": text, "callback_data": data}
+    return tg_btn(text, data)
+
+
+def _edge_pager(callback_prefix: str, page: int, total_pages: int) -> list[dict[str, str]]:
+    """``tg_pager`` projection with only the ◀/▶ edge buttons (drops the current-page button)."""
+    current = f"{callback_prefix}:{min(max(0, int(page)), max(1, int(total_pages)) - 1)}"
+    return [b for b in tg_pager(callback_prefix, page, total_pages) if b["callback_data"] != current]
 
 
 def _yn(value: Optional[bool], yes: str = "예", no: str = "아니오") -> str:
@@ -754,6 +781,7 @@ class ChungyakInteractiveBot:
         include_samples: bool = False,
         today_provider: Optional[Callable[[], date]] = None,
         draft_clock: Optional[Callable[[], float]] = None,
+        watch_ui: Optional[WatchRadarUI] = None,
     ) -> None:
         self.db = db
         self.channel = channel
@@ -762,6 +790,8 @@ class ChungyakInteractiveBot:
         self.include_samples = include_samples
         self.today_provider = today_provider or (lambda: to_kst().date())
         self.draft_clock = draft_clock or _time.monotonic
+        # 주거 레이더 sub-tab (`/radar`, `cy:wr:*`): UI only, never fetches or sends from the interactive path.
+        self.watch_ui = watch_ui or WatchRadarUI(WatchRadar(db))
 
     # ------------------------------------------------------------------ routing
     def handle_update(self, update: dict[str, Any]) -> Optional[str]:
@@ -805,6 +835,8 @@ class ChungyakInteractiveBot:
             html_text, markup = self.render_calendar(self.db.get_profile(chat_id) or UserProfile(chat_id=chat_id))
         elif cmd in ("/settings", "/설정"):
             html_text, markup = self.render_settings(self.db.ensure_profile(chat_id))
+        elif cmd in COMMANDS_RADAR:
+            html_text, markup = self.watch_ui.handle_command(chat_id, text)
         elif cmd in ("/help", "/도움말"):
             html_text, markup = HELP_TEXT, {"inline_keyboard": [[_btn("⚙️ 내 조건", "cy:home")]]}
         else:
@@ -987,6 +1019,9 @@ class ChungyakInteractiveBot:
         elif action == "card":
             idx = self._ranged_int_or_none(arg, 0, 10 ** LIST_PAGE_MAX_DIGITS - 1) or 0
             view = self.render_card(profile, idx)
+        elif action in ("mk", "lh"):
+            idx = self._ranged_int_or_none(arg, 0, 10 ** LIST_PAGE_MAX_DIGITS - 1) or 0
+            view = self.render_card_extra(profile, idx, action)
         elif action == "cal":
             week = arg if arg in CAL_WEEKS else "0"
             filt = parts[3] if len(parts) > 3 and parts[3] in CAL_FILTERS else "a"
@@ -998,6 +1033,8 @@ class ChungyakInteractiveBot:
             view = self.render_calendar(profile, week, filt, kind, page)
         elif action == "set":
             view = self.render_settings(profile)
+        elif action == "wr":
+            view = self.watch_ui.handle_callback(chat_id, parts[2:])  # ownership checked per chat in the DB
         elif action == "regv":
             view = self.render_regular(profile)
         elif action == "reg":
@@ -1014,7 +1051,7 @@ class ChungyakInteractiveBot:
                 # [TG-04] In-place 2-step confirm before cancelling the regular digest (구독 해지류).
                 view = (
                     "⚠️ <b>08:00 정기 다이제스트를 끌까요?</b>\n맞춤 조건 알림은 그대로 유지됩니다.",
-                    {"inline_keyboard": [[_btn("✅ 끄기", "cy:reg:offok"), _btn("↩️ 취소", "cy:set")]]},
+                    {"inline_keyboard": [tg_confirm_row("cy:reg:offok", "cy:set")]},
                 )
         elif action == "alert":
             profile = self.db.update_profile(chat_id, custom_alert_enabled=(arg == "on"))
@@ -1036,7 +1073,7 @@ class ChungyakInteractiveBot:
                 view = (
                     "⚠️ <b>내 맞춤 조건을 모두 삭제할까요?</b>\n"
                     "🎯 맞춤알림 자격 정보만 지워지고, 📰 정기알림 설정은 그대로 유지됩니다.",
-                    {"inline_keyboard": [[_btn("✅ 삭제", "cy:reset:do"), _btn("↩️ 취소", "cy:custom")]]},
+                    {"inline_keyboard": [tg_confirm_row("cy:reset:do", "cy:custom", confirm_label=NAV_DELETE)]},
                 )
         if view is None:
             view = self.render_home(profile)
@@ -1174,7 +1211,7 @@ class ChungyakInteractiveBot:
         kb = [
             [_btn("⚡ 30초 설정", "cy:wiz:1"), _btn("🎯 원클릭 프리셋", "cy:pre:menu")],
             [_btn("⚙️ 상세 조건", "cy:adv"), _btn("📋 맞춤 공고", "cy:list")],
-            [_btn("🏠 홈", "cy:home")],
+            *tg_footer(home_callback="cy:home"),
         ]
         return "\n".join(lines), {"inline_keyboard": kb}
 
@@ -1197,7 +1234,7 @@ class ChungyakInteractiveBot:
             [_btn("📆 통장기간", "cy:ask:acct"), _btn("💵 예치금", "cy:ask:dep")],
             [_btn("🧾 납입횟수", "cy:ask:pay"), _btn("💰 예산", "cy:ask:price")],
             [_btn("🎁 특별공급", "cy:ask:sp"), _btn("🗺 관심지역", "cy:ask:rg")],
-            [_btn("⬅️ 맞춤알림", "cy:custom")],
+            [_btn(NAV_BACK, "cy:custom")],
         ]
         return "\n".join(lines), {"inline_keyboard": kb}
 
@@ -1205,7 +1242,7 @@ class ChungyakInteractiveBot:
         lines = ["🎯 <b>원클릭 프리셋</b> · 기존 조건은 지우지 않고 더해요"]
         lines += [f"{esc(label)} — {esc(desc)}" for label, desc in PRESETS.values()]
         kb = [[_btn(label, f"cy:pre:{key}")] for key, (label, _desc) in PRESETS.items()]
-        kb.append([_btn("⬅️ 맞춤알림", "cy:custom")])
+        kb.append([_btn(NAV_BACK, "cy:custom")])
         return "\n".join(lines), {"inline_keyboard": kb}
 
     def render_wizard(self, profile: UserProfile, step: str) -> tuple[str, dict[str, Any]]:
@@ -1213,22 +1250,21 @@ class ChungyakInteractiveBot:
         if step == "2":
             cur = "제한없음" if profile.max_price_eok is None else decimal_text(profile.max_price_eok) + "억"
             opts = PRICE_CHOICES + [("제한없음", "U")]
-            rows = [[_btn(label, f"cy:w2:{val}") for label, val in opts[i:i + 3]] for i in range(0, len(opts), 3)]
-            rows.append([_btn("⬅️ 이전", "cy:wiz:1"), _btn("다음 →", "cy:wiz:3")])
+            rows = tg_fit_rows([_btn(label, f"cy:w2:{val}") for label, val in opts], cols=3)
+            rows.append([_btn(NAV_BACK, "cy:wiz:1"), _btn(NAV_NEXT, "cy:wiz:3")])
             return (f"⚡ <b>빠른 설정 2/3</b> · 💰 최대 분양가 예산\n지금: <b>{esc(cur)}</b> · 누르면 다음 단계로 넘어가요.",
                     {"inline_keyboard": rows})
         if step == "3":
-            rows = [[_btn(name, f"cy:w3:{code}") for code, name in codes[i:i + 4]] for i in range(0, len(codes), 4)]
-            rows.append([_btn("❔ 모름", "cy:w3:U"), _btn("⬅️ 이전", "cy:wiz:2")])
+            rows = tg_fit_rows([_btn(name, f"cy:w3:{code}") for code, name in codes], cols=4)
+            rows.append([_btn("❔ 모름", "cy:w3:U"), _btn(NAV_BACK, "cy:wiz:2")])
             return ("⚡ <b>빠른 설정 3/3</b> · 📍 주민등록상 거주지\n누르면 바로 완료돼요.",
                     {"inline_keyboard": rows})
         chosen = set(profile.preferred_regions or [])
-        rows = [
-            [_btn(("✅" if name in chosen else "") + name, f"cy:w1:{code}") for code, name in codes[i:i + 4]]
-            for i in range(0, len(codes), 4)
-        ]
-        rows.append([_btn("🌏 전국", "cy:w1:X"), _btn("다음 →", "cy:wiz:2")])
-        rows.append([_btn("⬅️ 맞춤알림", "cy:custom")])
+        rows = tg_fit_rows(
+            [_btn(("✅" if name in chosen else "") + name, f"cy:w1:{code}") for code, name in codes], cols=4
+        )
+        rows.append([_btn("🌏 전국", "cy:w1:X"), _btn(NAV_NEXT, "cy:wiz:2")])
+        rows.append([_btn(NAV_BACK, "cy:custom")])
         picked = ", ".join(sorted(chosen, key=lambda s: list(SIDO_NAME_TO_CODE).index(s) if s in SIDO_NAME_TO_CODE else 99))
         return (f"⚡ <b>빠른 설정 1/3</b> · 🗺 관심 지역 (여러 개 선택)\n선택: <b>{esc(picked or '전국')}</b>",
                 {"inline_keyboard": rows})
@@ -1269,34 +1305,32 @@ class ChungyakInteractiveBot:
         if has_regular:
             lines.append("📰 <i>(정기)</i> 항목은 <b>정기알림에도 적용</b>을 눌러야 바뀌어요.")
         lines.append(f"⏳ 아직 저장 전이에요. {DRAFT_TTL_SECONDS // 60}분 안에 눌러주세요.")
-        kb = [[_btn("✅ 맞춤에 저장", f"cy:save:{nonce}"), _btn("↩️ 취소", f"cy:cancel:{nonce}")]]
+        kb = [tg_confirm_row(f"cy:save:{nonce}", f"cy:cancel:{nonce}", confirm_label="✅ 맞춤에 저장")]
         if has_regular:
             kb.insert(1, [_btn("✅ 저장 + 정기알림에도 적용", f"cy:savr:{nonce}")])
         return "\n".join(lines), {"inline_keyboard": kb}
 
     def render_question(self, profile: UserProfile, field: str) -> tuple[str, dict[str, Any]]:
-        back = [_btn("⬅️ 상세 조건", "cy:adv")]
+        back = [_btn(NAV_BACK, "cy:adv")]
         if field == "sido":
             codes = list(SIDO_CODES.items())
-            rows = [[_btn(name, f"cy:sido:{code}") for code, name in codes[i:i + 3]] for i in range(0, len(codes), 3)]
+            rows = tg_fit_rows([_btn(name, f"cy:sido:{code}") for code, name in codes], cols=3)
             rows.append([_btn("❔ 모름", "cy:sido:U")] + back)
             return "📍 <b>현재 주민등록상 거주지</b>를 골라주세요.", {"inline_keyboard": rows}
         if field == "rg":
             chosen = set(profile.preferred_regions or [])
             codes = list(SIDO_CODES.items())
-            rows = [
-                [_btn(("✅ " if name in chosen else "") + name, f"cy:rg:{code}") for code, name in codes[i:i + 3]]
-                for i in range(0, len(codes), 3)
-            ]
+            rows = tg_fit_rows(
+                [_btn(("✅ " if name in chosen else "") + name, f"cy:rg:{code}") for code, name in codes], cols=3
+            )
             rows.append([_btn("🌏 전국(해제)", "cy:rg:X")] + back)
             return "🗺 <b>관심 지역</b>을 눌러 켜고 끄세요. (미선택 = 전국)", {"inline_keyboard": rows}
         if field == "sp":
             chosen = set(profile.special_types or [])
             items = [(SPECIAL_LABELS[c], SPECIAL_CODES_REV[c]) for c in SPECIAL_SUPPLY_TYPES]
-            rows = [
-                [_btn(("✅ " if SPECIAL_CODES[k] in chosen else "") + label, f"cy:sp:{k}") for label, k in items[i:i + 2]]
-                for i in range(0, len(items), 2)
-            ]
+            rows = tg_fit_rows(
+                [_btn(("✅ " if SPECIAL_CODES[k] in chosen else "") + label, f"cy:sp:{k}") for label, k in items], cols=2
+            )
             rows.append([_btn("🚫 해당 없음", "cy:sp:X")] + back)
             return "🎁 <b>해당하는 특별공급</b>을 눌러 켜고 끄세요.", {"inline_keyboard": rows}
         if field == "atype":
@@ -1314,7 +1348,7 @@ class ChungyakInteractiveBot:
                      for b in SCORE_BANDS]
             # 360px: "10점대" (6u) fits 4 columns, "✅ 10점대" (9u) needs 3.
             band_cols = 3 if any(b["text"].startswith("✅") for b in bands) else 4
-            rows = [bands[i:i + band_cols] for i in range(0, len(bands), band_cols)]
+            rows = tg_fit_rows(bands, cols=band_cols)
             if cur is not None:
                 step_row = [
                     _btn(f"{d:+d}", f"cy:sc:{cur + d}") for d in (-5, -1, 1, 5)
@@ -1330,8 +1364,8 @@ class ChungyakInteractiveBot:
         if field == "birth":
             cur = profile.birth_year
             # 360px: "✅1990년대" = 10u, the 3-column limit (no space after the mark).
-            rows = [[_btn(("✅" if cur is not None and cur // 10 * 10 == y else "") + f"{y}년대", f"cy:by:{y}")
-                     for y in BIRTH_DECADES[i:i + 3]] for i in range(0, len(BIRTH_DECADES), 3)]
+            rows = tg_fit_rows([_btn(("✅" if cur is not None and cur // 10 * 10 == y else "") + f"{y}년대", f"cy:by:{y}")
+                                for y in BIRTH_DECADES], cols=3)
             if cur is not None:
                 step_row = [
                     _btn(f"{d:+d}", f"cy:by:{cur + d}") for d in (-5, -1, 1, 5)
@@ -1345,8 +1379,7 @@ class ChungyakInteractiveBot:
                     "연대를 고른 뒤 ± 버튼으로 맞추거나, 채팅으로 <i>1990년생</i> 이라고 보내세요.",
                     {"inline_keyboard": rows})
         if field == "ramt":
-            rows = [[_btn(label, f"cy:ram:{val}") for label, val in RAMT_CHOICES[i:i + 3]]
-                    for i in range(0, len(RAMT_CHOICES), 3)]
+            rows = tg_fit_rows([_btn(label, f"cy:ram:{val}") for label, val in RAMT_CHOICES], cols=3)
             rows.append([_btn("❔ 모름", "cy:ram:U")] + back)
             return ("🏛 <b>공공분양 납입 인정금액</b> (예치금과 별개)\n"
                     "정확한 금액은 채팅으로 <i>인정금액 1200만</i> 이라고 보내세요.", {"inline_keyboard": rows})
@@ -1362,7 +1395,7 @@ class ChungyakInteractiveBot:
         if field not in choices:
             return self.render_home(profile)
         title, prefix, opts = choices[field]
-        rows = [[_btn(label, f"cy:{prefix}:{val}") for label, val in opts[i:i + 3]] for i in range(0, len(opts), 3)]
+        rows = tg_fit_rows([_btn(label, f"cy:{prefix}:{val}") for label, val in opts], cols=3)
         unknown_label = "제한없음" if field == "price" else "❔ 모름"
         rows.append([_btn(unknown_label, f"cy:{prefix}:U")] + back)
         return title + " 를 골라주세요.", {"inline_keyboard": rows}
@@ -1385,20 +1418,14 @@ class ChungyakInteractiveBot:
         page = min(page, total_pages - 1)
         kb: list[list[dict[str, str]]] = []
         if total_pages > 1:
-            pager: list[dict[str, str]] = []
-            if page > 0:
-                pager.append(_btn("◀ 이전", f"cy:list:{page - 1}"))
-            pager.append(_btn(f"{page + 1}/{total_pages}", f"cy:list:{page}"))
-            if page < total_pages - 1:
-                pager.append(_btn("다음 ▶", f"cy:list:{page + 1}"))
-            kb.append(pager)
+            kb.append(tg_pager("cy:list", page, total_pages))
         if total:
             kb.append([_btn("🔍 1건씩 크게 보기", f"cy:card:{page * LIST_PAGE_SIZE}")])
         kb.append([_btn("📅 청약 캘린더", "cy:cal:0:m:r:0")])
         web = portal_web_url(profile)
         if web:
-            kb.append([{"text": "🌐 웹에서 크게 보기", "url": web}])
-        kb.append([_btn("🏠 홈", "cy:home"), _btn("🔄 새로고침", f"cy:list:{page}")])
+            kb.append([tg_url_btn("🌐 웹에서 크게 보기", web)])
+        kb.append([_btn(NAV_HOME, "cy:home"), _btn(NAV_REFRESH, f"cy:list:{page}")])
         markup = {"inline_keyboard": kb}
         if not total:
             return "📋 <b>진행중 공고</b>\n지금 조건에 맞는 공고가 없어요.", markup
@@ -1422,17 +1449,72 @@ class ChungyakInteractiveBot:
         block = render_notice_block(notice, result, today=self.today_provider())
         text = split_blocks(header, [block], DISCLAIMER)[0][0]
         kb: list[list[dict[str, str]]] = []
-        nav: list[dict[str, str]] = []
-        if idx > 0:
-            nav.append(_btn("◀ 이전", f"cy:card:{idx - 1}"))
-        if idx < total - 1:
-            nav.append(_btn("다음 ▶", f"cy:card:{idx + 1}"))
+        # Edge-only projection of the shared pager (no current-index button on the card view).
+        nav = _edge_pager("cy:card", idx, total)
         if nav:
             kb.append(nav)
+        # V2: 실거래가 / LH 버튼은 관련 데이터가 있을 때만 부착 (없으면 기존 키보드와 동일).
+        extra: list[dict[str, str]] = []
+        if self._market_stats(notice) is not None:
+            extra.append(_btn("📈 실거래가", f"cy:mk:{idx}"))
+        if self._lh_sources(notice):
+            extra.append(_btn("🏛 LH 공고", f"cy:lh:{idx}"))
+        if extra:
+            kb.append(extra)
         web = portal_web_url(profile)
         if web:
-            kb.append([{"text": "🌐 웹에서 크게 보기", "url": web}])
-        kb.append([_btn("📋 목록으로", f"cy:list:{idx // LIST_PAGE_SIZE}"), _btn("🏠 홈", "cy:home")])
+            kb.append([tg_url_btn("🌐 웹에서 크게 보기", web)])
+        kb.append([_btn(NAV_LIST, f"cy:list:{idx // LIST_PAGE_SIZE}"), _btn(NAV_HOME, "cy:home")])
+        return text, {"inline_keyboard": kb}
+
+    def _market_stats(self, notice: ChungyakNotice) -> Optional[Any]:
+        """Stored 실거래 stats with usable data (FRESH/STALE); None when absent / unavailable / lookup error."""
+        getter = getattr(self.db, "get_market_stats", None)
+        if getter is None:
+            return None
+        try:
+            stats = getter(notice.notice_key)
+        except Exception as exc:  # display-only enrichment must never break the card
+            logger.warning("실거래 통계 조회 실패: %s", type(exc).__name__)
+            return None
+        if stats is None or stats.freshness == "UNAVAILABLE":
+            return None
+        return stats
+
+    def _lh_sources(self, notice: ChungyakNotice) -> list[dict[str, Any]]:
+        getter = getattr(self.db, "list_related_lh_sources", None)
+        if getter is None:
+            return []
+        try:
+            return list(getter(notice.notice_key))
+        except Exception as exc:
+            logger.warning("LH 원천 조회 실패: %s", type(exc).__name__)
+            return []
+
+    def render_card_extra(self, profile: UserProfile, idx: int, kind: str) -> tuple[str, dict[str, Any]]:
+        """`cy:mk:<idx>` 실거래 요약 / `cy:lh:<idx>` LH 관련 공고 for the same `list_items` order as `cy:card`."""
+        items = self.list_items(profile)
+        if not items:
+            return self.render_list(profile, 0)
+        idx = min(max(idx, 0), len(items) - 1)
+        notice, _result = items[idx]
+        if kind == "mk":
+            stats = self._market_stats(notice)
+            if stats is None:
+                body = f"📈 <b>{esc(_clip(notice.house_name, 30))}</b>\n지금은 표시할 실거래 자료가 없어요."
+            else:
+                region = " ".join(x for x in (notice.region_sido, notice.region_sigungu) if x)
+                body = render_market_block(notice.house_name, stats, region_label=region)
+            footer = "ℹ️ 국토교통부 실거래 신고 기준 요약이며 투자 판단의 근거가 아닙니다."
+        else:
+            sources = self._lh_sources(notice)
+            if not sources:
+                body = f"🏛 <b>{esc(_clip(notice.house_name, 30))}</b>\n연결된 LH 공고가 없어요."
+            else:
+                body = render_lh_sources_block(notice.house_name, sources)
+            footer = DISCLAIMER
+        text = split_blocks(f"🔍 <b>공고 {idx + 1}/{len(items)}</b>", [body], footer)[0][0]
+        kb = [[_btn(NAV_BACK, f"cy:card:{idx}"), _btn(NAV_LIST, f"cy:list:{idx // LIST_PAGE_SIZE}")]]
         return text, {"inline_keyboard": kb}
 
     def calendar_window(self, week: str = "0") -> tuple[date, date]:
@@ -1551,12 +1633,7 @@ class ChungyakInteractiveBot:
             _btn(f"{'✅' if kind == 'w' else '·'} 🎉 당첨 발표", f"{base}:w:0"),
         ]]
         if total_pages > 1:
-            pager: list[dict[str, str]] = []
-            if page > 0:
-                pager.append(_btn("◀ 이전", f"{base}:{kind}:{page - 1}"))
-            if page < total_pages - 1:
-                pager.append(_btn("다음 ▶", f"{base}:{kind}:{page + 1}"))
-            kb.append(pager)
+            kb.append(_edge_pager(f"{base}:{kind}", page, total_pages))
         other_week = "1" if week == "0" else "0"
         other_filt = "m" if filt == "a" else "a"
         kb.append([
@@ -1565,8 +1642,8 @@ class ChungyakInteractiveBot:
         ])
         web = calendar_web_url(start.strftime("%Y-%m"))
         if web:
-            kb.append([{"text": "🌐 웹 캘린더", "url": web}])
-        kb.append([_btn("⬅️ 내 조건", "cy:home"), _btn("📋 진행중 공고", "cy:list")])
+            kb.append([tg_url_btn("🌐 웹 캘린더", web)])
+        kb.append([_btn(NAV_HOME, "cy:home"), _btn(NAV_LIST, "cy:list")])
         return text, {"inline_keyboard": kb}
 
     def render_settings(self, profile: UserProfile) -> tuple[str, dict[str, Any]]:
@@ -1588,7 +1665,7 @@ class ChungyakInteractiveBot:
             [_btn("🎯 확인필요도 받기" if strict_on else "🎯 자격확정만 받기",
                   f"cy:strict:{'off' if strict_on else 'on'}")],
             [_btn(f"🏢 오피스텔 {'제외' if ofc_on else '포함'}", f"cy:ofc:{'off' if ofc_on else 'on'}")],
-            [_btn("🧹 조건 초기화", "cy:reset:ask"), _btn("🏠 홈", "cy:home")],
+            [_btn("🧹 조건 초기화", "cy:reset:ask"), _btn(NAV_HOME, "cy:home")],
         ]
         return text, {"inline_keyboard": kb}
 
@@ -1624,7 +1701,7 @@ class ChungyakInteractiveBot:
             [_btn(f"{mark(a in chosen)} {AREA_BUCKET_LABELS[a]}", f"cy:ra:{a}") for a in AREA_BUCKETS],
             [_btn(f"{mark(not chosen)} 전체 면적", "cy:ra:X")],
             [_btn(f"📰 정기 {'끄기' if reg_on else '켜기'}", f"cy:reg:{'off' if reg_on else 'onv'}")],
-            [_btn("📋 오늘 공고", "cy:list"), _btn("🏠 홈", "cy:home")],
+            [_btn("📋 오늘 공고", "cy:list"), _btn(NAV_HOME, "cy:home")],
         ]
         return "\n".join(lines), {"inline_keyboard": kb}
 
@@ -1633,11 +1710,10 @@ class ChungyakInteractiveBot:
         prefs = self.db.get_regular_prefs(chat_id)
         chosen = set(prefs.regions or [])
         codes = list(SIDO_CODES.items())
-        rows = [
-            [_btn(("✅" if name in chosen else "") + name, f"cy:rr:{code}") for code, name in codes[i:i + 4]]
-            for i in range(0, len(codes), 4)
-        ]
-        rows.append([_btn(("✅ " if not chosen else "") + "🌏 전국", "cy:rr:X"), _btn("⬅️ 정기알림", "cy:regular")])
+        rows = tg_fit_rows(
+            [_btn(("✅" if name in chosen else "") + name, f"cy:rr:{code}") for code, name in codes], cols=4
+        )
+        rows.append([_btn(("✅ " if not chosen else "") + "🌏 전국", "cy:rr:X"), _btn(NAV_BACK, "cy:regular")])
         picked = ", ".join(prefs.regions) if prefs.regions else "전국"
         return (f"🗺 <b>정기알림 지역</b> (여러 개 선택, 미선택 = 전국)\n선택: <b>{esc(picked)}</b>",
                 {"inline_keyboard": rows})
@@ -1647,8 +1723,8 @@ class ChungyakInteractiveBot:
         prefs = self.db.get_regular_prefs(chat_id)
         cur = "제한없음" if prefs.max_price_eok is None else decimal_text(prefs.max_price_eok) + "억"
         opts = REGULAR_PRICE_CHOICES + [("제한없음", "U")]
-        rows = [[_btn(label, f"cy:rp:{val}") for label, val in opts[i:i + 3]] for i in range(0, len(opts), 3)]
-        rows.append([_btn("⬅️ 정기알림", "cy:regular")])
+        rows = tg_fit_rows([_btn(label, f"cy:rp:{val}") for label, val in opts], cols=3)
+        rows.append([_btn(NAV_BACK, "cy:regular")])
         return (f"💰 <b>정기알림 금액 상한</b> (최저 분양가 기준)\n지금: <b>{esc(cur)}</b> · 분양가 미공개 공고는 포함돼요.",
                 {"inline_keyboard": rows})
 

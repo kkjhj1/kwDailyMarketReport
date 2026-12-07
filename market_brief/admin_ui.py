@@ -101,7 +101,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       flex-wrap: wrap;
     }
     .header-actions .btn {
-      min-height: 38px;
+      min-height: 44px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -207,9 +207,27 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       background: #fff;
       color: var(--text);
       transition: all 0.14s;
+      min-height: 44px;
+      min-width: 44px;
+      touch-action: manipulation;
+      box-sizing: border-box;
+      text-decoration: none;
+      max-width: 100%;
+      overflow-wrap: anywhere;
     }
+    a.btn { text-decoration: none; }
     .btn:hover { background: var(--surface-sub); border-color: var(--border-dark); }
-    .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
+    .btn:disabled, .btn[disabled] { opacity: 0.55; cursor: not-allowed; }
+    /* [ADMIN-SYNC-04] compact visual size, but touch target stays >= 44px */
+    .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; min-height: 44px; min-width: 44px; }
+    .btn-xs { padding: 4px 8px; font-size: 11.5px; border-radius: 6px; min-height: 44px; min-width: 44px; }
+    .btn-secondary { background: var(--surface-sub); color: var(--text); border-color: var(--border-dark); }
+    .btn-secondary:hover { background: #e2e8f0; }
+    .btn-outline { background: transparent; color: var(--primary); border-color: var(--primary); }
+    .btn-outline:hover { background: var(--primary-soft); }
+    .btn-ghost { background: transparent; border-color: transparent; color: inherit; }
+    .btn-ghost:hover { background: rgba(148, 163, 184, 0.16); border-color: transparent; }
+    .btn-icon { width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; flex: 0 0 auto; }
     .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
     .btn-primary:hover { background: var(--primary-hover); color: #fff; }
     .btn-success { background: var(--success); color: #fff; border-color: var(--success); }
@@ -294,6 +312,15 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       margin-left: 3px;
       padding: 0 4px;
       border-radius: 4px;
+      border: none;
+      background: transparent;
+      font-family: inherit;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 44px;
+      min-height: 44px;
+      touch-action: manipulation;
     }
     .bot-chip-del:hover { background: #fee2e2; }
 
@@ -329,6 +356,9 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       cursor: pointer;
       color: var(--text-muted);
       transition: all 0.12s;
+      min-height: 44px;
+      min-width: 44px;
+      touch-action: manipulation;
     }
     .filter-btn:hover { background: var(--surface-sub); color: var(--text); }
     .filter-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
@@ -481,8 +511,9 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       gap: 6px;
       cursor: pointer;
       transition: all 0.15s ease;
-      height: 34px;
+      height: auto;
       min-height: 44px;
+      touch-action: manipulation;
       text-align: left;
       box-shadow: 0 1px 2px rgba(0,0,0,0.03);
       user-select: none;
@@ -631,6 +662,9 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       align-items: center;
       gap: 8px;
       transition: all 0.15s;
+      min-height: 44px;
+      min-width: 44px;
+      touch-action: manipulation;
     }
     .float-sim-btn:hover {
       background: #1e293b;
@@ -696,6 +730,11 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     .sim-kb-btn {
       display: block;
       width: 100%;
+      min-height: 44px;
+      min-width: 0;
+      touch-action: manipulation;
+      overflow-wrap: anywhere;
+      box-sizing: border-box;
       background: #fff;
       border: 1px solid #cbd5e1;
       border-radius: 6px;
@@ -1126,7 +1165,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       }
       .card-header > .btn {
         width: 100%;
-        min-height: 38px;
+        min-height: 44px;
         font-size: 13px;
         justify-content: center;
       }
@@ -1151,7 +1190,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       }
       .filter-chips {
         display: grid;
-        grid-template-columns: repeat(5, 1fr);
+        grid-template-columns: repeat(5, minmax(0, 1fr));
         gap: 4px;
         width: 100%;
         overflow-x: visible;
@@ -1275,7 +1314,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         display: none;
       }
       .user-table td.user-actions-cell .btn {
-        min-height: 28px;
+        min-height: 44px;
+        min-width: 44px;
         padding: 4px 10px;
         font-size: 11.5px;
       }
@@ -1293,8 +1333,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        min-width: 22px;
-        min-height: 22px;
+        min-width: 44px;
+        min-height: 44px;
         font-size: 14px;
         margin-left: 5px;
         border-radius: 50%;
@@ -1353,17 +1393,19 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         width: 100%;
         padding: 10px 14px;
         font-size: 13.5px;
-        min-height: 40px;
+        min-height: 44px;
       }
       .bot-card-sub-actions {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 8px;
         width: 100%;
       }
       .bot-card-sub-actions .btn {
-        min-height: 36px;
+        min-height: 44px;
+        min-width: 0;
         font-size: 13px;
+        overflow-wrap: anywhere;
       }
 
       /* Bot Grid Mobile */
@@ -1380,13 +1422,15 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       }
       .menu-bot-btns {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 8px;
         width: 100%;
       }
       .menu-bot-btns .btn {
-        min-height: 36px;
+        min-height: 44px;
+        min-width: 0;
         font-size: 12.5px;
+        overflow-wrap: anywhere;
       }
 
       /* Dashboard & Grids on Mobile */
@@ -1444,15 +1488,17 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       }
       .sim-actions-row {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 8px;
       }
       .sim-actions-row button:last-child {
         grid-column: 1 / -1;
       }
       .sim-actions-row .btn {
-        min-height: 38px;
+        min-height: 44px;
+        min-width: 0;
         font-size: 13px;
+        overflow-wrap: anywhere;
       }
       .sim-chat-box {
         min-height: 200px;
@@ -1990,7 +2036,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
   <div id="appSplashLoader" class="app-splash-loader">
     <div class="splash-card">
       <div class="splash-img-wrap">
-        <img src="/static/splash.jpg" alt="Multi-Bot Intelligence Platform" class="splash-img" onerror="this.onerror=null; this.src='/reports/assets/splash.jpg';" />
+        <img src="/static/splash.jpg" alt="Multi-Bot Intelligence Platform" class="splash-img" data-fallback-src="/reports/assets/splash.jpg" />
       </div>
       <div class="splash-title">Multi-Bot Intelligence</div>
       <div class="splash-badge-row">
@@ -2024,17 +2070,17 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <div style="background:#0f172a; border:1px solid #334155; border-radius:14px; width:100%; max-width:410px; padding:20px; box-shadow:0 20px 50px rgba(0,0,0,0.65);">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
         <div style="font-size:15px; font-weight:800; color:#f8fafc;">🔑 관리자 인증키 (X-Admin-Token) 설정</div>
-        <button class="btn btn-xs btn-ghost" onclick="closeAdminTokenModal(false)">✕</button>
+        <button type="button" class="btn btn-xs btn-ghost btn-icon" data-ui-action="token-close" aria-label="닫기">✕</button>
       </div>
       <div id="adminTokenModalSub" style="font-size:12px; color:#94a3b8; line-height:1.5; margin-bottom:12px;">
         보호된 관리자 기능(일괄 승인, 개별 발송, 실명 동기화, 감사 이력 조회 등)을 실행하려면 서버의 <code>ADMIN_API_TOKEN</code>을 입력하세요. 브라우저 <code>localStorage</code>에 안전하게 보관됩니다.
       </div>
-      <input type="password" id="adminTokenInput" class="input" placeholder="관리자 인증키 입력..." style="width:100%; margin-bottom:12px; font-family:monospace;" onkeydown="if(event.key==='Enter') saveAdminTokenFromModal()" />
+      <input type="password" id="adminTokenInput" class="input" placeholder="관리자 인증키 입력..." style="width:100%; margin-bottom:12px; font-family:monospace;" data-ui-enter="token-save" />
       <div style="display:flex; justify-content:space-between; gap:8px;">
-        <button class="btn btn-xs btn-danger" onclick="clearAdminTokenFromModal()">저장된 키 삭제</button>
+        <button type="button" class="btn btn-xs btn-danger" data-ui-action="token-clear">저장된 키 삭제</button>
         <div style="display:flex; gap:6px;">
-          <button class="btn btn-xs btn-ghost" onclick="closeAdminTokenModal(false)">취소</button>
-          <button class="btn btn-xs btn-primary" onclick="saveAdminTokenFromModal()">💾 저장 및 적용</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-ui-action="token-close">취소</button>
+          <button type="button" class="btn btn-xs btn-primary" data-ui-action="token-save">💾 저장 및 적용</button>
         </div>
       </div>
     </div>
@@ -2054,13 +2100,13 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     </div>
     <div class="header-actions">
       <button type="button" id="headerMiniHealth" class="header-health-chip is-unknown" data-health-action="toggle" aria-controls="botHealthStrip" aria-expanded="false" title="봇 가동 상태 보기">⚪ 확인 중</button>
-      <button class="btn btn-sm btn-ghost" id="btnAdminToken" style="display:none;" aria-hidden="true" onclick="openAdminTokenModal()" title="관리자 API 인증키 설정" aria-label="관리자 API 인증키 설정">
+      <button class="btn btn-sm btn-ghost" id="btnAdminToken" style="display:none;" aria-hidden="true" data-ui-action="token-open" title="관리자 API 인증키 설정" aria-label="관리자 API 인증키 설정">
         <span>🔑</span> <span class="btn-text" id="adminTokenBtnLabel">인증키</span>
       </button>
-      <button class="btn btn-sm btn-dark" onclick="syncAllBots()" title="텔레그램 서버 대화 즉시 수신" aria-label="텔레그램 서버 대화 즉시 수신">
+      <button type="button" class="btn btn-sm btn-dark" data-ui-action="sync-all-bots" title="텔레그램 서버 대화 즉시 수신" aria-label="텔레그램 서버 대화 즉시 수신">
         <span>📥</span> <span class="btn-text">대화 수신</span>
       </button>
-      <button class="btn btn-sm btn-primary" onclick="refreshCurrentTab()" title="관리자 화면 새로고침" aria-label="관리자 화면 새로고침">
+      <button type="button" class="btn btn-sm btn-primary" data-ui-action="refresh-tab" title="관리자 화면 새로고침" aria-label="관리자 화면 새로고침">
         <span>🔄</span> <span class="btn-text">새로고침</span>
       </button>
       <button type="button" id="btnAdminLogout" class="btn btn-sm btn-ghost" style="display:none; min-height:44px;" data-auth-action="logout" title="관리자 로그아웃" aria-label="관리자 로그아웃"><span>🔓</span> <span class="btn-text">로그아웃</span></button>
@@ -2112,10 +2158,10 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <section id="pane-users" class="tab-pane">
       <!-- User Subtabs Switcher (44px Touch Target) -->
       <div class="user-subtabs">
-        <button class="user-subtab-btn active" data-user-subtab="users" onclick="switchUserSubTab('users')" type="button" aria-selected="true" aria-controls="userSubPaneUsers">
+        <button class="user-subtab-btn active" data-user-subtab="users" data-ui-action="user-subtab" type="button" aria-selected="true" aria-controls="userSubPaneUsers">
           <span>👤 유저 현황</span>
         </button>
-        <button class="user-subtab-btn" data-user-subtab="upgrades" onclick="switchUserSubTab('upgrades')" type="button" aria-selected="false" aria-controls="userSubPaneUpgrades">
+        <button class="user-subtab-btn" data-user-subtab="upgrades" data-ui-action="user-subtab" type="button" aria-selected="false" aria-controls="userSubPaneUpgrades">
           <span>⭐ 등업 관리</span>
           <span id="userSubTabUpgradeBadge" class="tab-badge" style="display:none;"></span>
         </button>
@@ -2130,21 +2176,21 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <span style="display:none;" aria-hidden="true">유저 실명 (별칭) / ID</span>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button class="btn btn-primary" onclick="openNewUserModal()">➕ 신규 유저 등록</button>
+              <button type="button" class="btn btn-primary" data-ui-action="new-user">➕ 신규 유저 등록</button>
             </div>
           </div>
 
           <!-- Search & Filter Bar -->
           <div class="user-filter-bar">
             <div class="filter-chips">
-              <button class="filter-btn active" data-tier="" onclick="filterTier('')">전체<span class="desktop-only"> 보기</span></button>
-              <button class="filter-btn" data-tier="WHITE" onclick="filterTier('WHITE')">⚪ 화이트<span class="desktop-only"> (1슬롯)</span></button>
-              <button class="filter-btn" data-tier="GREEN" onclick="filterTier('GREEN')">🟢 그린<span class="desktop-only"> (3슬롯)</span></button>
-              <button class="filter-btn" data-tier="RED" onclick="filterTier('RED')">🔴 레드<span class="desktop-only"> (5슬롯)</span></button>
-              <button class="filter-btn" data-tier="BLACK" onclick="filterTier('BLACK')">⚫ 블랙<span class="desktop-only"> (무제한)</span></button>
+              <button class="filter-btn active" data-tier="" data-ui-action="filter-tier" type="button">전체<span class="desktop-only"> 보기</span></button>
+              <button class="filter-btn" data-tier="WHITE" data-ui-action="filter-tier" type="button">⚪ 화이트<span class="desktop-only"> (1슬롯)</span></button>
+              <button class="filter-btn" data-tier="GREEN" data-ui-action="filter-tier" type="button">🟢 그린<span class="desktop-only"> (3슬롯)</span></button>
+              <button class="filter-btn" data-tier="RED" data-ui-action="filter-tier" type="button">🔴 레드<span class="desktop-only"> (5슬롯)</span></button>
+              <button class="filter-btn" data-tier="BLACK" data-ui-action="filter-tier" type="button">⚫ 블랙<span class="desktop-only"> (무제한)</span></button>
             </div>
             <div class="user-search-wrap">
-              <input type="text" id="userSearch" class="form-input" placeholder="🔍 이름, ID, 메모 검색..." oninput="debouncedSearchUsers()" />
+              <input type="text" id="userSearch" class="form-input" placeholder="🔍 이름, ID, 메모 검색..." data-ui-input="search-users" />
             </div>
             <select id="userStatusFilter" class="form-select user-status-select" aria-label="회원 상태 필터">
               <option value="">전체</option>
@@ -2200,7 +2246,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           <div>
             <h2 class="card-title">📡 7대 봇 실시간 통합 상황판 &amp; 원클릭 즉시 발송 센터</h2>
           </div>
-          <button class="btn btn-sm btn-primary" onclick="openNewBotModal()">➕ 새 정보봇 추가</button>
+          <button type="button" class="btn btn-sm btn-primary" data-ui-action="new-bot">➕ 새 정보봇 추가</button>
         </div>
         <div class="bot-vis-filter" role="group" aria-label="봇 공개 상태 필터">
           <button type="button" class="bot-vis-chip active" data-bot-vis-filter="ALL" aria-pressed="true">전체</button>
@@ -2226,7 +2272,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             <h2 class="card-title">⏰ 자동 실행 주기 관리</h2>
             <p class="card-desc">OS cron 자동 실행 시각을 관리합니다. 저장해도 작업이 즉시 실행·발송되지 않습니다.</p>
           </div>
-          <button class="btn sched-touch" onclick="loadSchedules()">🔄 새로고침</button>
+          <button type="button" class="btn sched-touch" data-ui-action="load-schedules">🔄 새로고침</button>
         </div>
         <div id="schedStatusBanner"></div>
         <div id="schedSummary" class="sched-summary"></div>
@@ -2244,7 +2290,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <h2 class="card-title">👶 Kids Compass 콘텐츠 카탈로그</h2>
               <p class="card-desc">놀이·발달·먹거리 가이드를 조회하고 검증된 JSON만 임포트합니다.</p>
             </div>
-            <button class="btn btn-primary hist-touch" type="button" onclick="loadKidsCatalog()">🔃 목록 새로고침</button>
+            <button class="btn btn-primary hist-touch" type="button" data-ui-action="kids-catalog-load">🔃 목록 새로고침</button>
           </div>
           <div class="hist-filter-bar" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;">
             <select id="kidsCatalogDomain" class="form-select hist-touch" aria-label="카탈로그 영역">
@@ -2254,7 +2300,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <option value="FOOD">먹거리</option>
             </select>
             <input id="kidsCatalogStage" class="form-input" placeholder="stage_code 필터" maxlength="64" />
-            <button class="btn hist-touch" type="button" onclick="loadKidsCatalog()">🔍 조회</button>
+            <button class="btn hist-touch" type="button" data-ui-action="kids-catalog-load">🔍 조회</button>
           </div>
           <div id="kidsCatalogList" class="hist-card-list">
             <div class="hist-meta">카탈로그를 불러오는 중...</div>
@@ -2269,8 +2315,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           </div>
           <textarea id="kidsCatalogImportJson" class="form-textarea" rows="10" spellcheck="false" placeholder='{"items":[{"content_id":"custom_play","domain":"PLAY","stage_code":"M0_11","title":"제목","summary":"요약","detail":{}}]}'></textarea>
           <div style="display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap; margin-top:10px;">
-            <button class="btn hist-touch" type="button" onclick="document.getElementById('kidsCatalogImportJson').value=''">지우기</button>
-            <button class="btn btn-primary hist-touch" type="button" onclick="importKidsCatalog()">✅ 검증 후 임포트</button>
+            <button class="btn hist-touch" type="button" data-ui-action="kids-catalog-clear">지우기</button>
+            <button class="btn btn-primary hist-touch" type="button" data-ui-action="kids-catalog-import">✅ 검증 후 임포트</button>
           </div>
           <div id="kidsCatalogImportStatus" class="hist-meta" style="margin-top:8px;"></div>
         </div>
@@ -2378,7 +2424,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         <div style="margin-top:16px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
             <div style="font-size:13px; font-weight:700;">자산군별 급변동 긴급 알림 임계치</div>
-            <button class="btn btn-sm btn-primary" onclick="saveThresholds()">임계치 저장</button>
+            <button type="button" class="btn btn-sm btn-primary" data-ui-action="save-thresholds">임계치 저장</button>
           </div>
           <div id="thresholdEditor" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:10px; margin-bottom:16px;"></div>
         </div>
@@ -2403,16 +2449,16 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
 
         <div class="hist-subtabs">
-          <button class="hist-subtab-btn active" data-subpane="dispatch" onclick="switchHistorySubpane('dispatch')">📨 봇 발송 이력</button>
-          <button class="hist-subtab-btn" data-subpane="audit" onclick="switchHistorySubpane('audit')">👥 플랫폼 감사 이력</button>
-          <button class="hist-subtab-btn" data-subpane="custom-dispatch" onclick="switchHistorySubpane('custom-dispatch')">🎯 맞춤 발송 이력</button>
+          <button class="hist-subtab-btn active" data-subpane="dispatch" data-ui-action="history-subpane" type="button">📨 봇 발송 이력</button>
+          <button class="hist-subtab-btn" data-subpane="audit" data-ui-action="history-subpane" type="button">👥 플랫폼 감사 이력</button>
+          <button class="hist-subtab-btn" data-subpane="custom-dispatch" data-ui-action="history-subpane" type="button">🎯 맞춤 발송 이력</button>
         </div>
 
         <!-- Sub-pane: Dispatch History -->
         <div id="subpane-dispatch" class="hist-subpane active">
           <div class="hist-filter-bar">
             <span style="font-size:12px; color:var(--text-muted);">최근 발송 50건</span>
-            <button class="btn btn-sm hist-touch" onclick="loadDispatchHistory()">🔃 새로고침</button>
+            <button type="button" class="btn btn-sm hist-touch" data-ui-action="load-dispatch-history">🔃 새로고침</button>
           </div>
           <div class="dm-filter-row">
             <select id="dispatchBotFilter" class="form-select" aria-label="봇별 필터">
@@ -2455,8 +2501,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         <!-- Sub-pane: Platform Audit Logs -->
         <div id="subpane-audit" class="hist-subpane">
           <div class="hist-filter-bar">
-            <input type="text" id="auditSearch" class="form-input" placeholder="🔍 유저 ID, 실명, 별칭 검색..." oninput="debouncedLoadAuditLogs()" />
-            <select id="auditActionSel" class="form-select" onchange="loadAuditLogs()">
+            <input type="text" id="auditSearch" class="form-input" placeholder="🔍 유저 ID, 실명, 별칭 검색..." data-ui-input="search-audit" />
+            <select id="auditActionSel" class="form-select" data-ui-change="load-audit-logs">
               <option value="">전체 구분</option>
               <option value="USER_UPDATED">USER_UPDATED (정보 수정)</option>
               <option value="INDIVIDUAL_DISPATCH">INDIVIDUAL_DISPATCH (개별 봇 발송)</option>
@@ -2473,7 +2519,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <option value="USER_DELETED">USER_DELETED (유저 삭제)</option>
               <option value="USER_BLOCKED">USER_BLOCKED (유저 차단)</option>
             </select>
-            <button class="btn btn-sm hist-touch" onclick="loadAuditLogs()">🔃 새로고침</button>
+            <button type="button" class="btn btn-sm hist-touch" data-ui-action="load-audit-logs">🔃 새로고침</button>
           </div>
           <div class="table-wrap">
             <table class="hist-table">
@@ -2492,9 +2538,9 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             </table>
           </div>
           <div class="hist-pager">
-            <button class="btn btn-sm hist-touch" id="auditPrevBtn" onclick="pageAuditLogs(-1)">◀ 이전</button>
+            <button class="btn btn-sm hist-touch" id="auditPrevBtn" type="button" data-ui-action="audit-page" data-audit-page="prev">◀ 이전</button>
             <span id="auditPageInfo" style="font-size:12px; color:var(--text-muted);"></span>
-            <button class="btn btn-sm hist-touch" id="auditNextBtn" onclick="pageAuditLogs(1)">다음 ▶</button>
+            <button class="btn btn-sm hist-touch" id="auditNextBtn" type="button" data-ui-action="audit-page" data-audit-page="next">다음 ▶</button>
           </div>
         </div>
 
@@ -2587,6 +2633,11 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             <div id="chungyakMarketList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
             <div class="watch-section-label">🏛 원천 공고 (청약홈 1:1 · LH 보완, 알림정책)</div>
             <div id="chungyakSourceList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
+            <div class="watch-section-label">🛰 주거 레이더 (실거래 감시 · 하루 3건 · read-only)</div>
+            <div class="watch-stats" id="chungyakWatchStats"></div>
+            <div id="chungyakWatchRunList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
+            <div id="chungyakWatchRuleList" class="hist-card-list"></div>
+            <div id="chungyakWatchEventList" class="hist-card-list"></div>
           </div>
           </div>
         </div>
@@ -2598,7 +2649,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
   <!-- ===================================================================== -->
   <!-- FLOATING SIMULATOR BUTTON & MODAL                                     -->
   <!-- ===================================================================== -->
-  <button class="float-sim-btn" onclick="openSimModal()">
+  <button type="button" class="float-sim-btn" data-ui-action="open-sim">
     🧪 봇 대화 &amp; 쿼터 시뮬레이터
   </button>
 
@@ -2606,7 +2657,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="modal-box" style="max-width:540px;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
         <h3 style="margin:0; font-size:16px;">🧪 텔레그램 봇 대화 &amp; 등급 검증 시뮬레이터</h3>
-        <button class="btn btn-sm" onclick="closeModal('simModal')">닫기 ✕</button>
+        <button type="button" class="btn btn-sm" data-ui-action="close-modal" data-modal-id="simModal">닫기 ✕</button>
       </div>
 
       <div class="form-grid-2col" style="margin-bottom:10px;">
@@ -2621,9 +2672,9 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
 
       <div class="sim-actions-row">
-        <button class="btn btn-sm btn-primary" onclick="runSim('/start')">/start (진입·구독검증)</button>
-        <button class="btn btn-sm btn-danger" onclick="runSim('/stop')">/stop (탈퇴·슬롯반환)</button>
-        <button class="btn btn-sm" onclick="clearSim()">대화창 비우기</button>
+        <button type="button" class="btn btn-sm btn-primary" data-ui-action="run-sim" data-sim-cmd="/start">/start (진입·구독검증)</button>
+        <button type="button" class="btn btn-sm btn-danger" data-ui-action="run-sim" data-sim-cmd="/stop">/stop (탈퇴·슬롯반환)</button>
+        <button type="button" class="btn btn-sm" data-ui-action="clear-sim">대화창 비우기</button>
       </div>
 
       <div class="sim-chat-box" id="simChatBox">
@@ -2641,7 +2692,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="modal-box" style="max-width: 620px;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
         <h3 style="margin:0; font-size:17px;" id="bfModalTitle">🚀 정규 브리핑 생성 &amp; 발송 센터</h3>
-        <button class="btn btn-sm" onclick="closeModal('briefingModal')">✕</button>
+        <button type="button" class="btn btn-sm btn-icon" data-ui-action="close-modal" data-modal-id="briefingModal" aria-label="닫기">✕</button>
       </div>
       <input type="hidden" id="bfBotId" />
 
@@ -2694,10 +2745,10 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           <div id="bfUnknownWarn" class="bf-warn" hidden>⚠️ UNKNOWN(전송 여부 불확실) 수신자가 포함되어 있습니다. 이미 메시지를 받은 사용자에게 중복 발송될 수 있습니다.</div>
         </div>
         <div class="dispatch-actions-grid">
-          <button class="btn btn-dark" onclick="dispatchBriefingTest()" style="padding:10px;">
+          <button type="button" class="btn btn-dark" data-ui-action="bf-test" style="padding:10px;">
             📱 관리자 나에게만 테스트 발송 (1건)
           </button>
-          <button class="btn btn-primary" onclick="dispatchBriefingSubscribers()" style="padding:10px;" id="bfSubDispatchBtn">
+          <button type="button" class="btn btn-primary" data-ui-action="bf-subscribers" style="padding:10px;" id="bfSubDispatchBtn">
             🚀 <span id="bfSubBtnLabel">전체 활성 구독자 일괄 발송</span> (<span id="bfSubCountText">0</span>명)
           </button>
         </div>
@@ -2717,7 +2768,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         </summary>
         <div style="margin-top:8px;">
           <textarea id="bfCustomText" class="form-textarea" rows="3" placeholder="서버 점검 등 직접 텍스트 공지가 필요한 경우에만 입력하세요..."></textarea>
-          <button class="btn btn-sm btn-outline" style="margin-top:6px;" onclick="dispatchCustomNotice()">이 수동 메시지로 구독자 발송</button>
+          <button class="btn btn-sm btn-outline" style="margin-top:6px;" type="button" data-ui-action="bf-custom-notice">이 수동 메시지로 구독자 발송</button>
         </div>
       </details>
     </div>
@@ -2774,8 +2825,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           <input type="checkbox" id="bmActive" checked /> 봇 활성화
         </label>
         <div style="display:flex; gap:8px;">
-          <button class="btn" onclick="closeModal('botModal')">취소</button>
-          <button class="btn btn-primary" onclick="saveBot()">저장</button>
+          <button type="button" class="btn" data-ui-action="close-modal" data-modal-id="botModal">취소</button>
+          <button type="button" class="btn btn-primary" data-ui-action="save-bot">저장</button>
         </div>
       </div>
     </div>
@@ -2823,8 +2874,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
       </div>
       <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
-        <button class="btn" onclick="closeModal('userModal')">취소</button>
-        <button class="btn btn-primary" onclick="saveUser()">저장</button>
+        <button type="button" class="btn" data-ui-action="close-modal" data-modal-id="userModal">취소</button>
+        <button type="button" class="btn btn-primary" data-ui-action="save-user">저장</button>
       </div>
     </div>
   </div>
@@ -2842,8 +2893,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         <select id="asBotSel" class="form-select"></select>
       </div>
       <div style="display:flex; justify-content:flex-end; gap:8px;">
-        <button class="btn" onclick="closeModal('addSubModal')">취소</button>
-        <button class="btn btn-primary" onclick="confirmAddSub()">구독 추가</button>
+        <button type="button" class="btn" data-ui-action="close-modal" data-modal-id="addSubModal">취소</button>
+        <button type="button" class="btn btn-primary" data-ui-action="confirm-add-sub">구독 추가</button>
       </div>
     </div>
   </div>
@@ -2855,7 +2906,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="modal-box" style="max-width:620px;">
       <div class="hist-modal-head">
         <h3 style="margin:0; font-size:16px; min-width:0; overflow-wrap:anywhere;" id="jobDetailTitle">📨 발송 상세</h3>
-        <button class="btn btn-sm hist-close-btn" onclick="closeModal('jobDetailModal')" aria-label="닫기">✕</button>
+        <button type="button" class="btn btn-sm hist-close-btn" data-ui-action="close-modal" data-modal-id="jobDetailModal" aria-label="닫기">✕</button>
       </div>
       <div id="jobDetailSummary" style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px; overflow-wrap:anywhere;"></div>
       <div id="jobDetailActions" class="jd-actions" hidden>
@@ -2886,11 +2937,11 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="modal-box" style="max-width:620px;">
       <div class="hist-modal-head">
         <h3 style="margin:0; font-size:16px; min-width:0; overflow-wrap:anywhere;" id="userHistoryTitle">📜 유저 이력</h3>
-        <button class="btn btn-sm hist-close-btn" onclick="closeModal('userHistoryModal')" aria-label="닫기">✕</button>
+        <button type="button" class="btn btn-sm hist-close-btn" data-ui-action="close-modal" data-modal-id="userHistoryModal" aria-label="닫기">✕</button>
       </div>
       <div class="hist-subtabs">
-        <button class="hist-subtab-btn uh-tab-btn active" data-uhtab="audit" onclick="switchUserHistoryTab('audit')">정보 &amp; 등급 변경 이력</button>
-        <button class="hist-subtab-btn uh-tab-btn" data-uhtab="delivery" onclick="switchUserHistoryTab('delivery')">메시지 수신 이력</button>
+        <button class="hist-subtab-btn uh-tab-btn active" data-uhtab="audit" data-ui-action="user-history-tab" type="button">정보 &amp; 등급 변경 이력</button>
+        <button class="hist-subtab-btn uh-tab-btn" data-uhtab="delivery" data-ui-action="user-history-tab" type="button">메시지 수신 이력</button>
       </div>
       <div id="uhPaneAudit" class="hist-card-list"></div>
       <div id="uhPaneDelivery" class="hist-card-list" style="display:none;"></div>
@@ -3545,26 +3596,26 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           const botChips = (u.active_subscriptions || []).map(s => `
             <span class="bot-chip" style="display:inline-flex; align-items:center; gap:4px;">
               <span>${esc(s.icon_emoji)} ${esc(s.bot_name)}</span>
-              <button class="btn btn-sm" style="background:#2563eb; color:#fff; border:none; padding:1px 6px; font-size:10.5px; font-weight:700; border-radius:4px; margin-left:2px;" title="이 유저에게 최신 브리핑 즉시 1:1 발송" onclick="event.stopPropagation(); dispatchBotToUser('${esc(u.telegram_user_id)}', '${esc(s.bot_id)}', '${esc(s.bot_name)}', '${esc(u.full_name)}')">🚀 발송</button>
-              <span class="bot-chip-del" title="탈퇴 처리" onclick="event.stopPropagation(); unsubUser('${esc(u.telegram_user_id)}', '${esc(s.bot_id)}', '${esc(s.bot_name)}')">✕</span>
+              <button class="btn btn-sm" style="background:#2563eb; color:#fff; border:none; padding:1px 6px; font-size:10.5px; font-weight:700; border-radius:4px; margin-left:2px;" title="이 유저에게 최신 브리핑 즉시 1:1 발송" type="button" data-ui-action="dispatch-bot-to-user" data-uid="${esc(u.telegram_user_id)}" data-bot-id="${esc(s.bot_id)}" data-bot-name="${esc(s.bot_name)}" data-user-name="${esc(u.full_name)}">🚀 발송</button>
+              <button type="button" class="bot-chip-del" title="탈퇴 처리" aria-label="탈퇴 처리" data-ui-action="unsub-user" data-uid="${esc(u.telegram_user_id)}" data-bot-id="${esc(s.bot_id)}" data-bot-name="${esc(s.bot_name)}">✕</button>
             </span>
           `).join('');
 
           const suspChips = (u.suspended_subscriptions || []).map(s => `
             <span class="bot-chip" style="background:#fee2e2; color:#991b1b; border-color:#fca5a5;">
               ⏸️ ${esc(s.icon_emoji)} ${esc(s.bot_name)}
-              <span class="bot-chip-del" onclick="event.stopPropagation(); unsubUser('${esc(u.telegram_user_id)}', '${esc(s.bot_id)}', '${esc(s.bot_name)}')">✕</span>
+              <button type="button" class="bot-chip-del" title="탈퇴 처리" aria-label="탈퇴 처리" data-ui-action="unsub-user" data-uid="${esc(u.telegram_user_id)}" data-bot-id="${esc(s.bot_id)}" data-bot-name="${esc(s.bot_name)}">✕</button>
             </span>
           `).join('');
 
           const quickApproveBtn = pendingReq
-            ? `<button class="btn btn-sm" style="background:#10b981; color:#fff; font-size:11.5px; font-weight:800; padding:3px 9px; border-radius:6px;" data-req-id="${pendingReq.id}" data-user-name="${esc(u.full_name)}" data-requested-tier="${esc(pendingReq.requested_tier)}" onclick="event.stopPropagation(); handleApproveBtnClick(this)">✅ 승인</button>`
+            ? `<button class="btn btn-sm" style="background:#10b981; color:#fff; font-size:11.5px; font-weight:800; padding:3px 9px; border-radius:6px;" type="button" data-ui-action="approve-upgrade" data-req-id="${esc(pendingReq.id)}" data-user-name="${esc(u.full_name)}" data-requested-tier="${esc(pendingReq.requested_tier)}">✅ 승인</button>`
             : '';
 
           return `
             <div class="user-accordion-item" data-user-card-id="${esc(u.telegram_user_id)}">
               <!-- 44px Slim 1-Line Row Header -->
-              <div class="user-row-header" onclick="toggleUserAccordion('${esc(u.telegram_user_id)}')">
+              <div class="user-row-header" role="button" tabindex="0" data-ui-action="toggle-user" data-uid="${esc(u.telegram_user_id)}">
                 <div class="user-row-left">
                   <span class="user-status-dot" style="background:${dotColor};" title="${isBlocked ? '차단됨' : '정상 가동'}"></span>
                   <span class="user-row-name">${esc(u.full_name)}</span>
@@ -3584,7 +3635,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
                   <div class="drawer-card">
                     <div class="drawer-card-title">🆔 계정 및 식별 정보</div>
                     <div style="font-size:12.5px; display:flex; flex-direction:column; gap:4px;">
-                      <div>ID: <code style="font-weight:700;">${esc(u.telegram_user_id)}</code> <button class="btn btn-sm" style="padding:1px 6px; font-size:10.5px; margin-left:4px;" onclick="event.stopPropagation(); navigator.clipboard.writeText('${esc(u.telegram_user_id)}'); toast('ID가 복사되었습니다');">복사</button></div>
+                      <div>ID: <code style="font-weight:700;">${esc(u.telegram_user_id)}</code> <button type="button" class="btn btn-sm" style="padding:1px 6px; font-size:10.5px; margin-left:4px;" data-ui-action="copy-uid" data-uid="${esc(u.telegram_user_id)}">복사</button></div>
                       <div>사용자명: <b>${cleanUname ? `@${esc(cleanUname)}` : '<span style="color:var(--text-muted); font-weight:normal;">(사용자명 없음)</span>'}</b></div>
                       <div>가입일시: <span style="color:var(--text-muted); font-size:11.5px;">${esc(u.created_at || '-')}</span></div>
                     </div>
@@ -3594,7 +3645,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
                   <div class="drawer-card">
                     <div class="drawer-card-title">🏅 회원 등급 및 만료일</div>
                     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                      <select class="form-select user-tier-select" style="min-width:140px; font-weight:700; font-size:12px; padding:4px 8px;" onchange="changeTier('${esc(u.telegram_user_id)}', this.value)">
+                      <select class="form-select user-tier-select" style="min-width:140px; font-weight:700; font-size:12px; padding:4px 8px;" data-ui-change="change-tier" data-uid="${esc(u.telegram_user_id)}">
                         <option value="WHITE" ${u.tier === 'WHITE' ? 'selected' : ''}>⚪ 화이트 (1슬롯)</option>
                         <option value="GREEN" ${u.tier === 'GREEN' ? 'selected' : ''}>🟢 그린 (3슬롯)</option>
                         <option value="RED" ${u.tier === 'RED' ? 'selected' : ''}>🔴 레드 (5슬롯)</option>
@@ -3612,7 +3663,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
                 <div class="drawer-card" style="margin-bottom:10px;">
                   <div class="drawer-card-title" style="justify-content:space-between;">
                     <span>🤖 구독 중인 정보봇 (${slotShort} 슬롯)</span>
-                    <button class="btn btn-sm btn-primary" style="padding:2px 8px; font-size:11.5px;" onclick="event.stopPropagation(); openAddSubModal('${esc(u.telegram_user_id)}')">+ 봇 추가</button>
+                    <button class="btn btn-sm btn-primary" style="padding:2px 8px; font-size:11.5px;" type="button" data-ui-action="add-sub" data-uid="${esc(u.telegram_user_id)}">+ 봇 추가</button>
                   </div>
                   <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:6px;">
                     ${botChips || '<span style="color:var(--text-muted); font-size:12px;">구독 중인 봇이 없습니다.</span>'}
@@ -3636,9 +3687,9 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
 
                 <!-- 드로어 하단 액션 버튼 바 -->
                 <div class="drawer-actions">
-                  <button class="btn btn-sm" onclick="event.stopPropagation(); openEditUserModal('${esc(u.telegram_user_id)}')">✏️ 실명/메모 수정</button>
-                  <button class="btn btn-sm user-history-btn" onclick="event.stopPropagation(); openUserHistoryModal('${esc(u.telegram_user_id)}')">📜 변경·수신 이력</button>
-                  <button class="btn btn-sm btn-danger" onclick="event.stopPropagation(); deleteUser('${esc(u.telegram_user_id)}')">🗑️ 회원 삭제</button>
+                  <button type="button" class="btn btn-sm" data-ui-action="edit-user" data-uid="${esc(u.telegram_user_id)}">✏️ 실명/메모 수정</button>
+                  <button type="button" class="btn btn-sm user-history-btn" data-ui-action="user-history" data-uid="${esc(u.telegram_user_id)}">📜 변경·수신 이력</button>
+                  <button type="button" class="btn btn-sm btn-danger" data-ui-action="delete-user" data-uid="${esc(u.telegram_user_id)}">🗑️ 회원 삭제</button>
                 </div>
               </div>
             </div>
@@ -3685,7 +3736,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
                 <span class="pill" style="background:#f59e0b; color:#fff; font-size:11px; padding:2px 8px; font-weight:800;">${pending.length}건 대기</span>
               </div>
               <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                <button class="btn btn-sm" style="background:#059669; color:#fff; border-color:#047857; font-weight:800; padding:5px 12px; border-radius:6px; font-size:12px; box-shadow:0 2px 6px rgba(5, 150, 105, 0.2);" onclick="handleBatchApproveClick(${pending.length})">⚡ ${pending.length}건 전체 일괄 승인</button>
+                <button class="btn btn-sm" style="background:#059669; color:#fff; border-color:#047857; font-weight:800; padding:5px 12px; border-radius:6px; font-size:12px; box-shadow:0 2px 6px rgba(5, 150, 105, 0.2);" type="button" data-ui-action="batch-approve" data-pending-count="${esc(pending.length)}">⚡ ${pending.length}건 전체 일괄 승인</button>
                 <span style="font-size:12px; color:#b45309;">👉 클릭 시 등급 즉시 변경 및 축하 알림 발송</span>
               </div>
             </div>
@@ -3707,10 +3758,10 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
                       </div>
                     </div>
                     <div style="display:flex; gap:8px;">
-                      <button class="btn btn-sm" style="background:#10b981; color:#fff; border-color:#059669; font-weight:800; padding:6px 16px; border-radius:6px; font-size:13px;" data-req-id="${r.id}" data-user-name="${esc(r.full_name)}" data-requested-tier="${esc(r.requested_tier)}" onclick="handleApproveBtnClick(this)">
+                      <button class="btn btn-sm" style="background:#10b981; color:#fff; border-color:#059669; font-weight:800; padding:6px 16px; border-radius:6px; font-size:13px;" type="button" data-ui-action="approve-upgrade" data-req-id="${esc(r.id)}" data-user-name="${esc(r.full_name)}" data-requested-tier="${esc(r.requested_tier)}">
                         ✅ 즉시 승인
                       </button>
-                      <button class="btn btn-sm btn-outline" style="color:#64748b; padding:6px 12px; border-radius:6px; font-size:12px;" data-req-id="${r.id}" data-user-name="${esc(r.full_name)}" onclick="handleRejectBtnClick(this)">
+                      <button class="btn btn-sm btn-outline" style="color:#64748b; padding:6px 12px; border-radius:6px; font-size:12px;" type="button" data-ui-action="reject-upgrade" data-req-id="${esc(r.id)}" data-user-name="${esc(r.full_name)}">
                         ✕ 반려
                       </button>
                     </div>
@@ -3726,7 +3777,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       if (history.length > 0) {
         historyHtml = `
           <div style="margin-top:12px; background:#ffffff; border:1px solid var(--border); border-radius:10px; padding:12px 18px; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
-            <div style="display:flex; justify-content:space-between; align-items:center; cursor:pointer;" onclick="toggleUpgradeHistory()">
+            <div style="display:flex; justify-content:space-between; align-items:center; cursor:pointer; min-height:44px;" role="button" tabindex="0" data-ui-action="toggle-upgrade-history">
               <div style="display:flex; align-items:center; gap:8px;">
                 <span style="font-size:15px;">📜</span>
                 <span style="font-weight:700; font-size:13.5px; color:var(--text);">최근 심사 처리 이력 (${history.length}건)</span>
@@ -4081,7 +4132,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
                   data-bot-id="${esc(botId)}"
                   type="button"
                   aria-pressed="${isSelected ? 'true' : 'false'}"
-                  onclick="selectBot('${esc(botId)}')"
+                  data-ui-action="select-bot"
                   title="${esc(name)} (${status.text}, ${isMenu ? '포털' : subCount + '명'})">
             <span class="bot-master-tile-main">
               <span class="bot-master-tile-emoji">${esc(emoji)}</span>
@@ -4143,13 +4194,13 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             </div>
           </div>
           <div class="bot-inspector-actions">
-            <button class="btn btn-sm btn-primary btn-dispatch-center" onclick="openBriefingModal('${esc(bot.bot_id)}')">
+            <button type="button" class="btn btn-sm btn-primary btn-dispatch-center" data-ui-action="open-briefing" data-bot-id="${esc(bot.bot_id)}">
               🚀 ${isMenu ? '포털 카탈로그' : '정규 브리핑'} 발송 센터
             </button>
-            <button class="btn btn-sm btn-dark" onclick="openSimModal('${esc(bot.bot_id)}')">
+            <button type="button" class="btn btn-sm btn-dark" data-ui-action="open-sim" data-bot-id="${esc(bot.bot_id)}">
               🧪 시뮬레이터
             </button>
-            <button class="btn btn-sm" onclick="openEditBotModal('${esc(bot.bot_id)}')">
+            <button type="button" class="btn btn-sm" data-ui-action="edit-bot" data-bot-id="${esc(bot.bot_id)}">
               ⚙️ 봇 설정
             </button>
             ${bot.bot_id === 'chungyak_bot' ? `<a class="btn btn-sm" href="/chungyak/calendar" target="_blank" rel="noopener noreferrer" style="min-height:44px; display:inline-flex; align-items:center;">📅 청약 캘린더</a>` : ''}
@@ -4188,8 +4239,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
 
         if (pBox) {
           pBox.innerHTML = presets.length > 0 ? presets.map(p => `
-            <button class="btn btn-xs ${p.id === activePreset ? 'btn-primary' : 'btn-outline'}"
-                    onclick="loadInlineBriefingPreview('${esc(botId)}', '${esc(p.id)}')">
+            <button type="button" class="btn btn-xs ${p.id === activePreset ? 'btn-primary' : 'btn-outline'}"
+                    data-ui-action="inline-preview" data-bot-id="${esc(botId)}" data-preset-id="${esc(p.id)}">
               ${esc(p.label)}
             </button>
           `).join('') : '<span style="font-size:11.5px; color:var(--text-muted);">(기본 템플릿)</span>';
@@ -4319,7 +4370,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       (d.policy_warnings || []).forEach(w => parts.push(`<div class="sched-banner warn">⚠️ ${esc(w)}</div>`));
       if (SCH.pendingMigration) {
         const pm = SCH.pendingMigration;
-        parts.push(`<div class="sched-banner warn">🔁 [${esc(pm.taskId)}] 저장 전 기존 크론 편입 승인이 필요합니다.<pre class="sched-pre">${esc((pm.diff || []).join(SCH_NL))}</pre><button class="btn btn-primary sched-touch" onclick="schedSave('${esc(pm.taskId)}', true)">기존 크론 편입 후 저장</button> <button class="btn sched-touch" onclick="SCH.pendingMigration=null; renderScheduleBanner();">취소</button></div>`);
+        parts.push(`<div class="sched-banner warn">🔁 [${esc(pm.taskId)}] 저장 전 기존 크론 편입 승인이 필요합니다.<pre class="sched-pre">${esc((pm.diff || []).join(SCH_NL))}</pre><button type="button" class="btn btn-primary sched-touch" data-ui-action="sched-save" data-task-id="${esc(pm.taskId)}" data-migrate="1">기존 크론 편입 후 저장</button> <button type="button" class="btn sched-touch" data-ui-action="sched-cancel-migration">취소</button></div>`);
       }
       box.innerHTML = parts.join('');
     }
@@ -4432,15 +4483,15 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const dr = SCH.drafts[id] || t.config;
       const featured = id === 'travel_watches';
       const srcBadge = t.source === 'CATALOG_DEFAULT' ? '<span class="sched-badge warn">미등록</span>' : (t.source === 'CRONTAB_UNMANAGED' ? '<span class="sched-badge warn">기존 cron</span>' : '<span class="sched-badge ok">관리 중</span>');
-      const presets = featured ? `<div class="sched-row"><div class="sched-row-label">프리셋</div>${SCH_PRESETS.map(p => `<button class="sched-chip" onclick="schedApplyPreset('${id}', '${p.id}')">${esc(p.label)}</button>`).join('')}</div>` : '';
+      const presets = featured ? `<div class="sched-row"><div class="sched-row-label">프리셋</div>${SCH_PRESETS.map(p => `<button type="button" class="sched-chip" data-ui-action="sched-preset" data-task-id="${esc(id)}" data-preset-id="${esc(p.id)}">${esc(p.label)}</button>`).join('')}</div>` : '';
       const modes = [['DAILY', '매일'], ['WEEKDAYS', '평일'], ['CUSTOM', '직접 요일']];
-      const modeChips = modes.map(m => `<button class="sched-chip ${dr.days_mode === m[0] ? 'active' : ''}" onclick="schedSetDays('${id}', '${m[0]}')">${m[1]}</button>`).join('');
-      const dowChips = dr.days_mode === 'CUSTOM' ? `<div class="sched-row">${SCH_DOW_LABELS.map((lbl, dow) => `<button class="sched-chip ${(dr.weekdays || []).includes(dow) ? 'active' : ''}" onclick="schedToggleWeekday('${id}', ${dow})">${lbl}</button>`).join('')}</div>` : '';
-      const timeChips = (dr.times_kst || []).map(tm => `<span class="sched-chip sched-time-chip">${esc(tm)}<button class="sched-time-del" aria-label="${esc(tm)} 삭제" onclick="schedRemoveTime('${id}', '${esc(tm)}')">✕</button></span>`).join('') || '<span class="sched-msg-warn">실행 시각이 없습니다.</span>';
+      const modeChips = modes.map(m => `<button type="button" class="sched-chip ${dr.days_mode === m[0] ? 'active' : ''}" data-ui-action="sched-days" data-task-id="${esc(id)}" data-days-mode="${esc(m[0])}">${m[1]}</button>`).join('');
+      const dowChips = dr.days_mode === 'CUSTOM' ? `<div class="sched-row">${SCH_DOW_LABELS.map((lbl, dow) => `<button type="button" class="sched-chip ${(dr.weekdays || []).includes(dow) ? 'active' : ''}" data-ui-action="sched-weekday" data-task-id="${esc(id)}" data-dow="${esc(dow)}">${lbl}</button>`).join('')}</div>` : '';
+      const timeChips = (dr.times_kst || []).map(tm => `<span class="sched-chip sched-time-chip">${esc(tm)}<button type="button" class="sched-time-del" aria-label="${esc(tm)} 삭제" data-ui-action="sched-remove-time" data-task-id="${esc(id)}" data-time="${esc(tm)}">✕</button></span>`).join('') || '<span class="sched-msg-warn">실행 시각이 없습니다.</span>';
       return `<div class="sched-task ${featured ? 'sched-featured' : ''}" id="schedTask-${id}">
         <div class="sched-task-head">
           <div class="sched-task-title">${featured ? '⭐ ' : ''}${esc(t.label)} ${srcBadge}</div>
-          <button class="sched-switch ${dr.enabled ? 'on' : 'off'}" onclick="schedToggle('${id}')" aria-pressed="${dr.enabled ? 'true' : 'false'}">${dr.enabled ? 'ON' : 'OFF'}</button>
+          <button type="button" class="sched-switch ${dr.enabled ? 'on' : 'off'}" data-ui-action="sched-toggle" data-task-id="${esc(id)}" aria-pressed="${dr.enabled ? 'true' : 'false'}">${dr.enabled ? 'ON' : 'OFF'}</button>
         </div>
         <div class="card-desc">${esc(t.description)}</div>
         ${presets}
@@ -4449,11 +4500,11 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         <div class="sched-row"><div class="sched-row-label">실행 시각 (KST)</div>${timeChips}</div>
         <div class="sched-row">
           <input type="time" class="form-input sched-time-input" id="schedTimeInput-${id}" step="60" />
-          <button class="btn sched-touch" onclick="schedAddTime('${id}')">➕ 시각 추가</button>
+          <button type="button" class="btn sched-touch" data-ui-action="sched-add-time" data-task-id="${esc(id)}">➕ 시각 추가</button>
         </div>
         <div class="sched-row">
-          <button class="btn sched-touch" onclick="schedPreview('${id}')">👁️ 미리보기</button>
-          <button class="btn btn-primary sched-touch" onclick="schedSave('${id}', false)" ${SCH.data && SCH.data.crontab_status !== 'OK' ? 'disabled title="CRONTAB_UNAVAILABLE"' : ''}>💾 저장</button>
+          <button type="button" class="btn sched-touch" data-ui-action="sched-preview" data-task-id="${esc(id)}">👁️ 미리보기</button>
+          <button type="button" class="btn btn-primary sched-touch" data-ui-action="sched-save" data-task-id="${esc(id)}" data-migrate="0" ${SCH.data && SCH.data.crontab_status !== 'OK' ? 'disabled title="CRONTAB_UNAVAILABLE"' : ''}>💾 저장</button>
         </div>
         <div class="sched-preview" id="schedPreview-${id}"></div>
       </div>`;
@@ -4827,7 +4878,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         const presets = pRes.presets || [];
         const pBox = document.getElementById('bfPresetButtons');
         pBox.innerHTML = presets.map((p, idx) => `
-          <button class="btn btn-sm ${idx === 0 ? 'btn-primary' : 'btn-outline'}" onclick="loadPresetPreview('${botId}', '${p.id}', this)">
+          <button type="button" class="btn btn-sm ${idx === 0 ? 'btn-primary' : 'btn-outline'}" data-ui-action="preset-preview" data-bot-id="${esc(botId)}" data-preset-id="${esc(p.id)}">
             ${esc(p.label)}
           </button>
         `).join('');
@@ -5205,7 +5256,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         document.getElementById('thresholdEditor').innerHTML = Object.entries(S.thresholds).map(([sym, cfg]) => `
           <div style="border:1px solid var(--border); border-radius:6px; padding:8px; background:#fff;">
             <div style="font-size:12px; font-weight:700;">${esc(sym)}</div>
-            <input type="number" step="0.1" class="form-input" style="padding:4px 8px; font-size:12px; margin-top:4px;" value="${cfg.threshold}" onchange="S.thresholds['${esc(sym)}'].threshold = parseFloat(this.value)" />
+            <input type="number" step="0.1" class="form-input" style="padding:4px 8px; font-size:12px; margin-top:4px;" value="${esc(cfg.threshold)}" data-ui-change="threshold" data-sym="${esc(sym)}" />
           </div>
         `).join('');
 
@@ -5612,6 +5663,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             <div class="hist-meta">${esc(n.region_sido || '-')} · 접수 ${esc(n.receipt_start || '미정')}~${esc(n.receipt_end || '미정')} · 최저 ${esc(n.min_price_eok ? n.min_price_eok + '억' : '-')}${n.cmpet_summary ? ' · 경쟁률 ' + esc(n.cmpet_summary) : ''}${n.move_in_ym ? ' · 입주 ' + esc(n.move_in_ym) : ''}${n.is_regulated === true ? ' · 🔒 규제' : ''}</div>
           </div>`).join('') || '<div class="hist-meta">수집된 청약 공고가 없습니다.</div>';
         loadChungyakV2Panel();
+        loadChungyakWatchPanel();
       } catch (e) {
         statsEl.innerHTML = '';
         delivEl.innerHTML = `<div style="color:var(--danger);">청약 현황 로드 실패: ${esc(e.message)}</div>`;
@@ -5672,6 +5724,72 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         if (statsEl) statsEl.innerHTML = '';
         marketEl.innerHTML = `<div style="color:var(--danger);">V2 현황 로드 실패: ${esc(e.message)}</div>`;
         srcEl.innerHTML = '';
+      }
+    }
+
+    // 🛰 주거 통합 레이더 (read-only sidecar). Decimal 값은 문자열 그대로 esc() 출력 (float 변환 금지).
+    async function loadChungyakWatchPanel() {
+      const statsEl = document.getElementById('chungyakWatchStats');
+      const runEl = document.getElementById('chungyakWatchRunList');
+      const ruleEl = document.getElementById('chungyakWatchRuleList');
+      const evEl = document.getElementById('chungyakWatchEventList');
+      if (!runEl || !ruleEl || !evEl) return;
+      try {
+        const [health, rules, events, deliveries] = await Promise.all([
+          req('/api/chungyak/watch-health?limit=10'),
+          req('/api/chungyak/watch-rules?limit=30'),
+          req('/api/chungyak/watch-events?limit=20'),
+          req('/api/chungyak/watch-deliveries?limit=20'),
+        ]);
+        const h = health || {};
+        const q = h.quota_today || {};
+        const rs = h.rules || {};
+        if (statsEl) {
+          statsEl.innerHTML = [
+            ['📌 활성 규칙', `${rs.active || 0}/${rs.total || 0}`],
+            ['🟢 FRESH 배치', (h.run_status && h.run_status.FRESH) || 0],
+            ['🧾 관측(ACTIVE)', (h.observations && h.observations.ACTIVE) || 0],
+            ['📨 오늘 quota', `${q.used || 0} (${q.chats || 0}명)`],
+          ].map(([label, n]) => `<div class="watch-stat"><b>${esc(n)}</b><span>${esc(label)}</span></div>`).join('');
+        }
+        const runs = Array.isArray(h.runs) ? h.runs : [];
+        runEl.innerHTML = `<div class="hist-meta">배치: ${esc(chungyakCountLine(h.run_status))} · 이벤트: ${esc(chungyakCountLine(h.events))} · 발송: ${esc(chungyakCountLine(h.deliveries))} · 해제: ${esc((h.observations && h.observations.REVOKED) || 0)}</div>` + (runs.map(r => `
+          <div class="hist-card" data-run-status="${esc(r.status)}">
+            <div class="hist-card-top">
+              <span><b>LAWD ${esc(r.scope_key)}</b> <span class="hist-meta">${esc(r.as_of_kst || '-')} · ${esc(r.months || '-')}개월</span></span>
+              <span class="hist-badge ${r.status === 'FRESH' ? 'ok' : (r.status === 'RUNNING' ? 'warn' : 'bad')}">${esc(r.status)}</span>
+            </div>
+            <div class="hist-meta">페이지 ${esc(r.successful_pages ?? '-')}/${esc(r.required_pages ?? '-')} · 행 ${esc(r.row_count ?? '-')} · 신규 ${esc(r.new_observations ?? '-')} · 해제 ${esc(r.revoked_observations ?? '-')} · 이벤트 ${esc(r.events_created ?? '-')}${r.initial_backfill ? ' · 초기백필(무발송)' : ''}${r.error_detail ? ' · 사유 ' + esc(r.error_detail) : ''}</div>
+          </div>`).join('') || '<div class="hist-meta">수집 배치가 아직 없습니다.</div>');
+        const rl = Array.isArray(rules) ? rules : [];
+        ruleEl.innerHTML = rl.map(w => `
+          <div class="hist-card" data-rule-active="${w.is_active ? '1' : '0'}">
+            <div class="hist-card-top">
+              <span><b>${esc(w.label || w.apt_name || w.apt_seq || ('LAWD ' + w.lawd_cd))}</b> <span class="hist-meta">${esc(w.chat_id_masked)} · ${esc(w.target_kind)} v${esc(w.rule_version)}</span></span>
+              <span class="hist-badge ${w.is_active ? 'ok' : 'bad'}">${w.is_active ? 'ACTIVE' : 'OFF'}</span>
+            </div>
+            <div class="hist-meta">LAWD ${esc(w.lawd_cd)}${w.apt_seq ? ' · aptSeq <code>' + esc(w.apt_seq) + '</code>' : ''} · 면적 ${esc(w.area_min_m2 || '-')}~${esc(w.area_max_m2 || '-')}㎡ ±${esc(w.area_tolerance_m2 || '-')} · 예산 ${esc(w.budget_manwon ? w.budget_manwon + '만' : '-')} · ${[w.notify_budget ? '예산' : '', w.notify_new_high ? '신고가' : '', w.notify_sharp_drop ? '급락' : ''].filter(Boolean).map(esc).join('/') || '-'}</div>
+          </div>`).join('') || '<div class="hist-meta">주거 레이더 규칙이 없습니다.</div>';
+        const el = Array.isArray(events) ? events : [];
+        const dl = Array.isArray(deliveries) ? deliveries : [];
+        const slotByEvent = {};
+        dl.forEach(d => { slotByEvent[d.event_id] = d; });
+        evEl.innerHTML = el.map(ev => {
+          const d = slotByEvent[ev.event_id];
+          return `
+          <div class="hist-card" data-event-state="${esc(ev.state)}">
+            <div class="hist-card-top">
+              <span><b>${esc(ev.event_type)}</b> <span class="hist-meta">${esc(ev.chat_id_masked)} · rule ${esc(ev.rule_id)} v${esc(ev.rule_version)}</span></span>
+              <span class="hist-badge ${ev.state === 'SENT' ? 'ok' : (ev.state === 'QUEUED_MORNING' || ev.state === 'PENDING' ? 'warn' : 'bad')}">${esc(ev.state)}</span>
+            </div>
+            <div class="hist-meta">거래가 ${esc(ev.metric_value || '-')}만 · 기준 ${esc(ev.baseline_value || '-')}만 · Δ ${esc(ev.delta_value || '-')}만${ev.delta_pct ? ' (' + esc(ev.delta_pct) + '%)' : ''} · 표본 ${esc(ev.sample_count ?? '-')} · ${esc(ev.source_freshness)} ${esc(ev.source_as_of_kst || '-')} · 예정 ${esc(ev.scheduled_at_kst || '-')}${d ? ' · 슬롯 ' + esc(d.quota_slot) + ' ' + esc(d.status) : ''}</div>
+          </div>`;
+        }).join('') || '<div class="hist-meta">감지된 레이더 이벤트가 없습니다.</div>';
+      } catch (e) {
+        if (statsEl) statsEl.innerHTML = '';
+        runEl.innerHTML = `<div style="color:var(--danger);">주거 레이더 현황 로드 실패: ${esc(e.message)}</div>`;
+        ruleEl.innerHTML = '';
+        evEl.innerHTML = '';
       }
     }
 
@@ -5786,7 +5904,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <td data-label="유형">${dispatchKindLabel(j.kind, j.is_forced)}</td>
               <td data-label="성공률"><b>${pct}%</b> <span class="hist-meta">(${ok}/${total})</span></td>
               <td data-label="상태">${deliveryStatusBadge(j.status)}</td>
-              <td data-label="상세"><button class="btn btn-sm hist-touch" data-job-id="${esc(j.job_id)}" onclick="openJobDetail(this.dataset.jobId)">상세보기</button></td>
+              <td data-label="상세"><button class="btn btn-sm hist-touch" type="button" data-ui-action="open-job-detail" data-job-id="${esc(j.job_id)}">상세보기</button></td>
             </tr>`;
         }).join('');
       } catch (e) {
@@ -6179,12 +6297,13 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           res.inline_keyboard.forEach(row => {
             row.forEach(btn => {
               const b = document.createElement('button');
+              b.type = 'button';
               b.className = 'sim-kb-btn';
               b.textContent = btn.text;
-              b.onclick = () => {
+              b.addEventListener('click', () => {
                 if (btn.callback_data) runSim(null, btn.callback_data, bid);
-                else if (btn.url) window.open(btn.url, '_blank');
-              };
+                else if (btn.url) window.open(btn.url, '_blank', 'noopener');
+              });
               box.appendChild(b);
             });
           });
@@ -6538,6 +6657,133 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       showAdminLoginGate('로그아웃되었습니다.');
     }
 
+    // [ADMIN-SYNC-04] CSP-safe delegated UI actions — no inline on* handlers.
+    // Dynamic values travel only through esc()-escaped data-* attributes and are read via element.dataset.
+    const UI_CLICK_ACTIONS = {
+      'token-open': () => openAdminTokenModal(),
+      'token-close': () => closeAdminTokenModal(false),
+      'token-save': () => saveAdminTokenFromModal(),
+      'token-clear': () => clearAdminTokenFromModal(),
+      'sync-all-bots': () => syncAllBots(),
+      'refresh-tab': () => refreshCurrentTab(),
+      'user-subtab': el => switchUserSubTab(el.dataset.userSubtab),
+      'new-user': () => openNewUserModal(),
+      'filter-tier': el => filterTier(el.dataset.tier || ''),
+      'new-bot': () => openNewBotModal(),
+      'load-schedules': () => loadSchedules(),
+      'kids-catalog-load': () => loadKidsCatalog(),
+      'kids-catalog-clear': () => { const ta = document.getElementById('kidsCatalogImportJson'); if (ta) ta.value = ''; },
+      'kids-catalog-import': () => importKidsCatalog(),
+      'save-thresholds': () => saveThresholds(),
+      'history-subpane': el => switchHistorySubpane(el.dataset.subpane),
+      'load-dispatch-history': () => loadDispatchHistory(),
+      'load-audit-logs': () => loadAuditLogs(),
+      'audit-page': el => pageAuditLogs(el.dataset.auditPage === 'prev' ? -1 : 1),
+      'open-sim': el => openSimModal(el.dataset.botId || undefined),
+      'close-modal': el => closeModal(el.dataset.modalId),
+      'run-sim': el => runSim(el.dataset.simCmd),
+      'clear-sim': () => clearSim(),
+      'bf-test': () => dispatchBriefingTest(),
+      'bf-subscribers': () => dispatchBriefingSubscribers(),
+      'bf-custom-notice': () => dispatchCustomNotice(),
+      'save-bot': () => saveBot(),
+      'save-user': () => saveUser(),
+      'confirm-add-sub': () => confirmAddSub(),
+      'user-history-tab': el => switchUserHistoryTab(el.dataset.uhtab),
+      'dispatch-bot-to-user': el => dispatchBotToUser(el.dataset.uid, el.dataset.botId, el.dataset.botName, el.dataset.userName),
+      'unsub-user': el => unsubUser(el.dataset.uid, el.dataset.botId, el.dataset.botName),
+      'approve-upgrade': el => handleApproveBtnClick(el),
+      'reject-upgrade': el => handleRejectBtnClick(el),
+      'batch-approve': el => handleBatchApproveClick(parseInt(el.dataset.pendingCount, 10) || 0),
+      'toggle-upgrade-history': () => toggleUpgradeHistory(),
+      'toggle-user': el => toggleUserAccordion(el.dataset.uid),
+      'copy-uid': el => {
+        const uid = el.dataset.uid || '';
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(uid);
+        toast('ID가 복사되었습니다');
+      },
+      'add-sub': el => openAddSubModal(el.dataset.uid),
+      'edit-user': el => openEditUserModal(el.dataset.uid),
+      'user-history': el => openUserHistoryModal(el.dataset.uid),
+      'delete-user': el => deleteUser(el.dataset.uid),
+      'select-bot': el => selectBot(el.dataset.botId),
+      'open-briefing': el => openBriefingModal(el.dataset.botId),
+      'edit-bot': el => openEditBotModal(el.dataset.botId),
+      'inline-preview': el => loadInlineBriefingPreview(el.dataset.botId, el.dataset.presetId),
+      'preset-preview': el => loadPresetPreview(el.dataset.botId, el.dataset.presetId, el),
+      'sched-save': el => schedSave(el.dataset.taskId, el.dataset.migrate === '1'),
+      'sched-cancel-migration': () => { SCH.pendingMigration = null; renderScheduleBanner(); },
+      'sched-preset': el => schedApplyPreset(el.dataset.taskId, el.dataset.presetId),
+      'sched-days': el => schedSetDays(el.dataset.taskId, el.dataset.daysMode),
+      'sched-weekday': el => schedToggleWeekday(el.dataset.taskId, parseInt(el.dataset.dow, 10)),
+      'sched-remove-time': el => schedRemoveTime(el.dataset.taskId, el.dataset.time),
+      'sched-toggle': el => schedToggle(el.dataset.taskId),
+      'sched-add-time': el => schedAddTime(el.dataset.taskId),
+      'sched-preview': el => schedPreview(el.dataset.taskId),
+      'open-job-detail': el => { if (el.dataset.jobId) openJobDetail(el.dataset.jobId); },
+    };
+    const UI_CHANGE_ACTIONS = {
+      'load-audit-logs': () => loadAuditLogs(),
+      'change-tier': el => changeTier(el.dataset.uid, el.value),
+      'threshold': el => {
+        const sym = el.dataset.sym;
+        if (sym && S.thresholds && S.thresholds[sym]) S.thresholds[sym].threshold = parseFloat(el.value);
+      },
+    };
+    const UI_INPUT_ACTIONS = {
+      'search-users': () => debouncedSearchUsers(),
+      'search-audit': () => debouncedLoadAuditLogs(),
+    };
+    const UI_ENTER_ACTIONS = {
+      'token-save': () => saveAdminTokenFromModal(),
+    };
+
+    function initUiActionDelegation() {
+      document.addEventListener('click', ev => {
+        const el = ev.target && ev.target.closest ? ev.target.closest('[data-ui-action]') : null;
+        if (!el || el.disabled) return;
+        const fn = UI_CLICK_ACTIONS[el.dataset.uiAction];
+        if (fn) fn(el, ev);
+      });
+      document.addEventListener('keydown', ev => {
+        const el = ev.target;
+        if (!el || !el.dataset) return;
+        if (ev.key === 'Enter' && el.dataset.uiEnter) {
+          const fn = UI_ENTER_ACTIONS[el.dataset.uiEnter];
+          if (fn) { ev.preventDefault(); fn(el, ev); }
+          return;
+        }
+        // role="button" containers (non-<button>) get keyboard activation
+        if ((ev.key === 'Enter' || ev.key === ' ') && el.dataset.uiAction && el.getAttribute('role') === 'button') {
+          const fn = UI_CLICK_ACTIONS[el.dataset.uiAction];
+          if (fn) { ev.preventDefault(); fn(el, ev); }
+        }
+      });
+      document.addEventListener('change', ev => {
+        const el = ev.target && ev.target.closest ? ev.target.closest('[data-ui-change]') : null;
+        if (!el) return;
+        const fn = UI_CHANGE_ACTIONS[el.dataset.uiChange];
+        if (fn) fn(el, ev);
+      });
+      document.addEventListener('input', ev => {
+        const el = ev.target && ev.target.closest ? ev.target.closest('[data-ui-input]') : null;
+        if (!el) return;
+        const fn = UI_INPUT_ACTIONS[el.dataset.uiInput];
+        if (fn) fn(el, ev);
+      });
+      // Splash image fallback (replaces inline onerror)
+      document.querySelectorAll('img[data-fallback-src]').forEach(img => {
+        const applyFallback = () => {
+          const fb = img.dataset.fallbackSrc;
+          if (!fb || img.dataset.fallbackApplied === '1') return;
+          img.dataset.fallbackApplied = '1';
+          img.src = fb;
+        };
+        img.addEventListener('error', applyFallback, { once: true });
+        if (img.complete && img.naturalWidth === 0 && img.getAttribute('src')) applyFallback();
+      });
+    }
+
     function initAdminAuthBindings() {
       const form = document.getElementById('adminLoginForm');
       if (form) form.addEventListener('submit', submitAdminLogin);
@@ -6553,6 +6799,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
 
     async function bootAdminConsole() {
       initSplashLoader();
+      initUiActionDelegation();
       initUserBotContextDelegation();
       initNavDelegation();
       initAdminAuthBindings();

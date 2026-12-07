@@ -32,6 +32,17 @@ from datetime import date, datetime, timedelta
 from typing import Any, Callable, Iterable, Optional
 
 from market_brief.channels.http_keepalive import answer_callback_once, callback_ack_scope
+from market_brief.channels.tg_ui_style import (
+    NAV_BACK,
+    NAV_CANCEL,
+    NAV_DELETE,
+    NAV_HOME,
+    tg_btn,
+    tg_confirm_row,
+    tg_fit_rows,
+    tg_footer,
+    tg_url_btn,
+)
 
 from kids_compass.channels.telegram import (
     PUSH_MESSAGE_SENTINEL,
@@ -172,10 +183,6 @@ def cb(*parts: object) -> str:
     return data
 
 
-def _btn(text: str, data: str) -> dict[str, str]:
-    return {"text": text, "callback_data": data}
-
-
 class _UrlButton(dict[str, str]):
     """URL button that keeps legacy callback-only test helpers harmless.
 
@@ -195,15 +202,12 @@ class _UrlButton(dict[str, str]):
 
 
 def _url_btn(text: str, url: str) -> dict[str, str]:
-    return _UrlButton(text=text, url=url)
+    """``tg_url_btn`` (shared validation) wrapped in the legacy-compatible ``_UrlButton``."""
+    return _UrlButton(tg_url_btn(text, url))
 
 
 def _kb(rows: list[list[dict[str, str]]]) -> dict[str, Any]:
     return {"inline_keyboard": rows}
-
-
-def _chunks(items: list, size: int) -> list[list]:
-    return [items[i:i + size] for i in range(0, len(items), size)]
 
 
 def parse_user_date(text: str) -> Optional[date]:
@@ -251,8 +255,8 @@ def push_window(day: date) -> str:
     return f"{y}-W{w:02d}"
 
 
-HOME_ROW = [_btn("🏠 홈", cb("home"))]
-CANCEL_ROW = [_btn("❌ 취소", cb("ob", "x"))]
+HOME_ROW = tg_footer(home_callback=cb("home"))[0]
+CANCEL_ROW = [tg_btn(NAV_CANCEL, cb("ob", "x"))]
 
 
 # ── Keyboards ─────────────────────────────────────────────────
@@ -261,24 +265,24 @@ def build_home_keyboard(children: Optional[list] = None, has_profile: bool = Fal
     children = children or []
     if not has_profile and not children:
         return _kb([
-            [_btn("➕ 아이 등록", cb("ob", "c")), _btn("🤰 임신 중이에요", cb("ob", "p"))],
-            [_btn("🏠 집콕놀이·발달", cb("hp"))],
-            [_btn("🥣 먹거리·이유식", cb("fd"))],
-            [_btn("🌡 해열제 계산", cb("fvr")), _btn("🌙 달빛병원", cb("hsp"))],
-            [_btn("🎈 주말 나들이", cb("exp")), _btn("⏰ 예약 D-Day", cb("dday"))],
-            [_btn("🤰 태교·바우처", cb("preg")), _btn("🔔 알림 설정", cb("set"))],
-            [_btn("💬 의견·오류 제보", cb("inq"))],
+            [tg_btn("➕ 아이 등록", cb("ob", "c")), tg_btn("🤰 임신 중이에요", cb("ob", "p"))],
+            [tg_btn("🏠 집콕놀이·발달", cb("hp"))],
+            [tg_btn("🥣 먹거리·이유식", cb("fd"))],
+            [tg_btn("🌡 해열제 계산", cb("fvr")), tg_btn("🌙 달빛병원", cb("hsp"))],
+            [tg_btn("🎈 주말 나들이", cb("exp")), tg_btn("⏰ 예약 D-Day", cb("dday"))],
+            [tg_btn("🤰 태교·바우처", cb("preg")), tg_btn("🔔 알림 설정", cb("set"))],
+            [tg_btn("💬 의견·오류 제보", cb("inq"))],
         ])
     rows: list[list[dict[str, str]]] = []
     if len(children) > 1:
-        rows += _chunks([_btn(("⭐ " if c.is_primary else "") + c.nickname, cb("ch", "p", c.child_id))
-                         for c in children[:4]], 3)
-        rows.append([_btn("👨‍👩‍👧 형제 함께 보기", cb("hub", "out", "t"))])
+        rows += tg_fit_rows([tg_btn(("⭐ " if c.is_primary else "") + c.nickname, cb("ch", "p", c.child_id))
+                             for c in children[:4]], cols=2)
+        rows.append([tg_btn("👨‍👩‍👧 형제 함께 보기", cb("hub", "out", "t"))])
     rows += [
-        [_btn("🏥 병원·해열제", cb("hub", "med")), _btn("🏠 집콕놀이·발달", cb("hp"))],
-        [_btn("🥣 먹거리·이유식", cb("fd")), _btn("🎈 나들이·체험", cb("exp"))],
-        [_btn("⏰ 예약 D-Day", cb("dday")), _btn("🤰 지원금·임신", cb("preg"))],
-        [_btn("⚙️ 아이·알림 설정", cb("set"))],
+        [tg_btn("🏥 병원·해열제", cb("hub", "med")), tg_btn("🏠 집콕놀이·발달", cb("hp"))],
+        [tg_btn("🥣 먹거리·이유식", cb("fd")), tg_btn("🎈 나들이·체험", cb("exp"))],
+        [tg_btn("⏰ 예약 D-Day", cb("dday")), tg_btn("🤰 지원금·임신", cb("preg"))],
+        [tg_btn("⚙️ 아이·알림 설정", cb("set"))],
     ]
     return _kb(rows)
 
@@ -292,16 +296,17 @@ FOOD_CATEGORY_BUTTONS: tuple[tuple[str, str, str], ...] = (
 
 
 def build_food_hub_keyboard() -> dict[str, Any]:
-    rows = [[_btn(label, cb("fd", "c", category)) for label, category, _ in FOOD_CATEGORY_BUTTONS[:2]],
-            [_btn(label, cb("fd", "c", category)) for label, category, _ in FOOD_CATEGORY_BUTTONS[2:]],
-            [_btn("🔍 음식 이름 검색", cb("fd", "q"))],
+    rows = [[tg_btn(label, cb("fd", "c", category)) for label, category, _ in FOOD_CATEGORY_BUTTONS[:2]],
+            [tg_btn(label, cb("fd", "c", category)) for label, category, _ in FOOD_CATEGORY_BUTTONS[2:]],
+            [tg_btn("🔍 음식 이름 검색", cb("fd", "q"))],
             HOME_ROW]
     return _kb(rows)
 
 
 def build_food_list_keyboard(items: list[FoodItem]) -> dict[str, Any]:
-    rows = [[_btn(f"🥣 {item.name}", cb("fd", "i", item.food_id))] for item in items[:8]]
-    rows += [[_btn("🔍 음식 이름 검색", cb("fd", "q"))], [_btn("◀ 먹거리 사전", cb("fd")), *HOME_ROW]]
+    rows = [[tg_btn(f"🥣 {item.name}", cb("fd", "i", item.food_id))] for item in items[:8]]
+    rows += [[tg_btn("🔍 음식 이름 검색", cb("fd", "q"))]]
+    rows += tg_footer(back_callback=cb("fd"), home_callback=cb("home"))
     return _kb(rows)
 
 
@@ -338,7 +343,7 @@ def get_kids_guide_url(content_id: str) -> Optional[str]:
 
 
 def build_food_detail_keyboard(content_id: Optional[str] = None) -> dict[str, Any]:
-    rows = [[_btn("◀ 먹거리 사전", cb("fd")), _btn("🔍 다시 검색", cb("fd", "q"))]]
+    rows = [[tg_btn(NAV_BACK, cb("fd")), tg_btn("🔍 다시 검색", cb("fd", "q"))]]
     if content_id and (url := get_kids_guide_url(content_id)):
         rows.append([_url_btn("📖 상세 가이드 보기", url)])
     rows.append(HOME_ROW)
@@ -347,7 +352,7 @@ def build_food_detail_keyboard(content_id: Optional[str] = None) -> dict[str, An
 
 def build_home_play_stage_keyboard() -> dict[str, Any]:
     """All manual play buckets, including pregnancy, for unregistered users."""
-    rows = [[_btn(PLAY_STAGE_LABELS[stage], cb("hp", "p", stage))]
+    rows = [[tg_btn(PLAY_STAGE_LABELS[stage], cb("hp", "p", stage))]
             for stage in (PlayStage.M0_11.value, PlayStage.M12_23.value, PlayStage.M24_47.value,
                           PlayStage.Y4_7.value, PlayStage.Y8_13.value, PlayStage.PREG.value)]
     rows.append(HOME_ROW)
@@ -361,9 +366,9 @@ def build_home_play_keyboard(stage: str, offset: int = 0, db: Optional[KidsCompa
     total = len(all_items)
     next_offset = (int(offset) + len(items)) % total if total else 0
     rows = [
-        [_btn("🎲 다른 놀이", cb("hp", "n", stage, next_offset)),
-         _btn("🌱 발달·훈육", cb("hp", "d", stage))],
-        [_btn("🔄 연령 변경", cb("hp", "s"))],
+        [tg_btn("🎲 다른 놀이", cb("hp", "n", stage, next_offset)),
+         tg_btn("🌱 발달·훈육", cb("hp", "d", stage))],
+        [tg_btn("🔄 연령 변경", cb("hp", "s"))],
     ]
     if items and (url := get_kids_guide_url(items[0].play_id)):
         rows.append([_url_btn("📖 상세 가이드 보기", url)])
@@ -386,7 +391,7 @@ def build_dev_guide_keyboard(stage: str, db: Optional[KidsCompassDatabase] = Non
         guides = get_dev_guides(dev_stage, db=db)
         guide_id = guides[0].guide_id if guides else None
     rows = [
-        [_btn("🏠 놀이 보기", cb("hp", "p", stage)), _btn("🔄 연령 변경", cb("hp", "s"))],
+        [tg_btn("🏠 놀이 보기", cb("hp", "p", stage)), tg_btn("🔄 연령 변경", cb("hp", "s"))],
     ]
     if guide_id and (url := get_kids_guide_url(guide_id)):
         rows.append([_url_btn("📖 상세 가이드 보기", url)])
@@ -395,42 +400,42 @@ def build_dev_guide_keyboard(stage: str, db: Optional[KidsCompassDatabase] = Non
 
 
 def build_fever_keyboard(children: list) -> dict[str, Any]:
-    rows = [[_btn(f"👧 {c.nickname} ({c.weight_kg:g}kg)" if c.weight_kg else f"👧 {c.nickname} (체중 선택)",
+    rows = [[tg_btn(f"👧 {c.nickname} ({c.weight_kg:g}kg)" if c.weight_kg else f"👧 {c.nickname} (체중 선택)",
                   cb("fvr", "c", c.child_id))] for c in children[:4]]
-    rows.append([_btn("🚨 생후 3개월 미만", cb("fvr", "m3"))])
-    rows += _chunks([_btn(f"4~5개월 {kg}kg", cb("fvr", "m5", kg)) for kg in QUICK_WEIGHTS_4_5M], 2)
-    rows += _chunks([_btn(f"{kg}kg", cb("fvr", "w", kg)) for kg in QUICK_WEIGHTS_6M], 5)
-    rows.append([_btn("🔥 미해열 대처", cb("fvr", "x"))])
-    rows.append([_btn("🌙 달빛병원", cb("hsp")), *HOME_ROW])
+    rows.append([tg_btn("🚨 생후 3개월 미만", cb("fvr", "m3"))])
+    rows += tg_fit_rows([tg_btn(f"4~5개월 {kg}kg", cb("fvr", "m5", kg)) for kg in QUICK_WEIGHTS_4_5M], cols=2)
+    rows += tg_fit_rows([tg_btn(f"{kg}kg", cb("fvr", "w", kg)) for kg in QUICK_WEIGHTS_6M], cols=5)
+    rows.append([tg_btn("🔥 미해열 대처", cb("fvr", "x"))])
+    rows.append([tg_btn("🌙 달빛병원", cb("hsp")), *HOME_ROW])
     return _kb(rows)
 
 
 def build_child_weight_keyboard(child_id: int, months: int) -> dict[str, Any]:
     weights = QUICK_WEIGHTS_4_5M if months < NSAID_MIN_MONTHS else QUICK_WEIGHTS_6M
-    rows = _chunks([_btn(f"{kg}kg", cb("fvr", "cw", child_id, kg)) for kg in weights], 5)
-    rows.append([_btn("◀ 계산기", cb("fvr")), *HOME_ROW])
+    rows = tg_fit_rows([tg_btn(f"{kg}kg", cb("fvr", "cw", child_id, kg)) for kg in weights], cols=5)
+    rows += tg_footer(back_callback=cb("fvr"), home_callback=cb("home"))
     return _kb(rows)
 
 
 def build_child_weight_edit_keyboard(child_id: int) -> dict[str, Any]:
-    rows = _chunks([_btn(f"{kg}kg", cb("ch", "ws", child_id, kg)) for kg in QUICK_WEIGHTS_6M], 5)
-    rows.append([_btn("◀ 아이·알림 설정", cb("set")), *HOME_ROW])
+    rows = tg_fit_rows([tg_btn(f"{kg}kg", cb("ch", "ws", child_id, kg)) for kg in QUICK_WEIGHTS_6M], cols=5)
+    rows += tg_footer(back_callback=cb("set"), home_callback=cb("home"))
     return _kb(rows)
 
 
 def build_fever_result_keyboard() -> dict[str, Any]:
     return _kb([
-        [_btn("🔥 미해열 대처", cb("fvr", "x")), _btn("🌙 달빛병원", cb("hsp"))],
-        [_btn("◀ 계산기", cb("fvr")), *HOME_ROW],
+        [tg_btn("🔥 미해열 대처", cb("fvr", "x")), tg_btn("🌙 달빛병원", cb("hsp"))],
+        *tg_footer(back_callback=cb("fvr"), home_callback=cb("home")),
     ])
 
 
 def build_hospital_region_keyboard() -> dict[str, Any]:
-    return _kb([[_btn(name, cb("hsp", "r", code)) for code, name in REGION_CODES.items()], HOME_ROW])
+    return _kb([[tg_btn(name, cb("hsp", "r", code)) for code, name in REGION_CODES.items()], HOME_ROW])
 
 
 def build_hospital_list_keyboard() -> dict[str, Any]:
-    return _kb([[_btn("◀ 지역 선택", cb("hsp")), _btn("🌡 해열제", cb("fvr"))], HOME_ROW])
+    return _kb([[tg_btn(NAV_BACK, cb("hsp")), tg_btn("🌡 해열제", cb("fvr"))], HOME_ROW])
 
 
 def build_exp_age_keyboard() -> dict[str, Any]:
@@ -438,10 +443,10 @@ def build_exp_age_keyboard() -> dict[str, Any]:
     for ag in (AgeGroup.PREGNANCY, AgeGroup.INFANT, AgeGroup.PRESCHOOL, AgeGroup.ELEMENTARY):
         short = ag.label.split(" (")[0]
         mode = default_exp_mode(ag)
-        rows.append([_btn(f"{short} ☀️", cb("exp", "a", ag.value, "sunny", mode)),
-                     _btn(f"{short} ☔", cb("exp", "a", ag.value, "rain", mode))])
-    rows += _chunks([_btn(c.label, cb("exp", "c", c.value)) for c in ExperienceCategory], 2)
-    rows.append([_btn("⏰ 예약 D-Day", cb("dday")), *HOME_ROW])
+        rows.append([tg_btn(f"{short} ☀️", cb("exp", "a", ag.value, "sunny", mode)),
+                     tg_btn(f"{short} ☔", cb("exp", "a", ag.value, "rain", mode))])
+    rows += tg_fit_rows([tg_btn(c.label, cb("exp", "c", c.value)) for c in ExperienceCategory], cols=2)
+    rows.append([tg_btn("⏰ 예약 D-Day", cb("dday")), *HOME_ROW])
     return _kb(rows)
 
 
@@ -451,13 +456,13 @@ def build_exp_result_keyboard(age: Optional[AgeGroup] = None, weather: Optional[
     if age is not None:
         mode = mode or default_exp_mode(age)
         other = "rain" if weather == "sunny" else "sunny"
-        row = [_btn("☔ 실내만 보기" if other == "rain" else "☀️ 맑음 추천", cb("exp", "a", age.value, other, mode))]
+        row = [tg_btn("☔ 실내만 보기" if other == "rain" else "☀️ 맑음 추천", cb("exp", "a", age.value, other, mode))]
         if age != AgeGroup.PREGNANCY:
             flip = "all" if mode == "walk" else "walk"
-            row.append(_btn("📅 예약 포함" if flip == "all" else "⚡ 현장직행만",
+            row.append(tg_btn("📅 예약 포함" if flip == "all" else "⚡ 현장직행만",
                             cb("exp", "a", age.value, weather or "sunny", flip)))
         rows.append(row)
-    rows.append([_btn("◀ 연령·테마", cb("exp")), _btn("⏰ 예약 D-Day", cb("dday"))])
+    rows.append([tg_btn(NAV_BACK, cb("exp")), tg_btn("⏰ 예약 D-Day", cb("dday"))])
     rows.append(HOME_ROW)
     return _kb(rows)
 
@@ -465,24 +470,24 @@ def build_exp_result_keyboard(age: Optional[AgeGroup] = None, weather: Optional[
 def build_hub_result_keyboard(code: str, together: bool, multi_child: bool) -> dict[str, Any]:
     rows = []
     if multi_child:
-        rows.append([_btn("⭐ 대표 아이만" if together else "👨‍👩‍👧 형제 함께",
+        rows.append([tg_btn("⭐ 대표 아이만" if together else "👨‍👩‍👧 형제 함께",
                           cb("hub", code) if together else cb("hub", code, "t"))])
-    rows.append([_btn("🎨 놀이", cb("hub", "pl")), _btn("🔬 학습", cb("hub", "ln")), _btn("🌳 야외", cb("hub", "out"))])
+    rows.append([tg_btn("🎨 놀이", cb("hub", "pl")), tg_btn("🔬 학습", cb("hub", "ln")), tg_btn("🌳 야외", cb("hub", "out"))])
     rows.append(HOME_ROW)
     return _kb(rows)
 
 
 def build_med_hub_keyboard() -> dict[str, Any]:
     return _kb([
-        [_btn("🌡 해열제 계산", cb("fvr")), _btn("🌙 달빛병원", cb("hsp"))],
-        [_btn("🩺 검진·접종 일정 보기", cb("ms", "l"))],
+        [tg_btn("🌡 해열제 계산", cb("fvr")), tg_btn("🌙 달빛병원", cb("hsp"))],
+        [tg_btn("🩺 검진·접종 일정 보기", cb("ms", "l"))],
         HOME_ROW,
     ])
 
 
 def build_milestone_keyboard(items: list[dict], limit: int = 6) -> dict[str, Any]:
-    buttons = [_btn(f"✅ {n} 확인 완료", cb("ms", "ok", it["milestone_id"])) for n, it in enumerate(items[:limit], 1)]
-    return _kb(_chunks(buttons, 2) + [HOME_ROW])
+    buttons = [tg_btn(f"✅ {n} 확인 완료", cb("ms", "ok", it["milestone_id"])) for n, it in enumerate(items[:limit], 1)]
+    return _kb(tg_fit_rows(buttons, cols=2) + [HOME_ROW])
 
 
 def build_settings_keyboard(profile: dict, children: list, pregnancy=None) -> dict[str, Any]:
@@ -491,61 +496,63 @@ def build_settings_keyboard(profile: dict, children: list, pregnancy=None) -> di
     dd = "ON" if profile.get("alert_dday_reserve") else "OFF"
     together = (profile.get("alert_weekend_mode") or "TOGETHER") == "TOGETHER"
     rows = [
-        [_btn("💬 의견·오류 제보", cb("inq"))],
-        [_btn(f"🩺 검진·접종 알림 {hl}", cb("set", "h"))],
-        [_btn(f"🎈 목 17시 주말추천 {wk}", cb("set", "w"))],
-        [_btn(f"⏰ 월 9시 예약 D-Day {dd}", cb("set", "d"))],
-        [_btn("👨‍👩‍👧 주말추천: 형제 함께" if together else "⭐ 주말추천: 대표 아이만", cb("set", "m"))],
-        [_btn(("✅ " if profile.get("default_region") == name else "") + name, cb("set", "r", code))
+        [tg_btn("💬 의견·오류 제보", cb("inq"))],
+        [tg_btn(f"🩺 검진·접종 알림 {hl}", cb("set", "h"))],
+        [tg_btn(f"🎈 목 17시 주말추천 {wk}", cb("set", "w"))],
+        [tg_btn(f"⏰ 월 9시 예약 D-Day {dd}", cb("set", "d"))],
+        [tg_btn("👨‍👩‍👧 주말추천: 형제 함께" if together else "⭐ 주말추천: 대표 아이만", cb("set", "m"))],
+        [tg_btn(("✅ " if profile.get("default_region") == name else "") + name, cb("set", "r", code))
          for code, name in REGION_CODES.items()],
     ]
     for c in children[:4]:
-        row = [] if c.is_primary else [_btn(f"⭐ {c.nickname} 대표로", cb("ch", "p", c.child_id))]
-        rows.append(row + [_btn(f"⚖️ {c.nickname} 체중 수정", cb("ch", "w", c.child_id)),
-                           _btn(f"🗑 {c.nickname} 삭제", cb("ch", "x", c.child_id))])
+        row = [] if c.is_primary else [tg_btn(f"⭐ {c.nickname} 대표로", cb("ch", "p", c.child_id))]
+        rows += tg_fit_rows(row + [tg_btn(f"⚖️ {c.nickname} 체중 수정", cb("ch", "w", c.child_id)),
+                                   tg_btn(f"🗑 {c.nickname} 삭제", cb("ch", "x", c.child_id))], cols=2)
     if pregnancy is not None:
-        rows.append([_btn(f"🗑 {pregnancy.nickname} 임신정보 삭제", cb("preg", "x"))])
-    add_row = [_btn("➕ 아이 등록", cb("ob", "c"))]
+        rows.append([tg_btn(f"🗑 {pregnancy.nickname} 임신정보 삭제", cb("preg", "x"))])
+    add_row = [tg_btn("➕ 아이 등록", cb("ob", "c"))]
     if pregnancy is None:
-        add_row.append(_btn("🤰 임신 등록", cb("ob", "p")))
+        add_row.append(tg_btn("🤰 임신 등록", cb("ob", "p")))
     rows.append(add_row)
     rows.append(HOME_ROW)
     return _kb(rows)
 
 
 def build_delete_confirm_keyboard(child_id: int) -> dict[str, Any]:
-    return _kb([[_btn("🗑 네, 삭제", cb("ch", "xy", child_id)), _btn("취소", cb("set"))]])
+    return _kb([tg_confirm_row(cb("ch", "xy", child_id), cb("set"),
+                               confirm_label=NAV_DELETE, cancel_label=NAV_CANCEL)])
 
 
 def build_pregnancy_keyboard(has_profile: bool) -> dict[str, Any]:
-    rows = [[_btn("🌿 태교 산책 ☀️", cb("exp", "a", AgeGroup.PREGNANCY.value, "sunny", "all")),
-             _btn("🌿 실내 산책 ☔", cb("exp", "a", AgeGroup.PREGNANCY.value, "rain", "all"))]]
+    rows = [[tg_btn("🌿 태교 산책 ☀️", cb("exp", "a", AgeGroup.PREGNANCY.value, "sunny", "all")),
+             tg_btn("🌿 실내 산책 ☔", cb("exp", "a", AgeGroup.PREGNANCY.value, "rain", "all"))]]
     if has_profile:
-        rows.append([_btn("🗑 임신 정보 삭제", cb("preg", "x"))])
+        rows.append([tg_btn("🗑 임신 정보 삭제", cb("preg", "x"))])
     else:
-        rows.append([_btn("🤰 임신 정보 등록", cb("ob", "p"))])
+        rows.append([tg_btn("🤰 임신 정보 등록", cb("ob", "p"))])
     rows.append(HOME_ROW)
     return _kb(rows)
 
 
 def build_pregnancy_delete_confirm_keyboard() -> dict[str, Any]:
-    return _kb([[_btn("🗑 네, 삭제", cb("preg", "xy")), _btn("취소", cb("preg"))]])
+    return _kb([tg_confirm_row(cb("preg", "xy"), cb("preg"),
+                               confirm_label=NAV_DELETE, cancel_label=NAV_CANCEL)])
 
 
 def build_onboarding_region_keyboard() -> dict[str, Any]:
-    return _kb([[_btn(name, cb("ob", "r", code)) for code, name in REGION_CODES.items()], CANCEL_ROW])
+    return _kb([[tg_btn(name, cb("ob", "r", code)) for code, name in REGION_CODES.items()], CANCEL_ROW])
 
 
 def build_weekend_feedback_keyboard(pairs: list[tuple[ExperienceItem, str]]) -> dict[str, Any]:
-    rows = [[_btn(f"{n} 가봄", cb("fb", "v", token)), _btn(f"{n} 관심없음", cb("fb", "x", token))]
+    rows = [[tg_btn(f"{n} 가봄", cb("fb", "v", token)), tg_btn(f"{n} 관심없음", cb("fb", "x", token))]
             for n, (_, token) in enumerate(pairs, 1)]
     rows.append(HOME_ROW)
     return _kb(rows)
 
 
 def build_dday_push_keyboard(events: list) -> dict[str, Any]:
-    rows = [[_btn("🚫 이 예약 안 보기", cb("dd", "m", ev.booking_id))] for ev in events]
-    rows += [[_btn("⏰ 전체 D-Day 보기", cb("dday"))], HOME_ROW]
+    rows = [[tg_btn("🚫 이 예약 안 보기", cb("dd", "m", ev.booking_id))] for ev in events]
+    rows += [[tg_btn("⏰ 전체 D-Day 보기", cb("dday"))], HOME_ROW]
     return _kb(rows)
 
 
@@ -766,8 +773,8 @@ def dispatch_due_dose_timers(
         text = format_multi_dose_timers_push_html(named_timers)
         rows = []
         for timer, child_name in group:
-            rows.append([_btn(f"✅ {child_name} 열 내렸어요", cb("fvr", "tc", timer.child_id))])
-            rows.append([_btn("🌙 달빛병원", cb("hsp"))])
+            rows.append([tg_btn(f"✅ {child_name} 열 내렸어요", cb("fvr", "tc", timer.child_id))])
+            rows.append([tg_btn("🌙 달빛병원", cb("hsp"))])
         status, error = "SENT", None
         try:
             channel.send_message(uid, text, reply_markup=_kb(rows))
@@ -1135,7 +1142,7 @@ class KidsCompassInteractiveBot:
                 self.channel.send_message(
                     chat_id,
                     "⚠️ 의견은 1~500자로 입력해 주세요. 다시 입력해 주세요!",
-                    _kb([[_btn("❌ 취소", cb("inq", "x"))]]),
+                    _kb([[tg_btn(NAV_CANCEL, cb("inq", "x"))]]),
                 )
                 return
             self.db.add_feedback_note(chat_id, text)
@@ -1276,7 +1283,7 @@ class KidsCompassInteractiveBot:
                 self.channel.send_message(
                     chat_id,
                     "🚫 이 예약은 앞으로 월요일 알림에서 제외할게요. 예약 D-Day 화면에서는 계속 확인할 수 있어요.",
-                    _kb([[_btn("⏰ 전체 D-Day 보기", cb("dday"))], HOME_ROW]),
+                    _kb([[tg_btn("⏰ 전체 D-Day 보기", cb("dday"))], HOME_ROW]),
                 )
             else:
                 self._show_dday(chat_id, mid)
@@ -1393,7 +1400,7 @@ class KidsCompassInteractiveBot:
                                          self._clock() + ONBOARDING_TTL)
             self._safe_edit_or_send(chat_id, mid,
                                     "🔍 <b>음식 이름 검색</b>\n궁금한 음식 이름을 입력해 주세요\n(예: 꿀, 복숭아, 소고기)",
-                                    _kb([[_btn("❌ 취소", cb("fd"))]]))
+                                    _kb([[tg_btn(NAV_CANCEL, cb("fd"))]]))
         else:
             raise ValueError(action)
 
@@ -1498,8 +1505,8 @@ class KidsCompassInteractiveBot:
             child_id = int(token_row["child_id"])
             timer_note = "2시간 30분 뒤 교차복용 확인 타이머를 설정했어요." if result.get("timer_id") else "교차복용 후보가 없어 복용 기록만 남겼어요."
             markup = _kb([[
-                _btn("🔕 타이머 취소", cb("fvr", "tc", child_id)),
-                _btn("🌙 달빛병원", cb("hsp")),
+                tg_btn("🔕 타이머 취소", cb("fvr", "tc", child_id)),
+                tg_btn("🌙 달빛병원", cb("hsp")),
             ]])
             self.channel.send_message(chat_id, f"✅ 투약 기록을 저장했어요.\n{timer_note}", reply_markup=markup)
         elif action == "tc":
@@ -1674,7 +1681,7 @@ class KidsCompassInteractiveBot:
             chat_id,
             mid,
             "💬 <b>의견·오류 제보</b>\n봇 이용 중 불편한 점, 잘못된 정보, 추가 희망 기능을 편하게 입력해 주세요!\n(취소: /cancel)",
-            _kb([[_btn("❌ 취소", cb("inq", "x"))]]),
+            _kb([[tg_btn(NAV_CANCEL, cb("inq", "x"))]]),
         )
 
     def _route_milestone(self, chat_id: int, mid: Optional[int], action: str, args: list[str]) -> None:
@@ -1731,7 +1738,7 @@ class KidsCompassInteractiveBot:
                     result.recommended_ml, result.recommended_mg, float(weight), months,
                     result.product.concentration_mg_ml, now=now,
                 )
-                rows.append([_btn(f"💊 {ingredient.label} 방금 먹였어요", cb("fvr", "log", token))])
+                rows.append([tg_btn(f"💊 {ingredient.label} 방금 먹였어요", cb("fvr", "log", token))])
         keyboard = _kb(rows + build_fever_result_keyboard()["inline_keyboard"])
         self._safe_edit_or_send(chat_id, mid, format_fever_result_html(results, child, age_label), keyboard)
 

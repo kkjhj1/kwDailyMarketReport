@@ -74,6 +74,14 @@ case "$TASK" in
         # 정시 윈도우(08:00 <= now < 08:15) 판정은 chungyak 서비스가 강제 — 윈도우 밖 보상 발송 금지 [PROD-LIVE]
         "$APP_DIR/venv/bin/python" chungyak_bot_runner.py --dispatch --confirm-live --trigger CRON_TICK >> "$LOG_FILE" 2>&1
         ;;
+    chungyak_watch_collect)
+        # 주거 레이더 수집·판정 전용 (Telegram 호출 없음). FRESH 배치에서만 이벤트 생성 [PROD-LIVE]
+        "$APP_DIR/venv/bin/python" chungyak_bot_runner.py --watch-collect --trigger CRON_TICK >> "$LOG_FILE" 2>&1
+        ;;
+    chungyak_watch_dispatch)
+        # 08:00 <= now < 08:15 KST 윈도우·하루 3건 quota는 WatchRadar가 강제 — 윈도우 밖 보상 발송 금지 [PROD-LIVE]
+        "$APP_DIR/venv/bin/python" chungyak_bot_runner.py --watch-dispatch --confirm-live --trigger CRON_TICK >> "$LOG_FILE" 2>&1
+        ;;
     silver_weekly)
         "$APP_DIR/venv/bin/python" silver_bot_runner.py --dispatch-weekly >> "$LOG_FILE" 2>&1
         ;;

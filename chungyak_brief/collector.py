@@ -14,7 +14,7 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 import json
@@ -66,24 +66,39 @@ CmpetKey = tuple[str, str]
 
 @dataclass
 class MdlSummary:
-    """Per-notice aggregate of 주택형별 rows (Decimal only)."""
+    """Per-notice aggregate of 주택형별 rows (Decimal only).
+
+    `area_basis` (V2): EXCLUSIVE_M2 when every area came from HOUSE_TY (주택형 = 전용면적), SUPPLY_M2 when every area
+    came from SUPLY_AR, UNKNOWN when none / mixed. `compare=False` keeps legacy equality semantics."""
 
     min_price_eok: Optional[Decimal] = None
     min_area_m2: Optional[Decimal] = None
     max_area_m2: Optional[Decimal] = None
+    area_basis: str = field(default="UNKNOWN", compare=False)
+    _basis_mixed: bool = field(default=False, compare=False, repr=False)
 
-    def add(self, price: Optional[Decimal], area: Optional[Decimal]) -> None:
+    def _add_basis(self, basis: str) -> None:
+        if self._basis_mixed:
+            return
+        if self.min_area_m2 is None and self.max_area_m2 is None:
+            self.area_basis = basis
+        elif self.area_basis != basis:
+            self.area_basis, self._basis_mixed = "UNKNOWN", True
+
+    def add(self, price: Optional[Decimal], area: Optional[Decimal], basis: str = "UNKNOWN") -> None:
         if price is not None and (self.min_price_eok is None or price < self.min_price_eok):
             self.min_price_eok = price
         if area is not None:
+            self._add_basis(basis)
             if self.min_area_m2 is None or area < self.min_area_m2:
                 self.min_area_m2 = area
             if self.max_area_m2 is None or area > self.max_area_m2:
                 self.max_area_m2 = area
 
     def merge(self, other: "MdlSummary") -> None:
-        self.add(other.min_price_eok, other.min_area_m2)
-        self.add(None, other.max_area_m2)
+        basis = "UNKNOWN" if other._basis_mixed else other.area_basis
+        self.add(other.min_price_eok, other.min_area_m2, basis)
+        self.add(None, other.max_area_m2, basis)
 
 
 def parse_mdl_price_eok(value: Any) -> Optional[Decimal]:
@@ -101,19 +116,25 @@ def _positive_decimal(text: str) -> Optional[Decimal]:
     return dec if dec is not None and dec > 0 else None
 
 
-def parse_mdl_area(rec: dict[str, Any]) -> Optional[Decimal]:
-    """Leading number of HOUSE_TY ("055.0000A" -> 55.0000, "084.9903C" -> 84.9903); else SUPLY_AR. Positive only."""
+def parse_mdl_area_with_basis(rec: dict[str, Any]) -> tuple[Optional[Decimal], str]:
+    """(area, basis): HOUSE_TY leading number -> EXCLUSIVE_M2 (주택형 = 전용면적); else SUPLY_AR -> SUPPLY_M2."""
     house_ty = rec.get("HOUSE_TY")
     if house_ty is not None and not isinstance(house_ty, bool):
         m = _LEADING_NUMBER_RE.match(str(house_ty))
         if m:
             area = _positive_decimal(m.group(1))
             if area is not None:
-                return area
+                return area, "EXCLUSIVE_M2"
     suply = rec.get("SUPLY_AR")
     if suply is None or isinstance(suply, bool):
-        return None
-    return _positive_decimal(str(suply))
+        return None, "UNKNOWN"
+    area = _positive_decimal(str(suply))
+    return area, ("SUPPLY_M2" if area is not None else "UNKNOWN")
+
+
+def parse_mdl_area(rec: dict[str, Any]) -> Optional[Decimal]:
+    """Leading number of HOUSE_TY ("055.0000A" -> 55.0000, "084.9903C" -> 84.9903); else SUPLY_AR. Positive only."""
+    return parse_mdl_area_with_basis(rec)[0]
 
 
 def build_mdl_index(records: Iterable[Any]) -> dict[CmpetKey, MdlSummary]:
@@ -127,10 +148,10 @@ def build_mdl_index(records: Iterable[Any]) -> dict[CmpetKey, MdlSummary]:
         if not manage_no or not pblanc_no:
             continue
         price = parse_mdl_price_eok(rec.get("LTTOT_TOP_AMOUNT"))
-        area = parse_mdl_area(rec)
+        area, basis = parse_mdl_area_with_basis(rec)
         if price is None and area is None:
             continue
-        index.setdefault((manage_no, pblanc_no), MdlSummary()).add(price, area)
+        index.setdefault((manage_no, pblanc_no), MdlSummary()).add(price, area, basis)
     return index
 
 
@@ -330,6 +351,8 @@ def parse_record(source: str, rec: dict[str, Any], *, is_sample: bool = False) -
         is_sample=is_sample,
         move_in_ym=normalize_move_in_ym(rec.get("MVN_PREARNGE_YM")),  # additive sidecar; not in content_hash
     )
+    if notice.min_area_m2 is not None or notice.max_area_m2 is not None:
+        notice.area_basis = "SUPPLY_M2"  # Detail MIN/MAX_SUPLY_AR = 공급면적 (V2; not in content_hash)
     return notice.ensure_hash()
 
 
@@ -455,6 +478,8 @@ class ChungyakCollector:
                 n.min_area_m2 = summary.min_area_m2
             if summary.max_area_m2 is not None:
                 n.max_area_m2 = summary.max_area_m2
+            if summary.min_area_m2 is not None or summary.max_area_m2 is not None:
+                n.area_basis = summary.area_basis  # V2 실거래 면적 기준 (not in content_hash)
 
     def sources(self, include_officetel: bool = False) -> list[str]:
         base = ["APT", "REMNDR", "OPT"]

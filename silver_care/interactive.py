@@ -13,13 +13,25 @@ profile uses an in-place 2-step confirm. The legacy 7-step wizard (SC:new) is st
 backward compatibility but is no longer offered from the menu.
 """
 from __future__ import annotations
-from market_brief.channels.tg_ui_style import NAV_HOME
 import logging
 import re
 from datetime import date
 from typing import Any, Optional
 
 from market_brief.channels.http_keepalive import answer_callback_once, callback_ack_scope
+from market_brief.channels.tg_ui_style import (
+    NAV_BACK,
+    NAV_CANCEL,
+    NAV_DELETE,
+    NAV_HOME,
+    NAV_LIST,
+    NAV_SETTINGS,
+    tg_btn,
+    tg_confirm_row,
+    tg_fit_rows,
+    tg_pager,
+    tg_url_btn,
+)
 
 from silver_care.channels.telegram_card import (
     LIST_PAGE_SIZE,
@@ -80,16 +92,8 @@ def cb(*parts: object) -> str:
     return data
 
 
-def _btn(text: str, data: str) -> dict[str, str]:
-    return {"text": text, "callback_data": data}
-
-
 def _kb(rows: list[list[dict[str, str]]]) -> dict[str, Any]:
     return {"inline_keyboard": rows}
-
-
-def _chunks(items: list, size: int) -> list[list]:
-    return [items[i:i + size] for i in range(0, len(items), size)]
 
 
 def _josa(word: str, with_batchim: str, without_batchim: str) -> str:
@@ -115,29 +119,31 @@ def build_main_menu_keyboard(
     """연령대 1-클릭 버튼 2개 + 유틸리티 1줄 (찜한 혜택 · 주간 알림 토글). parents는 하위호환용."""
     year = ref_year or date.today().year
     return _kb([
-        [_btn(f"🟢 65세+ ({year - 65}년 이전) · 핵심 85%", cb("age", 65))],
-        [_btn(f"🟡 만 60~64세 ({year - 64}~{year - 60}년생)", cb("age", 60))],
-        [_btn("⭐ 찜한 혜택", cb("bm")), _btn(f"🔔 주간 알림 {'ON' if weekly_on else 'OFF'}", cb("wk"))],
+        [tg_btn(f"🟢 65세+ ({year - 65}년 이전) · 핵심 85%", cb("age", 65))],
+        [tg_btn(f"🟡 만 60~64세 ({year - 64}~{year - 60}년생)", cb("age", 60))],
+        [tg_btn("⭐ 찜한 혜택", cb("bm")), tg_btn(f"🔔 주간 알림 {'ON' if weekly_on else 'OFF'}", cb("wk"))],
     ])
 
 
 def build_wizard_keyboard(step: str, draft: dict[str, Any]) -> Optional[dict[str, Any]]:
-    cancel = [_btn("✖ 취소", cb("m"))]
+    cancel = [tg_btn(NAV_CANCEL, cb("m"))]
     if step == "alias":
-        rows = _chunks([_btn(v, cb("a", k)) for k, v in ALIAS_CODES.items()], 2)
+        rows = tg_fit_rows([tg_btn(v, cb("a", k)) for k, v in ALIAS_CODES.items()], cols=2)
     elif step == "decade":
-        rows = _chunks([_btn(f"{d}~{d + 4}년생", cb("dc", d)) for d in DECADES], 2)
+        rows = tg_fit_rows([tg_btn(f"{d}~{d + 4}년생", cb("dc", d)) for d in DECADES], cols=2)
     elif step == "year":
         start = int(draft.get("decade", DECADES[0]))
-        rows = _chunks([_btn(f"{y}년", cb("y", y)) for y in range(start, start + 5)], 3)
+        rows = tg_fit_rows([tg_btn(f"{y}년", cb("y", y)) for y in range(start, start + 5)], cols=3)
     elif step == "region":
-        rows = _chunks([_btn(name, cb("r", code)) for code, name in SIDO_NAMES.items()], 3)
+        rows = tg_fit_rows([tg_btn(name, cb("r", code)) for code, name in SIDO_NAMES.items()], cols=3)
     elif step == "sigungu":
-        rows = [[_btn("⏭ 건너뛰기", cb("sk"))]]
+        rows = [[tg_btn("⏭ 건너뛰기", cb("sk"))]]
     elif step == "living":
-        rows = [[_btn(lt.label, cb("l", lt.value))] for lt in LivingType]
+        rows = [[tg_btn(lt.label, cb("l", lt.value))] for lt in LivingType]
     elif step == "income":
-        rows = _chunks([_btn(label, cb("i", code)) for code, (label, _, _) in INCOME_CODES.items()], 2)
+        rows = tg_fit_rows(
+            [tg_btn(label, cb("i", code)) for code, (label, _, _) in INCOME_CODES.items()], cols=2
+        )
     else:
         return None
     return _kb(rows + [cancel])
@@ -146,18 +152,14 @@ def build_wizard_keyboard(step: str, draft: dict[str, Any]) -> Optional[dict[str
 def build_list_keyboard(parent: ParentProfile, matches: list, page: int) -> dict[str, Any]:
     page, start, last_page = page_bounds(len(matches), page)
     rows = [
-        [_btn(f"{m.grade.badge} {_short(m.benefit.title)}", cb("d", parent.id, m.benefit.id, page))]
+        [tg_btn(f"{m.grade.badge} {_short(m.benefit.title)}", cb("d", parent.id, m.benefit.id, page))]
         for m in matches[start:start + LIST_PAGE_SIZE]
     ]
-    pager = []
-    if page > 0:
-        pager.append(_btn("◀ 이전", cb("all", parent.id, page - 1)))
-    if page < last_page:
-        pager.append(_btn("다음 ▶", cb("all", parent.id, page + 1)))
-    if pager:
-        rows.append(pager)
-    rows.append([_btn("🎯 1순위 미션", cb("L", parent.id, 0))])
-    rows.append([_btn("🗑 정보 삭제", cb("x", parent.id)), _btn(NAV_HOME, cb("m"))])
+    if last_page > 0:
+        # Emits SC:all:<pid>:<page> (prev / current / next) — protocol unchanged.
+        rows.append(tg_pager(cb("all", parent.id), page, last_page + 1))
+    rows.append([tg_btn("🎯 1순위 미션", cb("L", parent.id, 0))])
+    rows.append([tg_btn(NAV_DELETE, cb("x", parent.id)), tg_btn(NAV_HOME, cb("m"))])
     return _kb(rows)
 
 
@@ -170,11 +172,11 @@ def build_detail_keyboard(
 ) -> dict[str, Any]:
     url = report_url or DEFAULT_REPORT_URL
     return _kb([
-        [_btn("📞 통화 대본", cb("t", pid, bid, page)), _btn("💌 카톡 전송문", cb("k", pid, bid, page))],
-        [{"text": "📊 부모님 복지 상세 리포트 ↗", "url": url}],
-        [_btn("⭐ 찜 해제" if bookmarked else "⭐ 찜하기", cb("b", pid, bid, page))],
-        [_btn(EXCLUDE_LABEL, cb("exc", pid, bid, page))],
-        [_btn("◀ 목록", cb("all", pid, page)), _btn(NAV_HOME, cb("m"))],
+        [tg_btn("📞 통화 대본", cb("t", pid, bid, page)), tg_btn("💌 카톡 전송문", cb("k", pid, bid, page))],
+        [tg_url_btn("📊 부모님 복지 상세 리포트 ↗", url)],
+        [tg_btn("⭐ 찜 해제" if bookmarked else "⭐ 찜하기", cb("b", pid, bid, page))],
+        [tg_btn(EXCLUDE_LABEL, cb("exc", pid, bid, page))],
+        [tg_btn(NAV_LIST, cb("all", pid, page)), tg_btn(NAV_HOME, cb("m"))],
     ])
 
 
@@ -182,33 +184,33 @@ def build_mission_keyboard(
     pid: int, bid: int, index: int, total: int, report_url: str = "", age_only: bool = False
 ) -> dict[str, Any]:
     rows = [
-        [_btn("🎒 대리신청 준비물", cb("prx", pid, bid))],
-        [{"text": "📊 상세 웹 리포트 ↗", "url": report_url or DEFAULT_REPORT_URL}],
-        [_btn("📞 통화 대본", cb("t", pid, bid)), _btn("💌 안심 카톡", cb("k", pid, bid))],
-        [_btn("📌 진행 상태 변경", cb("mst", pid, bid))],
+        [tg_btn("🎒 대리신청 준비물", cb("prx", pid, bid))],
+        [tg_url_btn("📊 상세 웹 리포트 ↗", report_url or DEFAULT_REPORT_URL)],
+        [tg_btn("📞 통화 대본", cb("t", pid, bid)), tg_btn("💌 안심 카톡", cb("k", pid, bid))],
+        [tg_btn("📌 진행 상태 변경", cb("mst", pid, bid))],
     ]
     if bid == BASIC_PENSION_ID:
-        rows.append([_btn("✔ 이미 기초연금 받으심 (건너뛰기)", cb("skp", pid, bid))])
-    rows.append([_btn(EXCLUDE_LABEL, cb("exc", pid, bid))])
+        rows.append([tg_btn("✔ 이미 기초연금 받으심 (건너뛰기)", cb("skp", pid, bid))])
+    rows.append([tg_btn(EXCLUDE_LABEL, cb("exc", pid, bid))])
     if total > 1:
         nxt = (index + 1) % total
-        rows.append([_btn(f"▶ 다음 추천 ({nxt + 1}/{total})", cb("nxt", pid, bid, nxt))])
-    rows.append([_btn("📚 전체 혜택 목록", cb("all", pid, 0))])
+        rows.append([tg_btn(f"▶ 다음 추천 ({nxt + 1}/{total})", cb("nxt", pid, bid, nxt))])
+    rows.append([tg_btn(NAV_LIST, cb("all", pid, 0))])
     if age_only:
-        rows.append([_btn(LOCAL_UPGRADE_LABEL, cb("loc", pid))])
-    rows.append([_btn("🔄 연령대 다시 선택", cb("m"))])
+        rows.append([tg_btn(LOCAL_UPGRADE_LABEL, cb("loc", pid))])
+    rows.append([tg_btn(NAV_SETTINGS, cb("m"))])
     return _kb(rows)
 
 
 def build_region_upgrade_keyboard(pid: int) -> dict[str, Any]:
-    rows = _chunks([_btn(name, cb("lset", pid, code)) for code, name in SIDO_NAMES.items()], 3)
-    rows.append([_btn("◀ 미션 카드", cb("L", pid, 0))])
+    rows = tg_fit_rows([tg_btn(name, cb("lset", pid, code)) for code, name in SIDO_NAMES.items()], cols=3)
+    rows.append([tg_btn(NAV_BACK, cb("L", pid, 0))])
     return _kb(rows)
 
 
 def build_birth_month_keyboard(pid: int) -> dict[str, Any]:
-    rows = _chunks([_btn(f"{m}월", cb("bmth", pid, m)) for m in range(1, 13)], 4)
-    rows.append([_btn("⏭ 건너뛰기", cb("bmth", pid, 0))])
+    rows = tg_fit_rows([tg_btn(f"{m}월", cb("bmth", pid, m)) for m in range(1, 13)], cols=4)
+    rows.append([tg_btn("⏭ 건너뛰기", cb("bmth", pid, 0))])
     return _kb(rows)
 
 
@@ -220,30 +222,31 @@ def birth_year_choices(band: int, year: int) -> list[int]:
 
 
 def build_birth_year_keyboard(pid: int, band: int, year: int) -> dict[str, Any]:
-    rows = _chunks([_btn(str(y), cb("byr", pid, y)) for y in birth_year_choices(band, year)], 5)
-    rows.append([_btn("⏭ 건너뛰기 (생일 알림 끔)", cb("byr", pid, 0))])
+    rows = tg_fit_rows([tg_btn(str(y), cb("byr", pid, y)) for y in birth_year_choices(band, year)], cols=5)
+    rows.append([tg_btn("⏭ 건너뛰기 (생일 알림 끔)", cb("byr", pid, 0))])
     return _kb(rows)
 
 
 def build_mission_status_keyboard(pid: int, bid: int, current: str) -> dict[str, Any]:
     rows = [
-        [_btn(f"{'✔ ' if s.value == current else ''}{s.badge} {s.label}", cb("mss", pid, bid, s.value))]
+        [tg_btn(f"{'✔ ' if s.value == current else ''}{s.badge} {s.label}", cb("mss", pid, bid, s.value))]
         for s in MissionStatus
     ]
-    rows.append([_btn("◀ 미션 카드", cb("mc", pid, bid))])
+    rows.append([tg_btn(NAV_BACK, cb("mc", pid, bid))])
     return _kb(rows)
 
 
 def build_back_to_mission_keyboard(pid: int, bid: int) -> dict[str, Any]:
-    return _kb([[_btn("◀ 미션 카드", cb("mc", pid, bid)), _btn(NAV_HOME, cb("m"))]])
+    return _kb([[tg_btn(NAV_BACK, cb("mc", pid, bid)), tg_btn(NAV_HOME, cb("m"))]])
 
 
 def build_back_to_detail_keyboard(pid: int, bid: int, page: int) -> dict[str, Any]:
-    return _kb([[_btn("◀ 혜택 상세", cb("d", pid, bid, page)), _btn(NAV_HOME, cb("m"))]])
+    return _kb([[tg_btn(NAV_BACK, cb("d", pid, bid, page)), tg_btn(NAV_HOME, cb("m"))]])
 
 
 def build_delete_confirm_keyboard(pid: int) -> dict[str, Any]:
-    return _kb([[_btn("🗑 네, 삭제", cb("xy", pid)), _btn("취소", cb("L", pid, 0))]])
+    return _kb([tg_confirm_row(cb("xy", pid), cb("L", pid, 0),
+                               confirm_label=NAV_DELETE, cancel_label=NAV_CANCEL)])
 
 
 # ── Bot ───────────────────────────────────────────────────────
@@ -657,8 +660,8 @@ class SilverCareInteractiveBot:
             if bid in {m.benefit.id for m in full}:
                 missions = full
         if not missions:
-            kb = _kb([[_btn("📚 전체 혜택 목록", cb("all", pid, 0))],
-                      [_btn("🔄 연령대 다시 선택", cb("m"))]])
+            kb = _kb([[tg_btn(NAV_LIST, cb("all", pid, 0))],
+                      [tg_btn(NAV_SETTINGS, cb("m"))]])
             self._safe_edit_or_send(chat_id, mid, format_no_mission(parent, self.ref_year), kb)
             return
         ids = [m.benefit.id for m in missions]
@@ -725,8 +728,8 @@ class SilverCareInteractiveBot:
             parent, benefit = self.db.get_parent(pid, chat_id), self.db.get_benefit(bid)
             if parent and benefit:
                 items.append((parent, benefit))
-                rows.append([_btn(f"⭐ {_short(benefit.title)} · {parent_name(parent, self.ref_year)}", cb("d", pid, bid, 0))])
-        rows.append([_btn(NAV_HOME, cb("m"))])
+                rows.append([tg_btn(f"⭐ {_short(benefit.title)} · {parent_name(parent, self.ref_year)}", cb("d", pid, bid, 0))])
+        rows.append([tg_btn(NAV_HOME, cb("m"))])
         self._safe_edit_or_send(chat_id, mid, format_bookmarks(items), _kb(rows))
 
     def _confirm_delete(self, chat_id: int, mid: Optional[int], pid: int) -> None:

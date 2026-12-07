@@ -3,13 +3,23 @@
 Flags:
   --demo           Token-free console walkthrough on `:memory:` (no file / network writes, [TG-06]).
   --seed-sample    Seed sample notices (is_sample=1; never delivered by live dispatch).
-  --collect        Fetch 청약홈 OpenAPI notices into the sidecar DB (needs CHUNGYAK_API_KEY).
+  --collect        Fetch 청약홈 OpenAPI notices into the sidecar DB (needs CHUNGYAK_API_KEY), then (V2) the LH
+                   공고 supplement and the 실거래가 enrichment. Each stage is isolated (one failing never blocks the
+                   others); a stage whose API key is unset is skipped without network access. Collection never
+                   sends: new LH rows are SUPPRESS_INITIAL_BACKFILL / HOLD_PENDING_OPT_IN only ([PROD-LIVE]).
+  --no-lh          Skip the LH 공고 stage of --collect.
+  --no-market      Skip the 실거래가 enrichment stage of --collect.
   --poll           Interactive long-polling loop.
   --dispatch       One alert tick (custom match / 08:00 bundle / regular digest).
                    Default is DRY-RUN (plan only). Real sends need `--confirm-live` ([PROD-LIVE]).
   --confirm-live   Explicit approval for real Telegram delivery (requires token + alerts.sqlite3 gate).
   --dry-run        Force dry-run even with --confirm-live.
   --trigger        CRON_TICK (default) | STARTUP_INIT (never sends) | MANUAL.
+  --watch-collect  주거 레이더 수집 (국토부 매매 실거래 -> observation SSOT -> FRESH scope only event 판정).
+                   Never sends. Key unset -> skipped without network.
+  --watch-dispatch 주거 레이더 발송 (08:00~08:15 KST 윈도우, 하루 3건/chat, 자체 원장 chungyak_watch_deliveries).
+                   Default DRY-RUN; real sends need `--confirm-live` (token + alerts.sqlite3 gate). Separate from
+                   `--collect` / `--dispatch` (never touches chungyak_deliveries).
 Token: APTAPP_TELEGRAM_BOT_TOKEN -> CHUNGYAK_TELEGRAM_BOT_TOKEN -> TELEGRAM_BOT_TOKEN (never printed).
 """
 from __future__ import annotations
@@ -57,8 +67,15 @@ from chungyak_brief.channels.telegram import (  # noqa: E402
 )
 from chungyak_brief.collector import (  # noqa: E402
     ChungyakCollector,
+    build_mdl_index,
     sample_competition_index,
     sample_notices,
+)
+from chungyak_brief.lh_collector import LhCollector, sample_lh_payload  # noqa: E402
+from chungyak_brief.market_data import (  # noqa: E402
+    MarketDataService,
+    market_items_from_notices,
+    sample_fetch_xml,
 )
 from chungyak_brief.interactive_bot import (  # noqa: E402
     ChungyakAlertService,
@@ -66,6 +83,14 @@ from chungyak_brief.interactive_bot import (  # noqa: E402
     build_demo_dispatcher,
 )
 from chungyak_brief.models import TriggerContext  # noqa: E402
+from chungyak_brief.channels.watch_telegram import WatchRadarUI, b36  # noqa: E402
+from chungyak_brief.watch_radar import (  # noqa: E402
+    SAMPLE_APT_SEQ,
+    SAMPLE_LAWD_CD,
+    WatchRadar,
+    _sample_trade,
+    sample_watch_fetcher,
+)
 from chungyak_brief.storage.db import (  # noqa: E402
     ChungyakDatabase,
     SubscriptionGateBlocked,
@@ -88,6 +113,11 @@ def run_demo(now_kst: Optional[datetime] = None) -> int:
                                  today_provider=lambda: datetime(2026, 11, 24).date())
     demo_notices = sample_notices()
     ChungyakCollector.apply_competition(demo_notices, sample_competition_index())  # offline fixture, no network
+    # Offline 주택형(HOUSE_TY = 전용면적) fixture -> area_basis EXCLUSIVE_M2 for the 실거래 면적 매칭 demo.
+    ChungyakCollector.apply_mdl(demo_notices, build_mdl_index([
+        {"HOUSE_MANAGE_NO": "2026910001", "PBLANC_NO": "2026910001", "HOUSE_TY": "059.9000A"},
+        {"HOUSE_MANAGE_NO": "2026910001", "PBLANC_NO": "2026910001", "HOUSE_TY": "084.9000A"},
+    ]))
     stored = ChungyakCollector.store(db, demo_notices)
     with_rate = sum(1 for n in demo_notices if n.cmpet_summary)
     print("=" * 72)
@@ -144,6 +174,7 @@ def run_demo(now_kst: Optional[datetime] = None) -> int:
     print("-" * 72)
     print(f"[2d] /cal 청약 캘린더 (visible={measure_message(cal['text'])[0]}, html={measure_message(cal['text'])[1]}) "
           f"buttons={cal_cbs}\n{cal['text']}")
+    run_demo_v2(db, bot, channel, chat, demo_notices)
 
     db.set_regular_sub(chat, True)
     db.ensure_profile("demo_chat_2")  # empty profile -> PARTIAL_UNKNOWN only (no custom alert)
@@ -168,9 +199,164 @@ def run_demo(now_kst: Optional[datetime] = None) -> int:
     if sends:
         print("-" * 72)
         print(f"[8] 마지막 발송 미리보기 (visible={measure_message(sends[-1]['text'])[0]})\n{sends[-1]['text']}")
+    run_demo_watch(db, bot, channel, chat)
     print("=" * 72)
     db.close()
     return 0
+
+
+def run_demo_watch(db: ChungyakDatabase, bot: ChungyakInteractiveBot, channel: ChungyakTelegramChannel,
+                   chat: str) -> None:
+    """Offline 주거 레이더 walkthrough on the same `:memory:` DB (RTMS 매매 fixture, dry-run channel, no network)."""
+    utc = ZoneInfo("UTC")
+    print("-" * 72)
+    # Fixed demo clock: rule registered 2026-11-24 12:00 KST (effective_at; backfill policy NONE).
+    bot.watch_ui = WatchRadarUI(WatchRadar(db), now_provider=lambda: datetime(2026, 11, 24, 12, 0, tzinfo=KST))
+    bot.handle_update({"message": {"chat": {"id": chat}, "text": f"/radar add {SAMPLE_LAWD_CD} 84 9.6 {SAMPLE_APT_SEQ}"}})
+    created = channel.call_log[-1][1]
+    print(f"[9] /radar add (visible={measure_message(created['text'])[0]})\n{created['text']}")
+    rule = bot.watch_ui.radar.list_rules(chat)[0]
+    # Day 1 07:35: first FRESH load of the scope = initial backfill (no event).
+    day1 = WatchRadar(db, fetch_xml=sample_watch_fetcher())
+    s1 = day1.collect(now=datetime(2026, 11, 25, 7, 35, tzinfo=KST).astimezone(utc))
+    # Day 2 07:35: two new trades (budget-below drop + new high) and the cancel mark of a day-1 trade.
+    new_items = {"202611": [
+        _sample_trade(24, "202611", "84.80", "84,000", floor=11),
+        _sample_trade(25, "202611", "84.60", "112,000", floor=15),
+        _sample_trade(5, "202611", "84.50", "100,000", floor=7, cancel=True),
+    ]}
+    day2 = WatchRadar(db, fetch_xml=sample_watch_fetcher(new_items))
+    s2 = day2.collect(now=datetime(2026, 11, 26, 7, 35, tzinfo=KST).astimezone(utc))
+    print(f"[10] 수집 1일차 FRESH={s1['fresh']} 초기백필={s1['initial_backfill']} 이벤트={s1['events']} · "
+          f"2일차 신규관측={s2['new_observations']} 해제={s2['revoked']} 이벤트={s2['events']}")
+    events = day2.list_all_events()
+    print(f"     이벤트: {[(e['event_type'], e['state'], e['delta_pct']) for e in events]}")
+    active = {chat}
+    startup = day2.dispatch(channel, active_chat_ids_provider=lambda: active, dispatcher=build_demo_dispatcher(),
+                            trigger="STARTUP_INIT", now=datetime(2026, 11, 26, 8, 2, tzinfo=KST))
+    live = day2.dispatch(channel, active_chat_ids_provider=lambda: active, dispatcher=build_demo_dispatcher(),
+                         trigger="CRON_TICK", now=datetime(2026, 11, 26, 8, 5, tzinfo=KST))
+    again = day2.dispatch(channel, active_chat_ids_provider=lambda: active, dispatcher=build_demo_dispatcher(),
+                          trigger="CRON_TICK", now=datetime(2026, 11, 26, 8, 7, tzinfo=KST))
+    print(f"[11] STARTUP_INIT sent={startup['sent']} · 08:05 sent={live['sent']} quota초과={live['suppressed_quota']}"
+          f" · 08:07 재실행 sent={again['sent']} (멱등)")
+    sends = [p for m, p in channel.call_log if m == "sendMessage"]
+    if live["sent"] and sends:
+        print(f"[12] 레이더 알림 미리보기 (visible={measure_message(sends[-1]['text'])[0]})\n{sends[-1]['text']}")
+    bot.handle_update({"callback_query": {"id": "cb_wr", "data": "cy:wr:r:" + b36(int(rule["rule_id"])),
+                                          "message": {"chat": {"id": chat}, "message_id": 10}}})
+    view = channel.call_log[-1][1]
+    cbs = [b.get("callback_data") or "url" for row in view["reply_markup"]["inline_keyboard"] for b in row]
+    print(f"[13] cy:wr:r 규칙 상세 buttons={cbs}\n{view['text']}")
+    leak = WatchRadarUI(day2).handle_callback("someone_else", ["r", b36(int(rule["rule_id"]))])[0]
+    print(f"[14] 타 chat 소유권 검증: {'차단' if '찾을 수 없' in leak else '노출!'}")
+
+
+def run_demo_v2(db: ChungyakDatabase, bot: ChungyakInteractiveBot, channel: ChungyakTelegramChannel, chat: str,
+                demo_notices: list) -> None:
+    """Offline V2 walkthrough (LH fixture + RTMS XML fixture) on the same `:memory:` DB. No network, no sends."""
+    today = datetime(2026, 11, 24).date()
+    now = datetime(2026, 11, 24, 0, 0, tzinfo=ZoneInfo("UTC"))
+    before = len(db.list_deliveries())
+    lh = db.store_lh_notices(LhCollector(fetch_json=sample_lh_payload).fetch(today), now=now)
+    service = MarketDataService(db, fetch_xml=sample_fetch_xml)
+    counts = service.enrich(market_items_from_notices(demo_notices, today=today, include_samples=True),
+                            as_of=today, now=now)
+    again = MarketDataService(db, fetch_xml=sample_fetch_xml)
+    again.enrich(market_items_from_notices(demo_notices, today=today, include_samples=True), as_of=today, now=now)
+    mapping = db.verify_source_mapping()
+    print("-" * 72)
+    print(f"[2e] V2 LH 보완 수집: NEW={lh['NEW']} MERGED={lh['MERGED']} 초기백필 억제={lh['SUPPRESSED']} "
+          f"발송예약 증가={len(db.list_deliveries()) - before} (0이어야 함)")
+    print(f"     실거래 통계: {counts} API호출={service.api_calls} 재실행 API호출={again.api_calls} (캐시) "
+          f"원천매핑 ok={mapping['ok']} ({mapping['applyhome_sources']}/{mapping['notices']})")
+    chat = f"{chat}_v2"  # empty profile (all regions) so both preview notices are listed
+    items = bot.list_items(db.ensure_profile(chat))
+    for want, action in (("2026910001", "mk"), ("2026910003", "lh")):
+        idx = next((i for i, (n, _r) in enumerate(items) if n.house_manage_no == want), None)
+        if idx is None:
+            print(f"     ({want} 공고는 현재 조건 목록에 없어 {action} 미리보기 생략)")
+            continue
+        bot.handle_update({"callback_query": {"id": f"cb_v2_{action}", "data": f"cy:card:{idx}",
+                                              "message": {"chat": {"id": chat}, "message_id": 10}}})
+        card = channel.call_log[-1][1]
+        cbs = [b.get("callback_data") or "url" for row in card["reply_markup"]["inline_keyboard"] for b in row]
+        bot.handle_update({"callback_query": {"id": f"cb_v2_{action}_view", "data": f"cy:{action}:{idx}",
+                                              "message": {"chat": {"id": chat}, "message_id": 10}}})
+        view = channel.call_log[-1][1]["text"]
+        print(f"[2f] cy:card:{idx} buttons={cbs}\n     cy:{action}:{idx} (visible={measure_message(view)[0]}, "
+              f"html={measure_message(view)[1]})\n{view}")
+
+
+def run_lh_stage(db: ChungyakDatabase, today, collector: Optional[LhCollector] = None) -> Optional[dict]:
+    """LH 공고 보완 수집 (isolated). Key unset -> skipped without network. Never creates delivery reservations."""
+    lh = collector or LhCollector()
+    if not lh.available():
+        print("[Chungyak] LH 수집 생략: API 키 미설정 (CHUNGYAK_LH_API_KEY / DATA_GO_KR_SERVICE_KEY)")
+        return None
+    try:
+        counts = db.store_lh_notices(lh.fetch(today))
+    except Exception as exc:  # stage isolation: LH failure never blocks 청약홈 / 실거래 stages
+        logging.warning("LH 공고 수집 실패 (Fail-Open, 다른 단계 계속): %s", type(exc).__name__)
+        print(f"[Chungyak] LH 수집 실패: {type(exc).__name__} (다른 단계는 계속)")
+        return None
+    print(f"[Chungyak] LH 수집: NEW={counts['NEW']} UPDATED={counts['UPDATED']} UNCHANGED={counts['UNCHANGED']} "
+          f"MERGED={counts['MERGED']} 초기백필억제={counts['SUPPRESSED']} 보류(옵트인 대기)={counts['HELD']} · 발송 예약 없음")
+    return counts
+
+
+def run_market_stage(db: ChungyakDatabase, notices: list, today,
+                     service: Optional[MarketDataService] = None, limit: int = 40) -> Optional[dict]:
+    """실거래가 enrichment for this run's open 청약홈 notices (isolated). Key unset -> skipped without network."""
+    svc = service or MarketDataService(db)
+    if not svc.available():
+        print("[Chungyak] 실거래가 생략: API 키 미설정 (CHUNGYAK_MARKET_API_KEY / DATA_GO_KR_SERVICE_KEY)")
+        return None
+    try:
+        counts = svc.enrich(market_items_from_notices(notices, today=today), as_of=today, limit=limit)
+    except Exception as exc:  # stage isolation
+        logging.warning("실거래가 단계 실패 (Fail-Open): %s", type(exc).__name__)
+        print(f"[Chungyak] 실거래가 실패: {type(exc).__name__}")
+        return None
+    print(f"[Chungyak] 실거래가: {counts} API호출={svc.api_calls}")
+    return counts
+
+
+def run_watch_collect_stage(db: ChungyakDatabase, radar: Optional[WatchRadar] = None,
+                            trigger: str = "CRON_TICK") -> Optional[dict]:
+    """주거 레이더 수집 (never sends). Key unset -> skipped without network ([DATA-01] Silence Rule)."""
+    svc = radar or WatchRadar(db)
+    if not svc.available():
+        print("[Chungyak] 주거 레이더 수집 생략: API 키 미설정 (CHUNGYAK_API_KEY / DATA_GO_KR_SERVICE_KEY)")
+        return None
+    try:
+        stats = svc.collect(trigger=trigger)
+    except Exception as exc:
+        logging.warning("주거 레이더 수집 실패: %s", type(exc).__name__)
+        print(f"[Chungyak] 주거 레이더 수집 실패: {type(exc).__name__}")
+        return None
+    print(f"[Chungyak] 주거 레이더 수집: 범위={stats['scopes']} FRESH={stats['fresh']} 침묵={stats['silenced']} "
+          f"신규관측={stats['new_observations']} 해제={stats['revoked']} 이벤트={stats['events']} "
+          f"초기백필={stats['initial_backfill']} API호출={svc.api_calls} · 발송 없음")
+    return stats
+
+
+def run_watch_dispatch_stage(db: ChungyakDatabase, alerts_db: Path, db_path: Path, *, live: bool,
+                             trigger: str = "CRON_TICK", radar: Optional[WatchRadar] = None) -> int:
+    """주거 레이더 발송. DRY-RUN unless `live` (= --confirm-live). Live needs a token + alerts.sqlite3 gate."""
+    token = resolve_bot_token()
+    if live and not token:
+        print("[Chungyak] BLOCKED: --confirm-live 이지만 봇 토큰이 설정되지 않았습니다. (주거 레이더)")
+        return 2
+    channel = ChungyakTelegramChannel(token=token if live else "", dry_run=not live)
+    svc = radar or WatchRadar(db)
+    stats = svc.dispatch(channel, active_chat_ids_provider=_gate_provider(alerts_db), trigger=trigger,
+                         dry_run=not live, lock_dir=Path(db_path).resolve().parent if live else None)
+    print(f"[Chungyak] 주거 레이더 dispatch {'LIVE' if live else 'DRY-RUN'} trigger={stats['trigger']} "
+          f"in_window={stats['in_window']} blocked={stats['blocked']} sent={stats['sent']} "
+          f"unknown={stats['unknown']} failed={stats['failed']} quota초과={stats['suppressed_quota']} "
+          f"window_missed={stats['window_missed']} planned={len(stats['planned'])}")
+    return 3 if stats["blocked"] else 0
 
 
 def resolve_include_officetel(db: ChungyakDatabase) -> bool:
@@ -193,12 +379,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Chungyak Bot (아파트 청약 알림봇) Runner")
     parser.add_argument("--demo", action="store_true", help="Token-free :memory: console demo ([TG-06])")
     parser.add_argument("--seed-sample", action="store_true", help="Seed sample notices (is_sample=1)")
-    parser.add_argument("--collect", action="store_true", help="Collect 청약홈 OpenAPI notices")
+    parser.add_argument("--collect", action="store_true", help="Collect 청약홈 OpenAPI notices (+LH, +실거래가)")
+    parser.add_argument("--no-lh", action="store_true", help="Skip the LH 공고 stage of --collect")
+    parser.add_argument("--no-market", action="store_true", help="Skip the 실거래가 stage of --collect")
     parser.add_argument("--poll", action="store_true", help="Interactive Telegram long-polling")
     parser.add_argument("--dispatch", action="store_true", help="Run one alert tick (default dry-run)")
     parser.add_argument("--confirm-live", action="store_true", help="Explicit approval for real sends")
     parser.add_argument("--dry-run", action="store_true", help="Force dry-run (plan only)")
     parser.add_argument("--trigger", default="CRON_TICK", choices=[t.value for t in TriggerContext])
+    parser.add_argument("--watch-collect", action="store_true", help="주거 레이더 실거래 수집·판정 (무발송)")
+    parser.add_argument("--watch-dispatch", action="store_true", help="주거 레이더 08:00 발송 (default dry-run)")
     parser.add_argument("--alerts-db", default=os.environ.get("ALERTS_DB_PATH", str(DEFAULT_ALERTS_DB)))
     parser.add_argument("--db-path", default=os.environ.get("CHUNGYAK_DB_PATH", ""))
     args = parser.parse_args(argv)
@@ -212,7 +402,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     alerts_db = Path(args.alerts_db)
     db_path = Path(args.db_path) if args.db_path else default_db_path(alerts_db)
 
-    if not any((args.seed_sample, args.collect, args.poll, args.dispatch)):
+    if not any((args.seed_sample, args.collect, args.poll, args.dispatch, args.watch_collect, args.watch_dispatch)):
         parser.print_help()
         return 0
 
@@ -224,12 +414,28 @@ def main(argv: Optional[list[str]] = None) -> int:
                   f"UNCHANGED={len(res['UNCHANGED'])} (is_sample=1, 실발송 제외)")
 
         if args.collect:
-            include_ofc = resolve_include_officetel(db)
-            fetched = ChungyakCollector().fetch(include_officetel=include_ofc)
-            res = ChungyakCollector.store(db, fetched)
-            with_rate = sum(1 for n in fetched if n.cmpet_summary)
-            print(f"[Chungyak] 수집: NEW={len(res['NEW'])} AMENDED={len(res['AMENDED'])} UNCHANGED={len(res['UNCHANGED'])} "
-                  f"경쟁률={with_rate}건 오피스텔포함={include_ofc}")
+            today = datetime.now(KST).date()
+            fetched: list = []
+            try:
+                include_ofc = resolve_include_officetel(db)
+                fetched = ChungyakCollector().fetch(include_officetel=include_ofc)
+                res = ChungyakCollector.store(db, fetched)
+                with_rate = sum(1 for n in fetched if n.cmpet_summary)
+                print(f"[Chungyak] 수집: NEW={len(res['NEW'])} AMENDED={len(res['AMENDED'])} "
+                      f"UNCHANGED={len(res['UNCHANGED'])} 경쟁률={with_rate}건 오피스텔포함={include_ofc}")
+            except Exception as exc:  # stage isolation: LH / 실거래 stages still run
+                logging.error("청약홈 수집 실패 (다른 단계는 계속): %s", type(exc).__name__)
+                print(f"[Chungyak] 청약홈 수집 실패: {type(exc).__name__}")
+            if not args.no_lh:
+                run_lh_stage(db, today)
+            if not args.no_market:
+                run_market_stage(db, fetched, today)
+            try:
+                mapping = db.verify_source_mapping()
+                print(f"[Chungyak] 원천 매핑 ok={mapping['ok']} 청약홈={mapping['applyhome_sources']}/"
+                      f"{mapping['notices']} LH={mapping['lh_sources']}")
+            except Exception as exc:
+                logging.warning("원천 매핑 검증 실패: %s", type(exc).__name__)
 
         if args.dispatch:
             live = bool(args.confirm_live) and not args.dry_run
@@ -250,6 +456,15 @@ def main(argv: Optional[list[str]] = None) -> int:
                   f"planned={len(stats['planned'])} ref_chat_set={bool(ref_chat)}")
             if stats["blocked"]:
                 return 3
+
+        if args.watch_collect:
+            run_watch_collect_stage(db, trigger=args.trigger)
+
+        if args.watch_dispatch:
+            rc = run_watch_dispatch_stage(db, alerts_db, db_path, live=bool(args.confirm_live) and not args.dry_run,
+                                          trigger=args.trigger)
+            if rc:
+                return rc
 
         if args.poll:
             token = resolve_bot_token()

@@ -282,6 +282,9 @@ class ChungyakNotice:
     # 입주예정월 (MVN_PREARNGE_YM, normalized "YYYY.MM"). Additive sidecar: deliberately EXCLUDED from
     # `hash_payload()` so backfilling it on existing rows never mass-produces AMENDED alerts.
     move_in_ym: Optional[str] = None
+    # V2 실거래가 면적 기준 (EXCLUSIVE_M2 / SUPPLY_M2 / UNKNOWN) of min/max_area_m2. In-memory enrichment only:
+    # not persisted in `chungyak_notices`, EXCLUDED from `hash_payload()` and from equality.
+    area_basis: str = field(default="UNKNOWN", compare=False)
 
     def hash_payload(self) -> dict[str, Any]:
         """Canonical, deterministic subset used for amendment (정정공고) detection.

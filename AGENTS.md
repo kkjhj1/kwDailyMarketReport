@@ -1,4 +1,4 @@
-# PROJECT CONSTITUTION: Multi-Bot Intelligence Platform (v3.0 Slim)
+# PROJECT CONSTITUTION: Multi-Bot Intelligence Platform (v3.1 Slim)
 
 ## 1. 개요 & 운영 인프라
 - 프로젝트: `kwDailyMarketReport` / `market_brief_starter` (Multi-Bot Platform v2.0)
@@ -23,13 +23,18 @@
 - 실사용자 텔레그램 실발송 금지(Deny-by-Default). 개발·테스트는 `--demo`/Dry-run만 사용하며, 발송·재발송은 반드시 사용자 사전 승인 후 진행
 - 서버 재기동/배포 시 정시 15분 윈도우 외 보상성 자동 재발송(Compensatory Redelivery) 절대 금지
 - 코드 수정 후 `python -m py_compile` + 관련 테스트 실측 통과 전 완료 보고 금지
+- 공공데이터포털(`data.go.kr`) OpenAPI 키는 신규 `.env` 변수 추가를 금지하고 공통 상수 `DATA_GO_KR_SERVICE_KEY` 1개만 기본 사용(필요 시 코드상 개별 오버라이드 fallback만 허용)
 
 ## 5. 멀티 AI 2단계 파이프라인
-- 라우팅: L0(문구·주석) Gemini 단독 / L1(단일 파일 국소 수정) Gemini→Claude 직행 / L2·L3(로직·템플릿·UI·DB·대규모 리팩토링) 아래 2단계
+- 라우팅: `L0`(문구·주석·문서) Gemini 단독 / `L1-M`(의미 변화 없는 소규모 기계 수정, `[META-03-L1]` 준수) / `L1-B`(버그·동작·테스트 의미 변경) Gemini→Claude 직행 / `L2·L3`(로직·템플릿·UI·DB·대규모 리팩토링) 아래 2단계. **`run_cron.sh`, 스케줄러, Telegram 발송, DB, 관리자 콘솔, 배포 경로를 건드리는 작업은 줄 수와 무관하게 L2 이상으로 승격한다.**
 - Phase 1 (비파괴): Gemini 요구정리 → `scratch/handoff_to_gpt.md` → GPT 감사(read-only, 승인 대기 없이 자동) → `scratch/gpt_architecture.md` → Gemini 확정 계획서 보고. 감사 산출물 없는 계획 제안·승인 요청 금지(`AUDIT_INCOMPLETE`)
 - Phase 2 (파괴, [AUTH-01]): 사용자의 명확한 착수 승인("개발 진행해" 등, 단순 맞장구 제외) 후 Claude가 Single-Writer Lease로 구현. Gemini 파일 수정 금지, 대화형 작업 중 Claude 실패 시 임의 대체 금지(`IMPLEMENTATION_FAILED`/`BLOCKED` 보고; 무인 파이프라인 예외는 제6장 적용)
 - 최종 판결: 착수 전 `git rev-parse HEAD`·`git status --short`로 기준점 고정, 반환 후 Gemini가 `git diff` Fresh Read로 시행령·불변조건 준수 판정. L3 배포·운영 DB 마이그레이션은 감사 누락/테스트 실패 시 중단(Fail-Closed)
-- Handoff: 전체 소스 복사 금지, 대상 인터페이스만 1~2KB 압축. Writer는 `allowed_paths`만 수정, 완료 시 Drift Self-Report 제출
+- **[PROJECT-L1] 정밀 Handoff 및 L1-M 처리**:
+  - 기본 구현 명령은 `claude -p --no-session-persistence`를 유지하며, 전체 소스 복사 없이 1~2KB로 압축 전달한다.
+  - Claude Handoff 필수 항목: 정확한 파일 경로, 함수·클래스·심볼명, 수정 전 코드의 짧은 anchor, `allowed_paths`, 금지 파일 및 금지 행위, 기대 diff, 단일 파일/단일 테스트의 좁은 실행 명령, 완료 기준과 실패 시 중단 조건 (줄 번호는 참고값이며 Writer는 심볼·anchor를 반드시 재확인).
+  - Writer는 `allowed_paths`만 수정하고 완료 시 Drift Self-Report를 제출한다. Claude는 먼저 `python -m py_compile`과 관련된 좁은 pytest만 실행하며, 전체 회귀 테스트는 좁은 테스트 통과 후 별도 검증 단계에서만 실행한다.
+  - `L1-M`에 한해 Gemini Writer 예외를 허용할 수 있으나, 격리 worktree/branch, `allowed_paths`, 명확한 사용자 착수 승인, 다른 Provider(GPT/Claude)의 read-only review를 모두 충족해야 한다.
 - **[META-02] 병렬 세션 격리 라우팅**: 공유 루트(`main`) 동시 직접 수정 금지. 병렬·백그라운드 코딩은 `auto_factory` worktree 또는 서브에이전트 `Workspace="branch"`로 격리 실행하며(`Workspace="share"`는 읽기·리뷰 전용), 예외적 루트 직접 수정 시 `HEAD`/`git status` 사전 점검 및 단일 Writer 원칙을 엄수한다.
 
 ## 6. 무인 자율 파이프라인 (`auto_factory`) 조건부 예외 규약
