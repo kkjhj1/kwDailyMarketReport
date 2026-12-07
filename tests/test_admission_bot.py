@@ -188,10 +188,13 @@ def test_reply_keyboard_removed_and_deprecated_alias_safe():
 def test_main_menu_inline_keyboard_routes_to_known_callbacks():
     kb = build_main_menu_inline_keyboard()
     assert "keyboard" not in kb
-    cbs = [btn["callback_data"] for row in kb["inline_keyboard"] for btn in row]
+    cbs = [btn["callback_data"] for row in kb["inline_keyboard"] for btn in row if "callback_data" in btn]
     # 3 pillars (필수 / 일정 / 지식) + settings & help
     assert cbs == ["adm:essentials", "adm:menu", "adm:knowledge", "adm:settings", "adm:help"]
     assert all(len(row) <= 2 for row in kb["inline_keyboard"])
+    # Row 4: standard portal URL button
+    assert len(kb["inline_keyboard"]) == 4
+    assert kb["inline_keyboard"][-1] == [{"text": "🧭 통합 메뉴봇", "url": "https://t.me/KwMenu_bot?start=from_sub"}]
     assert all(len(cb.encode("utf-8")) <= 64 for cb in cbs)
 
 

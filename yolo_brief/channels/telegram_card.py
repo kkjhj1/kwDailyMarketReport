@@ -8,7 +8,9 @@ from __future__ import annotations
 from market_brief.channels.tg_ui_style import (
     NAV_BACK,
     NAV_CANCEL,
+    NAV_HOME,
     NAV_NEXT,
+    NAV_PORTAL,
     NAV_SETTINGS,
     NAV_UNSUB,
     TG_DIVIDER,
@@ -44,6 +46,9 @@ MAX_CALLBACK_BYTES = 64
 
 WEB_MAGAZINE_URL = "http://161.33.196.211:8002/reports/yolo_latest.html"
 WEB_MAGAZINE_BUTTON_TEXT = "🌐 나홀로 풀코스 매거진"  # 360px 1-column row <= 34u
+PORTAL_MENU_URL = "https://t.me/KwMenu_bot?start=from_sub"
+MORE_BUTTON_TEXT = "⚙️ 설정·더보기"  # 14u (2-col <= 16u)
+HELP_BUTTON_TEXT = "❓ 도움말"
 
 # [BOT-STD-02] Blue [/] menu SSOT for yolo_bot (mirrored by OFFICIAL_BOT_COMMANDS["yolo_bot"]).
 # `/curation` and `/yolo` stay hidden working aliases of `/weekend`.
@@ -157,11 +162,12 @@ def build_guide_detail_row(match: Optional[MatchResult]) -> list[dict[str, str]]
 def build_main_keyboard(
     user: YoloUserProfile, match: Optional[MatchResult] = None
 ) -> dict[str, Any]:
-    """Phase D slim main keyboard (<= 3 rows / 7 buttons; + magazine URL row = 4 rows / 8 buttons).
+    """[BOT-STD-02] 4-row Home (<= 9 buttons): `📘 1~3번` / `▶ 다음 | 🎯 맞춤 플랜` /
+    `⭐ 보관함 | ⚙️ 설정·더보기` / `❓ 도움말 | 🧭 통합 메뉴봇`.
 
-    Time slots, profile, area, fallback toggle, rain preview, archetype switch and
-    unsubscribe all live behind `[⚙️ 설정·더보기]` (`yolo:more`).  Save/done actions
-    stay one tap away inside each `📘 상세` coach card."""
+    Time slots, profile, area, fallback toggle, rain preview, archetype switch,
+    unsubscribe and the web magazine URL all live behind `[⚙️ 설정·더보기]`
+    (`yolo:more`).  Save/done actions stay one tap away inside each `📘 상세` coach card."""
     rows: list[list[dict[str, str]]] = []
     detail_row = build_guide_detail_row(match)
     if detail_row:
@@ -178,9 +184,10 @@ def build_main_keyboard(
     rows.append(
         [
             tg_btn("⭐ 보관함", "yolo:view:saved"),
-            tg_btn(NAV_SETTINGS, "yolo:more"),
+            tg_btn(MORE_BUTTON_TEXT, "yolo:more"),
         ]
     )
+    rows.append([tg_btn(HELP_BUTTON_TEXT, "yolo:help"), tg_url_btn(NAV_PORTAL, PORTAL_MENU_URL)])
     return {"inline_keyboard": rows}
 
 
@@ -204,6 +211,8 @@ def build_more_keyboard(user: YoloUserProfile) -> dict[str, Any]:
             tg_btn(NAV_UNSUB, "yolo:unsub:ask"),
         ],
         [tg_btn(NAV_BACK, "yolo:view:weekend")],
+        # Web magazine URL moved off the Home board ([BOT-STD-02] 4-row Home).
+        [tg_url_btn(WEB_MAGAZINE_BUTTON_TEXT, WEB_MAGAZINE_URL)],
     ]
     return {"inline_keyboard": rows}
 
@@ -253,7 +262,8 @@ def render_help_card(user: Optional[YoloUserProfile] = None) -> tuple[str, dict[
             tg_btn("🏄 추천 보기", "yolo:view:weekend") if has_arc else tg_btn("🎯 성향 고르기", "yolo:menu"),
             tg_btn("🎯 맞춤 플랜", "yolo:plan:all"),
         ],
-        [tg_btn(NAV_SETTINGS, "yolo:more")],
+        [tg_btn(NAV_SETTINGS, "yolo:more"), tg_btn(NAV_HOME, "yolo:view:weekend")],
+        [tg_url_btn(NAV_PORTAL, PORTAL_MENU_URL)],
     ]
     return "\n".join(lines), {"inline_keyboard": rows}
 
@@ -512,9 +522,8 @@ def render_curation_card(
             slim_lines.append(f'🔗 <a href="{safe_url}">상세 웹 리포트 보기</a>')
         full_html = "\n".join(slim_lines)
 
-    # v2.0: 1행에 웹 매거진 URL 버튼 (URL 버튼은 callback_data 없음)
+    # [BOT-STD-02] 4-row Home; the web magazine URL button now lives in `⚙️ 설정·더보기` (build_more_keyboard).
     keyboard = build_main_keyboard(user, match)
-    keyboard["inline_keyboard"].insert(0, [tg_url_btn(WEB_MAGAZINE_BUTTON_TEXT, WEB_MAGAZINE_URL)])
     return full_html, keyboard
 
 

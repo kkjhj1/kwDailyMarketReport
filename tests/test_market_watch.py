@@ -900,6 +900,15 @@ class TestRouterAndManager(DbTestCase):
         self.assertEqual(menu["result_code"], "ALREADY_SUBSCRIBED")
         self.assertEqual(menu["inline_keyboard"], start["inline_keyboard"])
         self.assertEqual(menu["reply_html"], start["reply_html"])
+        # [BOT-STD-02] 4-row Home: preview / watch pair / settings·help / portal; unsubscribe lives in Settings.
+        rows = menu["inline_keyboard"]
+        self.assertEqual(len(rows), 4)
+        self.assertEqual([b.get("callback_data") for b in rows[2]], ["info:settings:brief_bot", "info:help:brief_bot"])
+        self.assertEqual(rows[3][0]["text"], "🧭 통합 메뉴봇")
+        self.assertTrue(rows[3][0]["url"].endswith("?start=from_sub"))
+        self.assertNotIn("info:unsub:brief_bot", [b.get("callback_data") for r in rows for b in r])
+        settings = self._watch(text="/settings")
+        self.assertIn("info:unsub:brief_bot", [b.get("callback_data") for r in settings["inline_keyboard"] for b in r])
         self.assertEqual(self._watch(text="/menu@KwBriefBot")["result_code"], "ALREADY_SUBSCRIBED")
         # Fail-closed: `/menu` never auto-subscribes an un-subscribed caller (only `/start`/`/구독` may).
         outsider = "700000777"

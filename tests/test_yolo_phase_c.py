@@ -209,12 +209,14 @@ def test_phase_d_main_keyboard_is_4_rows_8_buttons() -> None:
     assert len(match.items) == 3
     _, markup = render_curation_card(user, match)
     rows = markup["inline_keyboard"]
+    # [BOT-STD-02] 4 rows / 9 buttons: magazine URL moved to `yolo:more`, Row 4 = help + portal.
     assert len(rows) == 4
-    assert sum(len(r) for r in rows) == 8
-    assert "url" in rows[0][0]
-    assert [b["callback_data"] for b in rows[1]] == [f"yolo:guide:{i.id}" for i in match.items[:3]]
-    assert [b["callback_data"] for b in rows[2]] == ["yolo:view:next", "yolo:plan:all"]
-    assert [b["callback_data"] for b in rows[3]] == ["yolo:view:saved", "yolo:more"]
+    assert sum(len(r) for r in rows) == 9
+    assert [b["callback_data"] for b in rows[0]] == [f"yolo:guide:{i.id}" for i in match.items[:3]]
+    assert [b["callback_data"] for b in rows[1]] == ["yolo:view:next", "yolo:plan:all"]
+    assert [b["callback_data"] for b in rows[2]] == ["yolo:view:saved", "yolo:more"]
+    assert rows[3][0]["callback_data"] == "yolo:help"
+    assert rows[3][1] == {"text": "🧭 통합 메뉴봇", "url": "https://t.me/KwMenu_bot?start=from_sub"}
     assert all(len(c.encode("utf-8")) <= MAX_CALLBACK_BYTES for c in _callbacks(markup))
 
 
@@ -238,6 +240,22 @@ def test_phase_d_more_card_holds_moved_settings_and_acks_first() -> None:
     assert expected <= cbs
     assert ("yolo:cfg:fb:0" in cbs) or ("yolo:cfg:fb:1" in cbs)
     assert all(len(c.encode("utf-8")) <= MAX_CALLBACK_BYTES for c in cbs)
+
+
+def test_home_help_callback_opens_help_card_with_settings_home_portal_footer() -> None:
+    from yolo_brief.interactive import ALLOWED_STATIC_CALLBACKS
+
+    assert "yolo:help" in ALLOWED_STATIC_CALLBACKS
+    db = _seeded_db()
+    db.set_user_archetype("phase-d", SoloArchetype.ACTIVE_CHALLENGER)
+    bot, channel = _phase_d_bot(db)
+    bot.handle_update(_cb("phase-d", "yolo:help"))
+    assert channel.call_log[0][0] == "answerCallbackQuery"
+    payload = channel.call_log[-1][1]
+    assert "이용 가이드" in payload["text"]
+    rows = payload["reply_markup"]["inline_keyboard"]
+    assert {"yolo:more", "yolo:view:weekend"} <= set(_callbacks(payload["reply_markup"]))
+    assert rows[-1] == [{"text": "🧭 통합 메뉴봇", "url": "https://t.me/KwMenu_bot?start=from_sub"}]
 
 
 def test_phase_d_seeds_have_no_bare_home_urls_and_model_rejects_them() -> None:

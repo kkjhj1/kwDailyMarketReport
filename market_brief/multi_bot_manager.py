@@ -882,9 +882,12 @@ class MultiBotInteractionRouter:
             if subscribed:
                 svc = self.market_watch
                 count, limit = len(svc.db.list_market_watches(uid)), svc._limit(uid)
-            res, screen_id = render_brief_settings(subscribed=subscribed, watch_count=count, watch_limit=limit), BRIEF_SCREEN_SETTINGS
+            res = render_brief_settings(
+                subscribed=subscribed, watch_count=count, watch_limit=limit, menu_uname=menu_uname, bot_name=bot.name
+            )
+            screen_id = BRIEF_SCREEN_SETTINGS
         elif screen == "help":
-            res, screen_id = render_brief_help(subscribed=subscribed), BRIEF_SCREEN_HELP
+            res, screen_id = render_brief_help(subscribed=subscribed, menu_uname=menu_uname), BRIEF_SCREEN_HELP
         else:
             res, screen_id = self._brief_home_payload(bot, uid, menu_uname, subscribed), BRIEF_SCREEN_HOME
         return {

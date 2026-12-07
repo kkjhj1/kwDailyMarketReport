@@ -97,6 +97,7 @@ class ExhaustivePortalBotMenuTests(unittest.TestCase):
             ("menu:cats", "전체 카테고리 탐색"),
             ("menu:categories", "전체 카테고리 탐색"),
             ("nav:help", "이용 가이드"),
+            ("nav:settings", "내 설정"),
             ("support:home", "고객센터 & 관리자 문의"),
             ("support:upgrade_menu", "등급 업그레이드 신청"),
             ("support:write_inquiry", "1:1 문의사항 작성"),
@@ -131,8 +132,16 @@ class ExhaustivePortalBotMenuTests(unittest.TestCase):
         buttons = [b for row in markup["inline_keyboard"] for b in row]
         self.assertTrue(any("url" in b for b in buttons), "active subscriber must get a direct entry button")
         cbs = [b["callback_data"] for b in buttons if "callback_data" in b]
-        self.assertEqual(cbs, ["nav:subs", "cat:home", "nav:tiers", "support:home", "nav:help"])
+        self.assertEqual(cbs, ["nav:subs", "cat:home", "nav:settings", "nav:help"])
         self.assertTrue(any(b.get("text") == "📋 내 구독 (1)" for b in buttons))
+        # nav:tiers / support:home moved off Home but stay reachable from the Settings screen.
+        self.client.reset_mock()
+        self._cq("nav:settings")
+        settings_markup = self.client.edit_message_text.call_args[1].get("reply_markup") or \
+            self.client.edit_message_text.call_args[0][3]
+        settings_cbs = [b.get("callback_data") for row in settings_markup["inline_keyboard"] for b in row]
+        self.assertIn("nav:tiers", settings_cbs)
+        self.assertIn("support:home", settings_cbs)
         for cb_data in cbs:
             self.client.reset_mock()
             self._cq(cb_data)
@@ -613,7 +622,8 @@ class ExhaustiveAdmissionBotMenuTests(unittest.TestCase):
 
     def test_three_pillar_main_menu_callbacks_all_route(self):
         """Every main-menu button (3 pillars + settings/help) answers once and renders a screen."""
-        cbs = [b["callback_data"] for row in build_admission_main_menu()["inline_keyboard"] for b in row]
+        cbs = [b["callback_data"] for row in build_admission_main_menu()["inline_keyboard"] for b in row
+               if "callback_data" in b]  # Row 4 is the 🧭 통합 메뉴봇 URL button
         self.assertEqual(cbs, ["adm:essentials", "adm:menu", "adm:knowledge", "adm:settings", "adm:help"])
         # Legacy callbacks remain routable alongside the new pillars.
         for data in cbs + ["adm:todo", "adm:hot", "adm:fact", "adm:gl:menu", "adm:guide:menu", "adm:main"]:

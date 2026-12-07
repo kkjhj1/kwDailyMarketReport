@@ -222,7 +222,7 @@ def _safe_edit_or_send(
 # ============================================================
 
 # Max direct-entry URL buttons on the main hub (2 rows x 2 columns).
-MAIN_MENU_ENTRY_MAX = 4
+MAIN_MENU_ENTRY_MAX = 2
 
 # Short 360px-safe 2-column labels for the category home keyboard (core text <= 7 chars).
 _CATEGORY_BUTTON_PREFIX: dict[BotCategory, str] = {
@@ -260,8 +260,13 @@ def render_main_menu(
         f"💡 <i>전체 봇을 둘러보시려면 아래 버튼을 누르거나, 찾으시는 단어(예: '시황', '청약', '입시', '여행', '키즈')를 입력하세요!</i>"
     )
 
+    # [BOT-STD-02] <= 3-row Home: Row 1 구독/봇 찾기, Row 2 active bot shortcuts (max 2; the rest stay
+    # reachable via nav:subs / cat:home), Row 3 내 설정/이용안내. 등급 혜택(nav:tiers)·고객센터(support:home)
+    # live on the Settings screen (nav:settings).
     keyboard: list[list[dict[str, str]]] = []
     active_public = [b for b in BotServiceType if b.is_public and (subs or {}).get(b, False)]
+    subs_btn_text = f"📋 내 구독 ({len(active_public)})" if subs is not None else "📋 내 구독"
+    keyboard.append([tg_btn(subs_btn_text, "nav:subs"), tg_btn("📂 봇 찾기", "cat:home")])
     if len(active_public) == 1:
         b = active_public[0]
         keyboard.append([tg_url_btn(f"🚀 {b.short_name} 바로가기", _bot_deep_link(b))])
@@ -272,13 +277,7 @@ def render_main_menu(
             for b in active_public[:MAIN_MENU_ENTRY_MAX]
         ]
         keyboard.extend(tg_fit_rows(entry_btns, cols=2))
-
-    subs_btn_text = f"📋 내 구독 ({len(active_public)})" if subs is not None else "📋 내 구독"
-    keyboard.extend([
-        [tg_btn(subs_btn_text, "nav:subs"), tg_btn("📂 봇 찾기", "cat:home")],
-        [tg_btn("💎 등급 혜택", "nav:tiers")],
-        [tg_btn("💬 고객센터", "support:home"), tg_btn("❓ 이용안내", "nav:help")],
-    ])
+    keyboard.append([tg_btn("⚙️ 내 설정", "nav:settings"), tg_btn("❓ 이용안내", "nav:help")])
     return text, {"inline_keyboard": keyboard}
 
 
@@ -1235,6 +1234,11 @@ def _handle_callback_query_scoped(
 
     if data == "nav:help":
         text, markup = render_help_view()
+        _safe_edit_or_send(client, chat_id, message_id, text, markup)
+        return
+
+    if data == "nav:settings":
+        text, markup = render_settings_view(user, db.get_user_subscriptions(user_id))
         _safe_edit_or_send(client, chat_id, message_id, text, markup)
         return
 

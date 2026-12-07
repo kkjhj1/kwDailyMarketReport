@@ -75,6 +75,7 @@ logger = logging.getLogger(__name__)
 ALLOWED_STATIC_CALLBACKS = {
     "yolo:menu",
     "yolo:more",
+    "yolo:help",
     "yolo:profile",
     "yolo:view:weekend",
     "yolo:view:rain",
@@ -493,6 +494,13 @@ class YoloInteractiveBot:
         if data == "yolo:more":
             user = self.db.get_user(chat_id) or self.db.upsert_onboarding_user(chat_id)
             card_html, markup = render_more_card(user)
+            return self.channel.safe_edit_or_send(
+                chat_id, message_id, card_html, reply_markup=markup
+            )
+
+        # 2a-2. Help (`yolo:help`) — same dedicated card as `/help`
+        if data == "yolo:help":
+            card_html, markup = render_help_card(self.db.get_user(chat_id))
             return self.channel.safe_edit_or_send(
                 chat_id, message_id, card_html, reply_markup=markup
             )

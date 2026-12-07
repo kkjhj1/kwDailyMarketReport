@@ -45,7 +45,9 @@ from market_brief.channels.tg_ui_style import (
     NAV_HOME,
     NAV_LIST,
     NAV_NEXT,
+    NAV_PORTAL,
     NAV_REFRESH,
+    NAV_SETTINGS,
     tg_btn,
     tg_confirm_row,
     tg_fit_rows,
@@ -85,6 +87,7 @@ from chungyak_brief.watch_radar import WatchRadar
 logger = logging.getLogger(__name__)
 
 KST = ZoneInfo("Asia/Seoul")
+PORTAL_MENU_URL = "https://t.me/KwMenu_bot?start=from_sub"
 QUIET_START = time(22, 0)
 QUIET_END = time(7, 30)
 MORNING_SLOT = time(8, 0)
@@ -839,7 +842,7 @@ class ChungyakInteractiveBot:
         elif cmd in COMMANDS_RADAR:
             html_text, markup = self.watch_ui.handle_command(chat_id, text)
         elif cmd in ("/help", "/도움말"):
-            html_text, markup = HELP_TEXT, {"inline_keyboard": [[_btn("⚙️ 내 조건", "cy:home")]]}
+            html_text, markup = self.render_help()
         else:
             return None
         self.channel.send_message(chat_id, html_text, reply_markup=markup)
@@ -1034,6 +1037,8 @@ class ChungyakInteractiveBot:
             view = self.render_calendar(profile, week, filt, kind, page)
         elif action == "set":
             view = self.render_settings(profile)
+        elif action == "help":
+            view = self.render_help()
         elif action == "wr":
             view = self.watch_ui.handle_callback(chat_id, parts[2:])  # ownership checked per chat in the DB
         elif action == "regv":
@@ -1192,9 +1197,20 @@ class ChungyakInteractiveBot:
         kb = [
             [_btn("📰 정기알림 설정", "cy:regular"), _btn("🎯 맞춤알림 설정", "cy:custom")],
             [_btn("📋 오늘 공고", "cy:list"), _btn("📅 청약 캘린더", "cy:cal:0:a")],
-            [_btn("🔔 알림·초기화", "cy:set")],
+            [_btn("🔔 알림·초기화", "cy:set"), _btn("❓ 도움말", "cy:help")],
+            [tg_url_btn(NAV_PORTAL, PORTAL_MENU_URL)],
         ]
         return "\n".join(lines), {"inline_keyboard": kb}
+
+    @staticmethod
+    def _nav_footer() -> list[list[dict[str, str]]]:
+        """Shared sub-screen footer: ``[⚙️ 설정 | 🏠 홈]`` + ``[🧭 통합 메뉴봇]``."""
+        return tg_footer(back_callback="cy:set", back_label=NAV_SETTINGS,
+                         home_callback="cy:home", portal_url=PORTAL_MENU_URL)
+
+    def render_help(self) -> tuple[str, dict[str, Any]]:
+        """/help · cy:help — static HELP_TEXT (verbatim) + settings/home/portal footer."""
+        return HELP_TEXT, {"inline_keyboard": self._nav_footer()}
 
     def render_custom(self, profile: UserProfile) -> tuple[str, dict[str, Any]]:
         """/custom · cy:custom — 맞춤알림: 개인 자격 요약 + 설정 진입."""
@@ -1212,7 +1228,7 @@ class ChungyakInteractiveBot:
         kb = [
             [_btn("⚡ 30초 설정", "cy:wiz:1"), _btn("🎯 원클릭 프리셋", "cy:pre:menu")],
             [_btn("⚙️ 상세 조건", "cy:adv"), _btn("📋 맞춤 공고", "cy:list")],
-            *tg_footer(home_callback="cy:home"),
+            *self._nav_footer(),
         ]
         return "\n".join(lines), {"inline_keyboard": kb}
 
@@ -1666,7 +1682,9 @@ class ChungyakInteractiveBot:
             [_btn("🎯 확인필요도 받기" if strict_on else "🎯 자격확정만 받기",
                   f"cy:strict:{'off' if strict_on else 'on'}")],
             [_btn(f"🏢 오피스텔 {'제외' if ofc_on else '포함'}", f"cy:ofc:{'off' if ofc_on else 'on'}")],
-            [_btn("🧹 조건 초기화", "cy:reset:ask"), _btn(NAV_HOME, "cy:home")],
+            [_btn("🧹 조건 초기화", "cy:reset:ask"), _btn("❓ 도움말", "cy:help")],
+            # Settings is the current screen, so the shared footer's "⚙️ 설정" slot is the Home button only.
+            *tg_footer(home_callback="cy:home", portal_url=PORTAL_MENU_URL),
         ]
         return text, {"inline_keyboard": kb}
 

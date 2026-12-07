@@ -1068,15 +1068,17 @@ class UxFlowTests(unittest.TestCase):
 
     @staticmethod
     def datas(markup: dict) -> list[str]:
-        return [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+        return [b["callback_data"] for row in markup["inline_keyboard"] for b in row if "callback_data" in b]
 
     def test_home_is_compact_and_advanced_holds_granular_buttons(self):
         profile = self.db.ensure_profile("u1")
         text, kb = self.bot.render_home(profile)  # Role Hub
-        self.assertEqual(self.datas(kb), ["cy:regular", "cy:custom", "cy:list", "cy:cal:0:a", "cy:set"])
+        self.assertEqual(self.datas(kb), ["cy:regular", "cy:custom", "cy:list", "cy:cal:0:a", "cy:set", "cy:help"])
+        self.assertEqual(len(kb["inline_keyboard"]), 4)
+        self.assertEqual(kb["inline_keyboard"][-1], [{"text": "🧭 통합 메뉴봇", "url": "https://t.me/KwMenu_bot?start=from_sub"}])
         self.assertTrue(within_limits(text))
         ctext, ckb = self.bot.render_custom(profile)
-        self.assertEqual(self.datas(ckb), ["cy:wiz:1", "cy:pre:menu", "cy:adv", "cy:list", "cy:home"])
+        self.assertEqual(self.datas(ckb), ["cy:wiz:1", "cy:pre:menu", "cy:adv", "cy:list", "cy:set", "cy:home"])
         self.assertTrue(within_limits(ctext))
         _t, adv = self.bot.render_advanced(profile)
         asks = [d for d in self.datas(adv) if d.startswith("cy:ask:")]
@@ -1085,6 +1087,10 @@ class UxFlowTests(unittest.TestCase):
             self.assertIn(d, asks)
         self.assertIn("cy:custom", self.datas(adv))
         self.assertIn("cy:reset:ask", self.datas(self.bot.render_settings(profile)[1]))
+        self.cb("cy:help")
+        from chungyak_brief.interactive_bot import HELP_TEXT
+        self.assertEqual(self.last_view()["text"], HELP_TEXT)
+        self.assertEqual(self.datas(self.last_view()["reply_markup"]), ["cy:set", "cy:home"])
         self.cb("cy:ask:hl")
         self.assertIn("cy:adv", self.datas(self.last_view()["reply_markup"]))
         self.cb("cy:hl:Y")
@@ -3987,13 +3993,14 @@ class Tier12MatchingGapTests(unittest.TestCase):
                 return [p for m, p in channel.call_log if m in ("editMessageText", "sendMessage")][-1]
 
             text, kb = bot.render_settings(db.ensure_profile("u1"))
-            datas = [b["callback_data"] for row in kb["inline_keyboard"] for b in row]
+            datas = [b["callback_data"] for row in kb["inline_keyboard"] for b in row if "callback_data" in b]
             self.assertIn("cy:strict:on", datas)
             self.assertIn("🎯 맞춤 알림 범위: <b>확인필요 포함</b>", text)
             view = press("cy:strict:on")
             self.assertIs(db.get_profile("u1").confirmed_only, True)
             self.assertIn("🎯 맞춤 알림 범위: <b>자격확정만</b>", view["text"])
-            datas = [b["callback_data"] for row in view["reply_markup"]["inline_keyboard"] for b in row]
+            datas = [b["callback_data"] for row in view["reply_markup"]["inline_keyboard"] for b in row
+                     if "callback_data" in b]
             self.assertIn("cy:strict:off", datas)
             for data in datas + ["cy:strict:on", "cy:strict:off"]:
                 self.assertTrue(callback_ok(data) and len(data.encode("ascii")) <= 64, data)

@@ -27,6 +27,7 @@ from yolo_brief.channels.telegram_card import (
     WEB_MAGAZINE_URL,
     build_archetype_keyboard,
     build_main_keyboard,
+    build_more_keyboard,
     measure_message,
     render_curation_card,
     render_onboarding_card,
@@ -440,13 +441,12 @@ def test_v2_three_item_card_within_caps_and_has_magazine_button(
     assert vis_len <= MAX_VISIBLE_CHARS
     assert html_len <= MAX_HTML_CHARS
 
-    first_row = markup["inline_keyboard"][0]
-    assert first_row == [
-        {"text": "🌐 나홀로 풀코스 매거진", "url": WEB_MAGAZINE_URL}
-    ]
-    assert "callback_data" not in first_row[0]
-    # Original callback rows are preserved below the URL row
-    assert markup["inline_keyboard"][1:] == build_main_keyboard(user, res)["inline_keyboard"]
+    # [BOT-STD-02] the web magazine URL button moved from Home Row 0 to `⚙️ 설정·더보기`.
+    magazine_row = [{"text": "🌐 나홀로 풀코스 매거진", "url": WEB_MAGAZINE_URL}]
+    assert magazine_row not in markup["inline_keyboard"]
+    assert magazine_row in build_more_keyboard(user)["inline_keyboard"]
+    # Home markup is exactly the 4-row main keyboard
+    assert markup["inline_keyboard"] == build_main_keyboard(user, res)["inline_keyboard"]
 
 
 def test_v2_seed_curations_carry_valid_magazine_details() -> None:

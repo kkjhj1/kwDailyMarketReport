@@ -107,10 +107,11 @@ EVENTS_MENU_TEXT = "🎪 설명회·일정"
 # Legacy reply-keyboard labels still typed/tapped by existing users.
 LEGACY_ESSENTIALS_MENU_TEXTS = ("📅 지금 우리 아이 필수",)
 KNOWLEDGE_MENU_TEXT = "📖 용어·팩트체크"
+PORTAL_MENU_URL = "https://t.me/KwMenu_bot?start=from_sub"
 
 
 def build_main_menu_inline_keyboard() -> dict[str, Any]:
-    """3-pillar inline main menu (필수 / 일정 / 지식) + settings & help.
+    """3-pillar inline main menu (필수 / 일정 / 지식) + settings & help + portal row.
 
     Legacy callbacks (adm:todo, adm:hot, adm:fact, adm:gl:menu, adm:guide:menu)
     stay routable and are reachable from inside each pillar.
@@ -126,6 +127,7 @@ def build_main_menu_inline_keyboard() -> dict[str, Any]:
                 tg_btn("⚙️ 내 설정", cb("adm:settings")),
                 tg_btn("❓ 도움말", cb("adm:help")),
             ],
+            [tg_url_btn(NAV_PORTAL, PORTAL_MENU_URL)],
         ]
     }
 
@@ -167,7 +169,7 @@ def build_events_category_keyboard(include_back: bool = False) -> dict[str, Any]
     rows.extend(
         tg_footer(home_callback=cb("adm:main"))
         if include_back
-        else tg_footer(portal_url="https://t.me/KwMenu_bot?start=from_sub")
+        else tg_footer(portal_url=PORTAL_MENU_URL)
     )
     return {
         "inline_keyboard": rows
@@ -684,6 +686,7 @@ class AdmissionInteractiveBot:
             rows.append([tg_btn(f"👦 {active.alias} ⇄ 👧 {children[nxt_idx].alias} 전환", cb(f"adm:child:toggle:{nxt_idx}:{children[nxt_idx].grade.value}"))])
         if len(children) < MAX_CHILDREN:
             rows.append([tg_btn("➕ 자녀 추가하기", cb("adm:child:add"))])
+        rows.extend(tg_footer(home_callback=cb("adm:main"), portal_url=PORTAL_MENU_URL))
         markup = {"inline_keyboard": rows}
         text = "\n".join(lines)
         if message_id:

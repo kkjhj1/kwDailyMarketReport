@@ -41,6 +41,7 @@ from silver_care.interactive import (
     build_main_menu_keyboard,
     build_mission_keyboard,
     build_mission_status_keyboard,
+    build_settings_keyboard,
     build_wizard_keyboard,
     cb,
 )
@@ -819,12 +820,16 @@ class TestMissionInteractive:
 class TestAgeQuickStart:
     def test_main_menu_offers_two_age_buttons_and_utility_row(self):
         mk = build_main_menu_keyboard([_parent()], True, YEAR)
-        assert _all_callbacks(mk) == [cb("age", 65), cb("age", 60), cb("bm"), cb("wk")]
-        assert len(mk["inline_keyboard"]) == 3 and len(mk["inline_keyboard"][2]) == 2
+        assert _all_callbacks(mk) == [cb("age", 65), cb("age", 60), cb("set"), cb("hlp")]
+        assert len(mk["inline_keyboard"]) == 4 and len(mk["inline_keyboard"][2]) == 2
+        assert mk["inline_keyboard"][3] == [{"text": "🧭 통합 메뉴봇", "url": "https://t.me/KwMenu_bot?start=from_sub"}]
         labels = json.dumps(mk, ensure_ascii=False)
         assert "1961년 이전" in labels and "1962~1966년생" in labels
-        assert "⭐ 찜한 혜택" in labels and "🔔 주간 알림 ON" in labels
-        assert "🔔 주간 알림 OFF" in json.dumps(build_main_menu_keyboard([], False, YEAR), ensure_ascii=False)
+        # 찜한 혜택(SC:bm)·주간 알림(SC:wk)은 설정 화면으로 이동 — callback 계약 유지
+        settings = build_settings_keyboard([_parent()], True, YEAR)
+        assert cb("bm") in _all_callbacks(settings) and cb("wk") in _all_callbacks(settings)
+        assert "🔔 주간 알림 ON" in json.dumps(settings, ensure_ascii=False)
+        assert "🔔 주간 알림 OFF" in json.dumps(build_settings_keyboard([], False, YEAR), ensure_ascii=False)
         menu = format_main_menu([_parent()], YEAR)
         assert "부모님 복지 대리신청 비서" in menu and "엄마" not in menu
 
@@ -833,7 +838,7 @@ class TestAgeQuickStart:
         bot = SilverCareInteractiveBot(ch, db, ref_year=YEAR)
         bot.handle_update({"message": {"chat": {"id": 7}, "text": "/start"}})
         assert "연령대를 선택" in ch.calls[-1][2] and "1/6" not in ch.calls[-1][2]
-        assert _all_callbacks(ch.calls[-1][3]) == [cb("age", 65), cb("age", 60), cb("bm"), cb("wk")]
+        assert _all_callbacks(ch.calls[-1][3]) == [cb("age", 65), cb("age", 60), cb("set"), cb("hlp")]
 
     def test_age_65_jumps_to_basic_pension(self, db):
         ch = FakeChannel()
@@ -1029,6 +1034,7 @@ class TestMissionCompletionFlow:
         ch = FakeChannel()
         bot = SilverCareInteractiveBot(ch, db, ref_year=YEAR)
         bot.handle_update({"message": {"chat": {"id": 7}, "text": "/start"}})
+        _tap(bot, cb("set"))  # 찜한 혜택·주간 알림 utility buttons live on the Settings screen
         assert "주간 알림 " in json.dumps(ch.calls[-1][3], ensure_ascii=False)
         before = db.is_weekly_opt_in(7)
         _tap(bot, cb("wk"))

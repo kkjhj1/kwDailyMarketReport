@@ -25,11 +25,13 @@ from market_brief.channels.tg_ui_style import (
     NAV_DELETE,
     NAV_HOME,
     NAV_LIST,
+    NAV_PORTAL,
     NAV_SETTINGS,
     TG_DIVIDER,
     tg_btn,
     tg_confirm_row,
     tg_fit_rows,
+    tg_footer,
     tg_pager,
     tg_url_btn,
 )
@@ -71,6 +73,7 @@ logger = logging.getLogger(__name__)
 CB_PREFIX = "SC"
 MAX_CALLBACK_BYTES = 64
 DEFAULT_REPORT_URL = "http://161.33.196.211:8002/reports/silver_latest.html"
+PORTAL_MENU_URL = "https://t.me/KwMenu_bot?start=from_sub"
 _COMPLETED_STATUSES = frozenset({MissionStatus.SUBMITTED.value, MissionStatus.RECEIVING.value})
 
 ALIAS_CODES: dict[str, str] = {"M": "엄마", "F": "아빠", "MI": "어머님", "FI": "아버님"}
@@ -117,12 +120,17 @@ def _short(title: str, limit: int = 18) -> str:
 def build_main_menu_keyboard(
     parents: list[ParentProfile] = (), weekly_on: bool = False, ref_year: Optional[int] = None
 ) -> dict[str, Any]:
-    """연령대 1-클릭 버튼 2개 + 유틸리티 1줄 (찜한 혜택 · 주간 알림 토글). parents는 하위호환용."""
+    """[BOT-STD-02] 4-row Home: 연령대 1-클릭 2행 + [⚙️ 설정 | ❓ 도움말] + 통합 메뉴봇.
+
+    ``SC:bm``(찜한 혜택)·``SC:wk``(주간 알림)는 설정 화면(``SC:set``)에서 계속 노출된다.
+    ``parents``·``weekly_on``은 하위호환용 시그니처로 유지한다.
+    """
     year = ref_year or date.today().year
     return _kb([
         [tg_btn(f"🟢 65세+ ({year - 65}년 이전) · 핵심 85%", cb("age", 65))],
         [tg_btn(f"🟡 만 60~64세 ({year - 64}~{year - 60}년생)", cb("age", 60))],
-        [tg_btn("⭐ 찜한 혜택", cb("bm")), tg_btn(f"🔔 주간 알림 {'ON' if weekly_on else 'OFF'}", cb("wk"))],
+        [tg_btn(NAV_SETTINGS, cb("set")), tg_btn("❓ 도움말", cb("hlp"))],
+        [tg_url_btn(NAV_PORTAL, PORTAL_MENU_URL)],
     ])
 
 
@@ -277,6 +285,7 @@ def build_settings_keyboard(
     ]
     rows.append([tg_btn(f"🔔 주간 알림 {'ON' if weekly_on else 'OFF'}", cb("wk")), tg_btn("⭐ 찜한 혜택", cb("bm"))])
     rows.append([tg_btn("❓ 도움말", cb("hlp")), tg_btn(NAV_HOME, cb("m"))])
+    rows.extend(tg_footer(portal_url=PORTAL_MENU_URL))
     return _kb(rows)
 
 
@@ -297,7 +306,10 @@ def format_help_card() -> str:
 
 
 def build_help_keyboard() -> dict[str, Any]:
-    return _kb([[tg_btn(NAV_SETTINGS, cb("set")), tg_btn(NAV_HOME, cb("m"))]])
+    return _kb([
+        [tg_btn(NAV_SETTINGS, cb("set")), tg_btn(NAV_HOME, cb("m"))],
+        *tg_footer(portal_url=PORTAL_MENU_URL),
+    ])
 
 
 # ── Bot ───────────────────────────────────────────────────────
@@ -446,7 +458,7 @@ class SilverCareInteractiveBot:
             self._show_menu(chat_id, mid)
         elif action == "wk":
             self.db.set_weekly_opt_in(chat_id, not self.db.is_weekly_opt_in(chat_id))
-            self._show_menu(chat_id, mid)
+            self._show_settings(chat_id, mid)  # the toggle lives on the Settings screen
         else:
             self._show_menu(chat_id, mid)
 

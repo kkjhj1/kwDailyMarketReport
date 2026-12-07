@@ -622,8 +622,8 @@ class TelegramUxTests(RadarCase):
 
     def test_existing_home_keyboard_unchanged(self):
         _text, kb = self.bot.render_home(self.db.ensure_profile("c1"))
-        datas = [b["callback_data"] for row in kb["inline_keyboard"] for b in row]
-        self.assertEqual(datas, ["cy:regular", "cy:custom", "cy:list", "cy:cal:0:a", "cy:set"])
+        datas = [b["callback_data"] for row in kb["inline_keyboard"] for b in row if "callback_data" in b]
+        self.assertEqual(datas, ["cy:regular", "cy:custom", "cy:list", "cy:cal:0:a", "cy:set", "cy:help"])
 
 
 # ------------------------------------------------------------------------------------------------ runner

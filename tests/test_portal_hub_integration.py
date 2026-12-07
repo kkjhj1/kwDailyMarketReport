@@ -997,19 +997,22 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         self.assertIn("여행 특가", text)
 
         rows = markup["inline_keyboard"]
-        # Row 0: compact 2-column direct entry buttons for the 2 active public bots
-        self.assertEqual(len(rows[0]), 2)
-        self.assertEqual([b["text"] for b in rows[0]], ["🚀 시황 입장", "🚀 여행 입장"])
-        self.assertTrue(all(b["url"].startswith("https://t.me/") for b in rows[0]))
-        self.assertTrue(all("callback_data" not in b for b in rows[0]))
-        self.assertEqual(rows[1], [
+        # [BOT-STD-02] Row 1: 내 구독 / 봇 찾기
+        self.assertEqual(rows[0], [
             {"text": "📋 내 구독 (2)", "callback_data": "nav:subs"},
             {"text": "📂 봇 찾기", "callback_data": "cat:home"},
         ])
-        self.assertEqual(rows[2], [{"text": "💎 등급 혜택", "callback_data": "nav:tiers"}])
-        self.assertEqual(rows[3][0]["callback_data"], "support:home")
-        self.assertEqual(rows[3][1]["callback_data"], "nav:help")
-        self.assertEqual(len(rows), 4)
+        # Row 2: compact 2-column direct entry buttons for the 2 active public bots
+        self.assertEqual(len(rows[1]), 2)
+        self.assertEqual([b["text"] for b in rows[1]], ["🚀 시황 입장", "🚀 여행 입장"])
+        self.assertTrue(all(b["url"].startswith("https://t.me/") for b in rows[1]))
+        self.assertTrue(all("callback_data" not in b for b in rows[1]))
+        # Row 3: 내 설정 / 이용안내 (등급 혜택·고객센터 moved to the Settings screen)
+        self.assertEqual(rows[2], [
+            {"text": "⚙️ 내 설정", "callback_data": "nav:settings"},
+            {"text": "❓ 이용안내", "callback_data": "nav:help"},
+        ])
+        self.assertEqual(len(rows), 3)
         cbs = [b.get("callback_data") for b in _all_buttons(markup)]
         self.assertNotIn("cat:all", cbs, "full catalog is reached via 봇 찾기 / 내 구독, not the hub")
 
@@ -1018,14 +1021,16 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         public_enum_order = [b for b in BotServiceType if b.is_public]
         hidden = [b for b in BotServiceType if not b.is_public]
         self.assertTrue(hidden)
-        role_rows = lambda n: [  # noqa: E731
-            [{"text": f"📋 내 구독 ({n})", "callback_data": "nav:subs"},
-             {"text": "📂 봇 찾기", "callback_data": "cat:home"}],
-            [{"text": "💎 등급 혜택", "callback_data": "nav:tiers"}],
-            [{"text": "💬 고객센터", "callback_data": "support:home"},
-             {"text": "❓ 이용안내", "callback_data": "nav:help"}],
+        top_row = lambda n: [  # noqa: E731
+            {"text": f"📋 내 구독 ({n})", "callback_data": "nav:subs"},
+            {"text": "📂 봇 찾기", "callback_data": "cat:home"},
         ]
-        expected_entry_shape = {0: [], 1: [1], 2: [2], 3: [2, 1], 4: [2, 2], 5: [2, 2]}
+        bottom_row = [
+            {"text": "⚙️ 내 설정", "callback_data": "nav:settings"},
+            {"text": "❓ 이용안내", "callback_data": "nav:help"},
+        ]
+        # Shortcut URLs are capped at 2 (one row); the rest stay reachable via nav:subs / cat:home.
+        expected_entry_shape = {0: [], 1: [1], 2: [2], 3: [2], 4: [2], 5: [2]}
         for n in range(0, 6):
             active = public_enum_order[:n]
             # Hidden bots are always mixed in as "subscribed" and must never count or surface
@@ -1034,11 +1039,13 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
             rows = markup["inline_keyboard"]
             url_btns = [b for b in _all_buttons(markup) if "url" in b]
             with self.subTest(active=n):
-                self.assertLessEqual(len(url_btns), 4)
-                self.assertEqual(len(url_btns), min(n, 4))
+                self.assertLessEqual(len(url_btns), 2)
+                self.assertEqual(len(url_btns), min(n, 2))
                 n_entry_rows = len(expected_entry_shape[n])
-                self.assertEqual([len(r) for r in rows[:n_entry_rows]], expected_entry_shape[n])
-                self.assertEqual(rows[n_entry_rows:], role_rows(n))
+                self.assertEqual(rows[0], top_row(n))
+                self.assertEqual([len(r) for r in rows[1:1 + n_entry_rows]], expected_entry_shape[n])
+                self.assertEqual(rows[1 + n_entry_rows:], [bottom_row])
+                self.assertLessEqual(len(rows), 3)
                 cbs = [b.get("callback_data") for b in _all_buttons(markup)]
                 self.assertIn("nav:subs", cbs)
                 self.assertIn("cat:home", cbs)
@@ -1046,22 +1053,24 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
                     self.assertNotIn(h.short_name, text)
                     self.assertFalse(any(h.short_name.split()[0] in b["text"] for b in url_btns))
                 if n == 1:
-                    self.assertEqual(rows[0][0]["text"], f"🚀 {active[0].short_name} 바로가기")
+                    self.assertEqual(rows[1][0]["text"], f"🚀 {active[0].short_name} 바로가기")
                 elif n >= 2:
                     self.assertEqual(
                         [b["text"] for b in url_btns],
-                        [f"🚀 {b.short_name.split()[0]} 입장" for b in active[:4]],
+                        [f"🚀 {b.short_name.split()[0]} 입장" for b in active[:2]],
                     )
+                if n >= 3:
+                    for extra in active[2:]:
+                        self.assertFalse(any(b["url"] == extra.get_start_link() for b in url_btns))
+                        self.assertFalse(any(extra.short_name.split()[0] in b["text"] for b in url_btns))
                 if n == 5:
-                    fifth = active[4]
-                    self.assertFalse(any(b["url"] == fifth.get_start_link() for b in url_btns))
-                    self.assertFalse(any(fifth.short_name.split()[0] in b["text"] for b in url_btns))
                     self.assertIn("내 활성 구독 (5개)", text)
 
-        # 3 active (explicit) -> 2 + 1 compact entry rows
+        # 3 active (explicit) -> only the first 2 shortcuts on Home (키즈 stays reachable via 내 구독)
         three = {b: b in (BotServiceType.BRIEF, BotServiceType.TRAVEL, BotServiceType.KIDS) for b in BotServiceType}
         rows = render_main_menu(user, three)[1]["inline_keyboard"]
-        self.assertEqual([b["text"] for b in rows[0] + rows[1]], ["🚀 시황 입장", "🚀 여행 입장", "🚀 키즈 입장"])
+        self.assertEqual([b["text"] for b in rows[1]], ["🚀 시황 입장", "🚀 여행 입장"])
+        self.assertEqual(rows[0][0]["text"], "📋 내 구독 (3)")
         # Hidden-only subscriptions -> no URL entry, count 0
         hidden_only = {b: not b.is_public for b in BotServiceType}
         _, mh = render_main_menu(user, hidden_only)
