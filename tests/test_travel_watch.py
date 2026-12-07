@@ -1982,18 +1982,32 @@ def test_menu_cards_layout_and_callbacks_fit(handler, mem_db):
     assert "📰 정기발송: <b>🟢 받는 중 (주1회(목) 12:00 · 🌏 전체 · ✨ 전체)</b>" in text
     assert "🔔 맞춤발송: <b>⚪ 미등록 (도시 0/4)</b>" in text
     rows = hub["inline_keyboard"]
-    assert [b["callback_data"] for b in rows[0]] == ["trv:m:settings", "trv:m:watch"]
-    assert [b["callback_data"] for b in rows[1]] == ["trv:m:search", "trv:c:guide"]
-    assert rows[2][0]["callback_data"] == "trv:m:popular" and rows[2][1]["url"] == handler.report_url
+    assert len(rows) == 4
+    assert [b["callback_data"] for b in rows[0]] == ["trv:m:search", "trv:c:guide"]
+    assert [b["callback_data"] for b in rows[1]] == ["trv:m:watch", "trv:m:settings"]
+    assert [b["callback_data"] for b in rows[2]] == ["trv:m:more", "trv:m:help"]
+    assert [b["text"] for b in rows[2]] == ["⚙️ 설정·더보기", "❓ 도움말"]
+    assert rows[3] == [{"text": "🌐 웹 리포트", "url": handler.report_url},
+                       {"text": "🧭 통합 메뉴봇", "url": "https://t.me/KwMenu_bot?start=from_sub"}]
+    assert "trv:m:popular" not in all_callbacks(hub)  # moved to ⚙️ 설정·더보기
     assert "정기발송:" not in handler.build_menu_hub_card()[0]  # no chat -> no personal status line
 
     ob_text = handler.build_onboarding_card()
     assert "정기발송" in ob_text and "맞춤발송" in ob_text
     ob_rows = handler.build_onboarding_keyboard()["inline_keyboard"]
-    assert len(ob_rows) == 3
-    assert [b["callback_data"] for b in ob_rows[0]] == ["trv:m:settings", "trv:m:watch"]
-    assert [b["callback_data"] for b in ob_rows[1]] == ["trv:q:ALL", "trv:c:guide"]
-    assert ob_rows[2][0]["url"] == handler.report_url
+    assert len(ob_rows) == 4
+    assert [b["callback_data"] for b in ob_rows[0]] == ["trv:q:ALL", "trv:c:guide"]
+    assert ob_rows[1:] == rows[1:]  # same layout as the hub; only 주말 특가 keeps trv:q:ALL
+
+    text, more = handler.build_more_card()
+    assert "설정·더보기" in text
+    assert more["inline_keyboard"] == [
+        [{"text": "🏙️ 인기 도시", "callback_data": "trv:m:popular"},
+         {"text": "🔍 상세 지역검색", "callback_data": "trv:c:guide"}],
+        [{"text": "📰 정기발송 설정", "callback_data": "trv:m:settings"},
+         {"text": "🔔 맞춤알림 설정", "callback_data": "trv:m:watch"}],
+        [{"text": "🏠 홈", "callback_data": "trv:m:home"}],
+    ]
 
     text, pop = handler.build_popular_cities_card()
     assert "인기 도시" in text
@@ -2017,7 +2031,7 @@ def test_menu_cards_layout_and_callbacks_fit(handler, mem_db):
         [{"text": "🔔 맞춤발송 설정", "callback_data": "trv:m:watch"},
          {"text": "🏠 홈", "callback_data": "trv:m:home"}],
     ]
-    for mk in (hub, pop, settings, handler.build_inline_keyboard("ALL", chat_id="c1")):
+    for mk in (hub, more, pop, settings, handler.build_inline_keyboard("ALL", chat_id="c1")):
         for cb in all_callbacks(mk):
             assert cb.startswith("trv:") and len(cb.encode("utf-8")) <= 64, cb
 
@@ -2030,6 +2044,11 @@ def test_menu_callbacks_route_ack_once_and_edit_menu_cards_in_place(handler, mem
     assert handler._is_watch_card("c1", 900)
     assert handler.edits == []
 
+    n_acks = handler.tg.answer_callback.call_count
+    _cb(handler, "trv:m:more", mid=900)
+    assert handler.tg.answer_callback.call_count == n_acks + 1  # exactly one ACK
+    assert "설정·더보기" in handler.edits[-1][1] and handler.edits[-1][0] == 900
+    assert handler.edits[-1][2] == handler.build_more_card()[1]
     _cb(handler, "trv:m:popular", mid=900)
     assert "인기 도시" in handler.edits[-1][1] and "trv:q:FUK" in all_callbacks(handler.edits[-1][2])
     _cb(handler, "trv:m:help", mid=900)
@@ -2050,7 +2069,8 @@ def test_menu_callbacks_route_ack_once_and_edit_menu_cards_in_place(handler, mem
     _assert_callbacks_fit(handler)
 
 
-@pytest.mark.parametrize("bad", ["trv:m:unknown", "trv:m", "trv:m:", "trv:m:home:x", "trv:m:HOME", "trv:m:NRT"])
+@pytest.mark.parametrize("bad", ["trv:m:unknown", "trv:m", "trv:m:", "trv:m:home:x", "trv:m:HOME", "trv:m:NRT",
+                                 "trv:m:more:x"])
 def test_unknown_menu_callback_rejected_never_searches(handler, mem_db, bad):
     handler._launch_search = MagicMock()
     handler._set_chat_state("c1", STATE_AWAITING_WATCH_PRICE, user_id="u1", dest_code="FUK")
@@ -2115,7 +2135,7 @@ def test_menu_query_refresh_callbacks_clear_only_that_users_state(handler, mem_d
 
     handler._launch_search = MagicMock()
     handler._invalidate_scope = MagicMock()
-    for data in ("trv:m:home", "trv:m:popular", "trv:m:help", "trv:m:watch", "trv:m:settings",
+    for data in ("trv:m:home", "trv:m:more", "trv:m:popular", "trv:m:help", "trv:m:watch", "trv:m:settings",
                  "trv:m:search", "trv:q:FUK", "trv:r:ALL"):
         handler.cooldown = UserCooldownManager(cooldown_sec=0)
         handler._set_chat_state("g1", STATE_AWAITING_WATCH_PRICE, user_id="u2", dest_code="FUK")
@@ -2454,7 +2474,7 @@ def test_navigation_ack_not_blocked_by_slow_ui_edit(mem_db):
     h._safe_edit_message = slow_edit
     h._remember_watch_card("c1", 900)
     try:
-        navs = ("trv:m:home", "trv:m:settings", "trv:m:watch", "trv:w:l", "trv:w:g", "trv:c:guide",
+        navs = ("trv:m:home", "trv:m:more", "trv:m:settings", "trv:m:watch", "trv:w:l", "trv:w:g", "trv:c:guide",
                 "trv:srg:JP:0", "trv:w:rg:JP:0", "trv:w:rgp", "trv:w:s:FUK")
         for i, data in enumerate(navs):
             started.clear()

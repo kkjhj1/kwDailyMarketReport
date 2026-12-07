@@ -11,7 +11,7 @@ from kids_compass.channels.telegram import (
 )
 from kids_compass.collector import seed_all
 from kids_compass.food_safety import FOOD_ITEMS, evaluate_food_for_child, get_food, search_foods
-from kids_compass.interactive_bot import KidsCompassInteractiveBot, build_home_keyboard
+from kids_compass.interactive_bot import KidsCompassInteractiveBot, build_home_keyboard, build_more_keyboard
 from kids_compass.storage.db import KidsCompassDatabase
 
 
@@ -82,7 +82,10 @@ def test_food_callbacks_search_state_and_multi_child_switch():
     bot = KidsCompassInteractiveBot(channel, db, clock=lambda: NOW)
 
     for markup in (build_home_keyboard(), build_home_keyboard([], True)):
-        assert "k:fd" in [b["callback_data"] for b in _buttons(markup)]
+        assert "k:set" in [b["callback_data"] for b in _buttons(markup)]
+    _tap(bot, "k:set", 9)                                    # Phase B: 먹거리 lives in 설정·더보기
+    assert "k:fd" in [b["callback_data"] for b in _buttons(channel.edits[-1][3])]
+    assert channel.edits[-1][3] == build_more_keyboard()
 
     _tap(bot, "k:fd:q")
     assert db.get_onboarding_state(7, NOW)["step"] == "FOOD_SEARCH"

@@ -29,6 +29,7 @@ from kids_compass.interactive_bot import (
     build_home_play_keyboard,
     build_home_play_stage_keyboard,
     build_milestone_push_messages,
+    build_more_keyboard,
     build_weekend_push_messages,
     build_dday_push_messages,
 )
@@ -115,10 +116,11 @@ def test_all_cards_fit_limits_and_escape_dynamic_html():
         assert malicious not in text and "&lt;img" in text
 
 
-def test_home_keyboards_expose_hp_for_registered_and_unregistered():
+def test_home_keyboards_expose_hp_via_settings_more():
     for markup in (build_home_keyboard(), build_home_keyboard([], True)):
         callbacks = _callbacks(markup)
-        assert "k:hp" in callbacks
+        assert "k:hp" not in callbacks and "k:set" in callbacks   # Phase B: moved to 설정·더보기
+    assert "k:hp" in _callbacks(build_more_keyboard())
     for markup in (build_home_play_stage_keyboard(), build_home_play_keyboard("M0_11"),
                    build_dev_guide_keyboard("M0_11")):
         for data in _callbacks(markup):

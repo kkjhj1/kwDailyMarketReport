@@ -406,7 +406,7 @@ MENU_COMMANDS = {"/menu", "/메뉴"}
 WATCH_COMMANDS = {"/watch", "/알림"}
 SETTINGS_COMMANDS = {"/settings", "/설정"}
 # Main-menu navigation callbacks (`trv:m:<sub>`); anything else is rejected, never routed to search.
-MENU_SUBS = frozenset({"home", "search", "watch", "settings", "popular", "help"})
+MENU_SUBS = frozenset({"home", "search", "watch", "settings", "popular", "help", "more"})
 # 360px: flag labels (8~13u) fit 2 columns, not 3.
 POPULAR_CITY_ROWS = (("NRT", "KIX"), ("FUK", "TPE"), ("DAD", "BKK"))
 ALL_WORDS = {"전체", "all", "전체특가", "top3"}
@@ -753,21 +753,46 @@ class TravelInteractiveHandler:
             lines.extend(badge)
             lines.append(TG_DIVIDER)
         lines.extend([
-            "⚙️ <b>정기발송 설정</b>: 발송 주기·관심 권역·여행 스타일 변경",
-            "🔔 <b>맞춤발송 설정</b>: 인천 직항 116개 도시 · 8대 권역 목표가 알림 관리",
-            "✈️ <b>지금 특가 보기</b>: 전체 주말 특가 TOP 3",
-            "🔍 <b>권역·도시 찾기</b>: 8대 권역별 직항 도시 탐색",
-            "🏙️ <b>인기 도시</b>: 도쿄·오사카·후쿠오카·타이베이·다낭·방콕",
+            "✈️ <b>주말 특가</b>: 전체 주말 특가 TOP 3",
+            "🔍 <b>권역·도시</b>: 8대 권역별 직항 도시 탐색",
+            "🔔 <b>맞춤 알림</b>: 인천 직항 116개 도시 · 8대 권역 목표가 알림 관리",
+            "📰 <b>정기발송</b>: 발송 주기·관심 권역·여행 스타일 변경",
+            "⚙️ <b>설정·더보기</b>: 인기 도시·상세 지역검색·발송 설정 모음",
             "💡 도시 이름을 채팅창에 바로 입력해도 검색돼요.",
         ])
-        markup = {
+        return "\n".join(lines), self._home_keyboard("trv:m:search")
+
+    def _home_keyboard(self, deals_callback: str) -> dict[str, Any]:
+        """Shared 4-row Home layout (menu hub + /start onboarding); only the 주말 특가 callback differs."""
+        return {
             "inline_keyboard": [
-                [tg_btn("⚙️ 정기발송 설정", "trv:m:settings"), tg_btn("🔔 맞춤발송 설정", "trv:m:watch")],
-                [tg_btn("✈️ 지금 특가", "trv:m:search"), tg_btn("🔍 권역·도시", "trv:c:guide")],
-                [tg_btn("🏙️ 인기 도시", "trv:m:popular"), tg_url_btn("📊 웹 리포트 ↗", self.report_url)],
+                [tg_btn("✈️ 주말 특가", deals_callback), tg_btn("🔍 권역·도시", "trv:c:guide")],
+                [tg_btn("🔔 맞춤 알림", "trv:m:watch"), tg_btn("📰 정기발송", "trv:m:settings")],
+                [tg_btn("⚙️ 설정·더보기", "trv:m:more"), tg_btn("❓ 도움말", "trv:m:help")],
+                [
+                    tg_url_btn("🌐 웹 리포트", self.report_url),
+                    tg_url_btn(NAV_PORTAL, "https://t.me/KwMenu_bot?start=from_sub"),
+                ],
             ]
         }
-        return "\n".join(lines), markup
+
+    def build_more_card(self) -> tuple[str, dict[str, Any]]:
+        """`trv:m:more` 설정·더보기 submenu (secondary navigation moved off the Home)."""
+        text = (
+            "⚙️ <b>[설정·더보기]</b>\n"
+            f"{TG_DIVIDER}\n"
+            "🏙️ 인기 도시 바로가기 · 🔍 권역별 상세 지역검색\n"
+            "📰 정기발송 · 🔔 맞춤 알림 설정을 여기서 열 수 있어요."
+        )
+        markup = {
+            "inline_keyboard": [
+                [tg_btn("🏙️ 인기 도시", "trv:m:popular"), tg_btn("🔍 상세 지역검색", "trv:c:guide")],
+                # 360px: "🔔 맞춤 알림 설정" is 17u (> 16u in a 2-column row) → space dropped.
+                [tg_btn("📰 정기발송 설정", "trv:m:settings"), tg_btn("🔔 맞춤알림 설정", "trv:m:watch")],
+                [tg_btn(NAV_HOME, "trv:m:home")],
+            ]
+        }
+        return text, markup
 
     def build_popular_cities_card(self) -> tuple[str, dict[str, Any]]:
         text = (
@@ -945,6 +970,8 @@ class TravelInteractiveHandler:
                 text, markup = self.build_menu_hub_card(chat_id)
             elif sub == "popular":
                 text, markup = self.build_popular_cities_card()
+            elif sub == "more":
+                text, markup = self.build_more_card()
             elif sub == "help":
                 text, markup = self.build_help_card(), self.build_inline_keyboard("ALL", chat_id=chat_id)
             elif sub == "watch":
@@ -983,19 +1010,10 @@ class TravelInteractiveHandler:
             return None
 
     def build_onboarding_keyboard(self) -> dict[str, Any]:
-        """/start onboarding keyboard (3 rows / 6 buttons), aligned with the /menu hub.
+        """/start onboarding keyboard: same 4-row layout as the /menu hub, 주말 특가 keeps `trv:q:ALL`.
         Legacy `trv:s:<CITY>` callbacks from old onboarding messages are still handled in `handle_callback`.
         """
-        return {
-            "inline_keyboard": [
-                [tg_btn("⚙️ 정기발송 설정", "trv:m:settings"), tg_btn("🔔 맞춤발송 설정", "trv:m:watch")],
-                [tg_btn("✈️ 지금 특가", "trv:q:ALL"), tg_btn("🔍 권역·도시", "trv:c:guide")],
-                [
-                    tg_url_btn("📊 웹 리포트 ↗", self.report_url),
-                    tg_url_btn(NAV_PORTAL, "https://t.me/KwMenu_bot?start=from_sub"),
-                ],
-            ]
-        }
+        return self._home_keyboard("trv:q:ALL")
 
     def build_selected_target_keyboard(self, target_city: str = "ALL") -> dict[str, Any]:
         """Step 2 keyboard shown right after target selection, exposing [📋 직전 발송 특가 정보 보기]."""

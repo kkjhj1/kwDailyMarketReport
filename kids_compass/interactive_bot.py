@@ -262,31 +262,41 @@ CANCEL_ROW = [tg_btn(NAV_CANCEL, cb("ob", "x"))]
 
 
 # ── Keyboards ─────────────────────────────────────────────────
+PORTAL_MENU_URL = "https://t.me/KwMenu_bot?start=from_sub"
+
+
 def build_home_keyboard(children: Optional[list] = None, has_profile: bool = False) -> dict[str, Any]:
-    """미등록자: 등록 버튼 최상단 + 응급(해열제·달빛병원). 등록자: 아이 스위처 + 목적별 Pull 허브."""
+    """Home = 핵심 6버튼(응급·나들이·설정·도움말) + 통합 메뉴봇.
+
+    미등록자는 등록 CTA, 다자녀는 아이 스위처가 맨 위에 붙는다. 보조 기능(집콕놀이·먹거리·임신·제보)은
+    ``k:set`` 설정·더보기 화면으로 이동했다 (``k:hub:med`` 는 숨은 라우트로 계속 동작).
+    """
     children = children or []
-    if not has_profile and not children:
-        return _kb([
-            [tg_btn("➕ 아이 등록", cb("ob", "c")), tg_btn("🤰 임신 중이에요", cb("ob", "p"))],
-            [tg_btn("🏠 집콕놀이·발달", cb("hp"))],
-            [tg_btn("🥣 먹거리·이유식", cb("fd"))],
-            [tg_btn("🌡 해열제 계산", cb("fvr")), tg_btn("🌙 달빛병원", cb("hsp"))],
-            [tg_btn("🎈 주말 나들이", cb("exp")), tg_btn("⏰ 예약 D-Day", cb("dday"))],
-            [tg_btn("🤰 태교·바우처", cb("preg")), tg_btn("🔔 알림 설정", cb("set"))],
-            [tg_btn("💬 의견·오류 제보", cb("inq"))],
-        ])
     rows: list[list[dict[str, str]]] = []
-    if len(children) > 1:
+    if not has_profile and not children:
+        rows.append([tg_btn("➕ 아이 등록", cb("ob", "c")), tg_btn("🤰 임신 중이에요", cb("ob", "p"))])
+    elif len(children) > 1:
         rows += tg_fit_rows([tg_btn(("⭐ " if c.is_primary else "") + c.nickname, cb("ch", "p", c.child_id))
                              for c in children[:4]], cols=2)
         rows.append([tg_btn("👨‍👩‍👧 형제 함께 보기", cb("hub", "out", "t"))])
     rows += [
-        [tg_btn("🏥 병원·해열제", cb("hub", "med")), tg_btn("🏠 집콕놀이·발달", cb("hp"))],
-        [tg_btn("🥣 먹거리·이유식", cb("fd")), tg_btn("🎈 나들이·체험", cb("exp"))],
-        [tg_btn("⏰ 예약 D-Day", cb("dday")), tg_btn("🤰 지원금·임신", cb("preg"))],
-        [tg_btn("⚙️ 아이·알림 설정", cb("set"))],
+        [tg_btn("🌡 열나요", cb("fvr")), tg_btn("🌙 달빛병원", cb("hsp"))],
+        [tg_btn("🎈 주말 체험", cb("exp")), tg_btn("⏰ 예약 D-Day", cb("dday"))],
+        [tg_btn("⚙️ 설정·더보기", cb("set")), tg_btn("❓ 도움말", cb("help"))],
+        [_url_btn("🧭 통합 메뉴봇", PORTAL_MENU_URL)],
     ]
     return _kb(rows)
+
+
+def build_more_keyboard() -> dict[str, Any]:
+    """``k:set`` 설정·더보기 허브: 보조 기능 + 상세 설정(``k:set:profile``)."""
+    return _kb([
+        [tg_btn("🏠 집콕놀이·발달", cb("hp")), tg_btn("🥣 먹거리·이유식", cb("fd"))],
+        # 360px: "💬 의견·오류 제보" is 17u (> 16u in a 2-column row) → space dropped.
+        [tg_btn("🤰 임신·태교", cb("preg")), tg_btn("💬 의견·오류제보", cb("inq"))],
+        [tg_btn("👶 아이·알림 설정", cb("set", "profile"))],
+        HOME_ROW,
+    ])
 
 
 def format_help_html(registered: bool = False) -> str:
@@ -308,7 +318,7 @@ def format_help_html(registered: bool = False) -> str:
 
 
 def build_help_keyboard(registered: bool = False) -> dict[str, Any]:
-    first = tg_btn("⚙️ 아이·알림 설정", cb("set")) if registered else tg_btn("➕ 아이 등록", cb("ob", "c"))
+    first = tg_btn("⚙️ 아이·알림 설정", cb("set", "profile")) if registered else tg_btn("➕ 아이 등록", cb("ob", "c"))
     return _kb([[first], HOME_ROW])
 
 
@@ -467,7 +477,7 @@ def build_child_weight_keyboard(child_id: int, months: int) -> dict[str, Any]:
 
 def build_child_weight_edit_keyboard(child_id: int) -> dict[str, Any]:
     rows = tg_fit_rows([tg_btn(f"{kg}kg", cb("ch", "ws", child_id, kg)) for kg in QUICK_WEIGHTS_6M], cols=5)
-    rows += tg_footer(back_callback=cb("set"), home_callback=cb("home"))
+    rows += tg_footer(back_callback=cb("set", "profile"), home_callback=cb("home"))
     return _kb(rows)
 
 
@@ -567,7 +577,7 @@ def build_settings_keyboard(profile: dict, children: list, pregnancy=None) -> di
 
 
 def build_delete_confirm_keyboard(child_id: int) -> dict[str, Any]:
-    return _kb([tg_confirm_row(cb("ch", "xy", child_id), cb("set"),
+    return _kb([tg_confirm_row(cb("ch", "xy", child_id), cb("set", "profile"),
                                confirm_label=NAV_DELETE, cancel_label=NAV_CANCEL)])
 
 
@@ -1364,7 +1374,14 @@ class KidsCompassInteractiveBot:
                 self.db.set_weekend_mode(chat_id, "PRIMARY" if together else "TOGETHER")
             elif action == "r":
                 self.db.set_default_region(chat_id, REGION_CODES[args[1]])
-            self._show_settings(chat_id, mid)
+            elif action == "":
+                self._show_more(chat_id, mid)
+                return
+            self._show_settings(chat_id, mid)  # "profile" + toggles (unknown actions keep legacy behaviour)
+        elif domain == "help":
+            if action:
+                raise ValueError(action)
+            self._show_help(chat_id, mid)
         elif domain == "ch":
             child = self.db.get_child(int(args[1]), chat_id)
             if child is None:
@@ -1860,6 +1877,11 @@ class KidsCompassInteractiveBot:
         lines += ["", "🩺 검진·접종: 이번 주 챙길 항목만 1통 · 🎈 목 17시: 내 지역 1~2곳 · ⏰ 월 9시: 내 아이 맞춤 예약",
                   "추천할 게 없으면 보내지 않아요."]
         self._safe_edit_or_send(chat_id, mid, "\n".join(lines), build_settings_keyboard(profile, children, preg))
+
+    def _show_more(self, chat_id: int, mid: Optional[int]) -> None:
+        text = ("⚙️ <b>설정·더보기</b>\n"
+                "집콕놀이·먹거리·임신 정보와 아이·알림 설정을 여기서 열 수 있어요 👇")
+        self._safe_edit_or_send(chat_id, mid, text, build_more_keyboard())
 
     def _show_help(self, chat_id: int, mid: Optional[int]) -> None:
         """Dedicated `/help` screen: commands + first steps (back to settings / Home)."""

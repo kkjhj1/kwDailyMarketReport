@@ -145,7 +145,9 @@ def test_child_onboarding_full_flow_with_retries(db):
     assert db.get_user_profile(7)["default_region"] == "경기"
     assert step(db) is None
     assert any("등록 완료" in c[2] for c in ch.rendered())
-    assert {"k:hub:med", "k:hp", "k:fd", "k:exp", "k:dday", "k:preg", "k:set"} <= set(callbacks(ch.last_kb()))
+    assert {"k:fvr", "k:hsp", "k:exp", "k:dday", "k:set", "k:help"} <= set(callbacks(ch.last_kb()))
+    tap(bot, "k:set")                                       # Phase B: secondary features live in 설정·더보기
+    assert {"k:hp", "k:fd", "k:preg", "k:inq", "k:set:profile", "k:home"} <= set(callbacks(ch.last_kb()))
 
 
 def test_pregnancy_onboarding_with_iso_date_and_text_region(db):
@@ -233,9 +235,11 @@ def test_home_registered_switcher_and_hub(db):
     b = db.add_child(7, "둘째", "2024-03-01")
     say(bot, "/start")
     cbs = callbacks(ch.last_kb())
-    for expected in ("k:hub:med", "k:hp", "k:fd", "k:exp", "k:dday", "k:preg", "k:set",
+    for expected in ("k:fvr", "k:hsp", "k:exp", "k:dday", "k:set", "k:help",
                      f"k:ch:p:{a}", f"k:ch:p:{b}", "k:hub:out:t"):
         assert expected in cbs
+    for moved in ("k:hub:med", "k:hp", "k:fd", "k:preg", "k:inq"):   # Phase B: off the root Home
+        assert moved not in cbs
     assert "k:ob:c" not in cbs and "체중 미입력" in ch.last_text()
     tap(bot, f"k:ch:p:{b}")
     assert db.list_children(7)[0].child_id == b
@@ -282,7 +286,7 @@ def test_fever_child_without_weight_asks_weight_by_age(db):
     assert "이부프로펜" in ch.last_text() and "계산 차단" in ch.last_text()   # NSAID blocked under 6m
     tap(bot, f"k:fvr:cw:{older}:9", chat_id=8)               # other user → menu, no leak
     assert "큰애" not in ch.last_text()
-    tap(bot, "k:set")
+    tap(bot, "k:set:profile")
     assert "체중 미입력" in ch.last_text()
 
 
