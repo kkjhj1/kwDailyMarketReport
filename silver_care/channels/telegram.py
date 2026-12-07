@@ -13,10 +13,14 @@ from market_brief.channels.http_keepalive import open_request
 
 logger = logging.getLogger(__name__)
 
+# [BOT-STD-02] Blue [/] menu SSOT (mirrored by OFFICIAL_BOT_COMMANDS["silver_bot"] in the manager).
 SILVER_COMMANDS = [
-    {"command": "start", "description": "실버케어 메인 메뉴"},
-    {"command": "parents", "description": "부모님 등록·혜택 찾기"},
-    {"command": "bookmarks", "description": "찜한 혜택 보기"},
+    {"command": "start", "description": "🏠 실버케어 시작"},
+    {"command": "menu", "description": "🧭 메인 메뉴"},
+    {"command": "parents", "description": "📋 부모님 등록·혜택 찾기"},
+    {"command": "bookmarks", "description": "⭐️ 찜한 혜택 모아보기"},
+    {"command": "settings", "description": "⚙️ 내 설정"},
+    {"command": "help", "description": "❓ 이용 가이드"},
 ]
 
 

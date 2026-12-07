@@ -458,23 +458,27 @@ class TelegramBotTransport:
 
 COMMON_BRIEFING_BOTS: set[str] = {"brief_bot"}
 
+# [BOT-STD-02] Phase A command contract: <= 7 per bot, `start`/`menu`/`settings`/`help` mandatory on every bot.
+# Commands dropped from the blue [/] menu (`/tiers`, `/alert`, `/curation`, `/yolo`, `/glossary`, `/regular`,
+# `/child`, `/preg`, `/food`, `/dday`, `/cancel`, ...) remain hidden working aliases in each runtime handler.
 OFFICIAL_BOT_COMMANDS: dict[str, list[dict[str, str]]] = {
+    # SSOT literal mirror: portal_bot_runner.PORTAL_BOT_COMMANDS
     "menu_bot": [
         {"command": "start", "description": "🏠 메인 포털 홈"},
         {"command": "menu", "description": "🧭 통합 메뉴 열기"},
         {"command": "subs", "description": "📋 내 구독 센터"},
         {"command": "category", "description": "📂 카테고리 둘러보기"},
-        {"command": "tiers", "description": "💎 등급 혜택 안내"},
         {"command": "support", "description": "💬 고객센터 / 문의"},
+        {"command": "settings", "description": "⚙️ 내 설정·등급"},
         {"command": "help", "description": "❓ 이용 도움말"},
     ],
     "brief_bot": [
-        {"command": "start", "description": "🏠 시황 브리핑 홈"},
+        {"command": "start", "description": "🏠 시황 브리핑 시작"},
         {"command": "menu", "description": "🧭 메인 메뉴"},
         {"command": "briefing", "description": "📈 모닝/마감 시황 요약"},
         {"command": "market", "description": "📊 글로벌 증시 현황"},
         {"command": "watch", "description": "🔔 내 변동성 타겟 설정"},
-        {"command": "alert", "description": "⚡ 장중 알림 조건 관리"},
+        {"command": "settings", "description": "⚙️ 알림 설정"},
         {"command": "help", "description": "❓ 이용 안내"},
     ],
     "travel_bot": [
@@ -487,35 +491,42 @@ OFFICIAL_BOT_COMMANDS: dict[str, list[dict[str, str]]] = {
     ],
     # SSOT: admission_brief.channels.telegram.ADMISSION_BOT_COMMANDS
     "admission_bot": _admission_bot_commands(),
+    # SSOT literal mirror: silver_care.channels.telegram.SILVER_COMMANDS
     "silver_bot": [
-        {"command": "start", "description": "🏠 실버케어 홈 (연령대 1-클릭 미션)"},
+        {"command": "start", "description": "🏠 실버케어 시작"},
+        {"command": "menu", "description": "🧭 메인 메뉴"},
         {"command": "parents", "description": "📋 부모님 등록·혜택 찾기"},
         {"command": "bookmarks", "description": "⭐️ 찜한 혜택 모아보기"},
+        {"command": "settings", "description": "⚙️ 내 설정"},
         {"command": "help", "description": "❓ 이용 가이드"},
     ],
+    # SSOT literal mirror: kids_compass.channels.telegram.KIDS_COMMANDS
     "kids_bot": [
-        {"command": "start", "description": "🏠 자녀 안심 홈"},
+        {"command": "start", "description": "🏠 자녀 안심 시작"},
         {"command": "menu", "description": "🧭 메인 메뉴"},
         {"command": "fever", "description": "🌡️ 열나요 응급 가이드"},
         {"command": "hospital", "description": "🏥 달빛어린이병원 찾기"},
         {"command": "weekend", "description": "🎪 주말 체험/나들이"},
-        {"command": "dday", "description": "⏰ 선착순 예약 D-Day"},
-        {"command": "food", "description": "🍽️ 이유식·음식 안전 사전"},
-        {"command": "child", "description": "📋 아이 프로필 등록/관리"},
+        {"command": "settings", "description": "⚙️ 아이 프로필·알림 설정"},
         {"command": "help", "description": "❓ 이용 가이드"},
     ],
+    # SSOT literal mirror: yolo_brief.channels.telegram_card.YOLO_COMMANDS
     "yolo_bot": [
-        {"command": "start", "description": "🏠 욜로 라이프 홈"},
+        {"command": "start", "description": "🏠 욜로 라이프 시작"},
+        {"command": "menu", "description": "🧭 메인 메뉴"},
         {"command": "weekend", "description": "🏄 이번 주말 핫플레이스"},
-        {"command": "curation", "description": "🎯 나홀로 라이프스타일 큐레이션"},
+        {"command": "plan", "description": "🗓️ 1인 플랜 짜기"},
+        {"command": "ott", "description": "🍿 집콕·OTT 추천"},
+        {"command": "settings", "description": "⚙️ 성향·알림 설정"},
         {"command": "help", "description": "❓ 이용 가이드"},
     ],
     "chungyak_bot": [
-        {"command": "start", "description": "🏠 청약 알림 홈"},
+        {"command": "start", "description": "🏠 청약 알림 시작"},
+        {"command": "menu", "description": "🧭 메인 메뉴"},
         {"command": "custom", "description": "🎯 내 맞춤 청약 조건"},
         {"command": "today", "description": "📋 오늘 진행중 공고"},
-        {"command": "regular", "description": "📰 08:00 정기 다이제스트"},
         {"command": "cal", "description": "📅 청약 캘린더"},
+        {"command": "settings", "description": "⚙️ 알림 설정"},
         {"command": "help", "description": "❓ 이용 가이드"},
     ],
 }
@@ -688,6 +699,40 @@ BRIEF_MENU_SWAP_CALLBACKS = ("menu:swap:brief_bot:", "sub:swap:brief_bot:")
 
 WATCH_COMMANDS = {"/watch", "/alert", "/알림", "/타겟"}
 
+# [BOT-STD-02] brief_bot core screens. Home/settings/help are reachable by un-subscribed callers too (guest
+# variants with a subscribe CTA only: no data, never auto-subscribe); `/briefing`/`/market` stay subscriber-only.
+BRIEF_PUBLIC_SCREEN_COMMANDS: dict[str, str] = {"/menu": "home", "/settings": "settings", "/help": "help"}
+BRIEF_PUBLIC_SCREEN_CALLBACKS: dict[str, str] = {
+    "info:home:brief_bot": "home",
+    "info:settings:brief_bot": "settings",
+    "info:help:brief_bot": "help",
+}
+BRIEF_BRIEFING_COMMANDS = {"/briefing"}
+BRIEF_MARKET_COMMANDS = {"/market"}
+
+
+def brief_public_screen(bot_id: str, text: str | None, callback_data: str | None) -> str | None:
+    """`home` / `settings` / `help` when a brief_bot update targets a public core screen, else None."""
+    if bot_id != "brief_bot":
+        return None
+    cb = (callback_data or "").strip()
+    if cb:
+        return BRIEF_PUBLIC_SCREEN_CALLBACKS.get(cb)
+    clean = (text or "").strip().lower()
+    cmd = clean.split()[0].split("@")[0] if clean else ""
+    return BRIEF_PUBLIC_SCREEN_COMMANDS.get(cmd)
+
+
+# [BOT-STD-02] Slash commands each domain dispatcher hands to its interactive bot (official + hidden aliases).
+YOLO_DISPATCH_COMMANDS = frozenset(
+    {"/start", "/menu", "/settings", "/help", "/weekend", "/plan", "/ott", "/yolo", "/curation"}
+)
+SILVER_DISPATCH_COMMANDS = frozenset({"/start", "/menu", "/settings", "/help", "/parents", "/bookmarks"})
+# `/start` & `/menu` are handled separately (only for an ACTIVE subscriber or an existing kids profile).
+KIDS_DISPATCH_COMMANDS = frozenset(
+    {"/settings", "/help", "/fever", "/hospital", "/weekend", "/dday", "/child", "/preg", "/food", "/cancel"}
+)
+
 # [Subscription Access Gate] What an un-subscribed user may still do on an INFO bot.
 INFO_STOP_TEXTS = {"/stop", "/탈퇴", "/해지", "/구독취소", "/unsubscribe", "탈퇴", "구독취소"}
 INFO_SUBSCRIBE_COMMANDS = {"/start", "/구독"}
@@ -796,6 +841,77 @@ class MultiBotInteractionRouter:
             "callback_toast": "구독 후 이용할 수 있습니다.",
             "result_code": "WATCH_REQUIRES_SUBSCRIPTION",
             "user_profile": user if user is not None else self.engine.get_user_profile(str(uid)),
+        }
+
+    def _brief_home_payload(self, bot: BotRecord, uid: str, menu_uname: str, subscribed: bool) -> dict[str, Any]:
+        """`brief_home` renderer input from the read-only user profile (no attempt_subscribe)."""
+        from market_brief.market_watch import render_brief_home
+
+        tier_line, slot_str = "", ""
+        user = self.engine.get_user_profile(uid) if subscribed else None
+        if user:
+            tier_icon = TIER_ICONS.get(str(user.get("tier") or ""), "⚪")
+            tier_line = f"{tier_icon} <b>{html.escape(str(user.get('tier_name') or ''))}</b>"
+            slot_str = format_slot_usage(
+                int(user.get("used_slots") or 0), user.get("max_slots"), bool(user.get("is_unlimited"))
+            )
+        return render_brief_home(
+            bot_label=f"{bot.icon_emoji} {bot.name}",
+            bot_name=bot.name,
+            subscribed=subscribed,
+            tier_line=tier_line,
+            slot_str=slot_str,
+            menu_uname=menu_uname,
+        )
+
+    def render_brief_screen(
+        self, bot: BotRecord, uid: str, screen: str, menu_uname: str = "", is_callback: bool = False
+    ) -> dict[str, Any]:
+        """brief_bot `home` / `settings` / `help` (dedicated screens; guests get a subscribe CTA, no data)."""
+        from market_brief.market_watch import (
+            BRIEF_SCREEN_HELP,
+            BRIEF_SCREEN_HOME,
+            BRIEF_SCREEN_SETTINGS,
+            render_brief_help,
+            render_brief_settings,
+        )
+
+        subscribed = bool(self.engine.is_user_subscribed(uid, bot.bot_id))
+        if screen == "settings":
+            count = limit = 0
+            if subscribed:
+                svc = self.market_watch
+                count, limit = len(svc.db.list_market_watches(uid)), svc._limit(uid)
+            res, screen_id = render_brief_settings(subscribed=subscribed, watch_count=count, watch_limit=limit), BRIEF_SCREEN_SETTINGS
+        elif screen == "help":
+            res, screen_id = render_brief_help(subscribed=subscribed), BRIEF_SCREEN_HELP
+        else:
+            res, screen_id = self._brief_home_payload(bot, uid, menu_uname, subscribed), BRIEF_SCREEN_HOME
+        return {
+            "bot_id": bot.bot_id,
+            "reply_html": self._enforce_tg01_limits(res["html"]),
+            "inline_keyboard": res["inline_keyboard"],
+            "callback_toast": None,
+            "result_code": res["code"],
+            "screen": screen_id,
+            "user_profile": self.engine.get_user_profile(uid) if subscribed else None,
+        }
+
+    def _render_brief_briefing(self, bot: BotRecord, uid: str, menu_uname: str, market: bool = False) -> dict[str, Any]:
+        """Subscriber-only `/briefing` (latest scheduled briefing) and `/market` (global market snapshot of the
+        latest briefing). Never auto-subscribes; the access gate already locked un-subscribed callers."""
+        payload = self._build_target_briefing(bot, target_code="ALL", uid=uid, menu_uname=menu_uname)
+        body = payload["html"]
+        if market:
+            body = "📊 <b>[글로벌 증시 현황]</b> <i>직전 발송 브리핑 기준</i>\n" + body
+        return {
+            "bot_id": bot.bot_id,
+            "reply_html": self._enforce_tg01_limits(body),
+            "inline_keyboard": payload["inline_keyboard"],
+            "callback_toast": None,
+            "result_code": "BRIEF_MARKET" if market else "BRIEF_BRIEFING",
+            "screen": "brief_market" if market else "brief_briefing",
+            "user_profile": self.engine.get_user_profile(uid),
         }
 
     @staticmethod
@@ -1735,6 +1851,12 @@ class MultiBotInteractionRouter:
                 "user_profile": user,
             }
 
+        # 1-P. brief_bot core screens (`/menu`, `/settings`, `/help` + their `info:*:brief_bot` buttons): dedicated
+        #      renderers for subscribers AND guests. Read-only: never subscribes, never shows watch data to guests.
+        screen = brief_public_screen(bot.bot_id, text, cb)
+        if screen is not None:
+            return self.render_brief_screen(bot, uid, screen, menu_uname=menu_uname, is_callback=bool(cb))
+
         # 1-0. [Subscription Access Gate] Fail-closed: only `/start`, `/구독`, `info:sub:`, `info:swap:` may
         #      (re-)subscribe. Plain text, previews, target selection, watches etc. never auto-subscribe.
         if classify_info_access(text, cb) != "SUBSCRIBE" and not self.engine.is_user_subscribed(uid, bot.bot_id):
@@ -1749,8 +1871,10 @@ class MultiBotInteractionRouter:
             cmd = clean_text.split()[0].split("@")[0] if clean_text else ""
             if cb.startswith("mbw:"):
                 return self.handle_market_watch(uid, uid, callback_data=cb)
-            if cmd in WATCH_COMMANDS:
+            if cmd in WATCH_COMMANDS:  # `/watch` (official) and `/alert` (hidden alias) -> same market_watch entry
                 return self.handle_market_watch(uid, uid)
+            if not cb and (cmd in BRIEF_BRIEFING_COMMANDS or cmd in BRIEF_MARKET_COMMANDS):
+                return self._render_brief_briefing(bot, uid, menu_uname, market=cmd in BRIEF_MARKET_COMMANDS)
             if text and not cb and not clean_text.startswith("/") and self.market_watch.has_pending_input(uid):
                 return self.handle_market_watch(uid, uid, text=text)
 
@@ -1946,6 +2070,21 @@ class MultiBotInteractionRouter:
             lines.append(cfg["prompt"])
             lines.append("💡 <i>구독을 해지(탈퇴)하시려면 언제든 <code>/stop</code>을 입력하거나 아래 버튼을 눌러주세요.</i>")
             kb = self._build_target_selection_keyboard(bot, uid, menu_uname)
+
+        if bot.bot_id == "brief_bot" and res["code"] == "ALREADY_SUBSCRIBED":
+            # [BOT-STD-02] configured `/start` lands on brief_home (identical to `/menu`); the once-per-session
+            # latest-briefing extra above is kept. A first `/start` (SUBSCRIBED) keeps the onboarding card.
+            home = self._brief_home_payload(bot, uid, menu_uname, subscribed=True)
+            return {
+                "bot_id": bot.bot_id,
+                "reply_html": self._enforce_tg01_limits(home["html"]),
+                "inline_keyboard": home["inline_keyboard"],
+                "extra_messages": extra_messages,
+                "callback_toast": None,
+                "result_code": res["code"],
+                "screen": "brief_home",
+                "user_profile": user,
+            }
 
         return {
             "bot_id": bot.bot_id,
@@ -2389,12 +2528,18 @@ class DynamicBotManager:
 
             if action == "START":
                 from portal_hub.interactive import build_remove_reply_keyboard
+                from portal_bot_runner import render_start_or_home
                 try:
                     portal_client.send_message(chat_id, "🏠 메인 메뉴를 불러옵니다.", reply_markup=build_remove_reply_keyboard())
                 except Exception:
                     pass
                 subs = portal_db.get_user_subscriptions(user_id)
-                t_out, m_out = render_main_menu(user, subs)
+                # `/start` first visit -> onboarding; `/menu` & re-visits -> Home (render_main_menu)
+                t_out, m_out = render_start_or_home(text, user, subs)
+            elif action == "SETTINGS":
+                from portal_hub.interactive import render_settings_view
+                subs = portal_db.get_user_subscriptions(user_id)
+                t_out, m_out = render_settings_view(user, subs)
             elif action == "SUBS":
                 subs = portal_db.get_user_subscriptions(user_id)
                 t_out, m_out = render_subscription_view(user, subs)
@@ -2545,7 +2690,10 @@ class DynamicBotManager:
 
         chat_id = ctx["chat_id"]
         is_callback = ctx["kind"] == "callback"
-        if access in ("STOP", "SUBSCRIBE"):
+        # brief_bot `/menu`·`/settings`·`/help` (+ their nav buttons) render read-only guest screens instead of the
+        # generic locked card; the router never subscribes on them.
+        public_screen = brief_public_screen(bot.bot_id, ctx["text"], ctx["cb_data"]) is not None
+        if access in ("STOP", "SUBSCRIBE") or public_screen:
             # Route straight to the platform router: skips domain onboarding so QUOTA_EXCEEDED shows the swap prompt.
             if not chat_id or (not is_callback and (ctx["chat_type"] != "private" or not ctx["text"])):
                 return {"user_id": chat_id, "type": "gate_skipped", "code": "IGNORED"}
@@ -2707,7 +2855,7 @@ class DynamicBotManager:
                 chat_id_raw = (msg.get("chat") or {}).get("id")
                 cmd = text.split()[0].lower().split("@")[0] if text else ""
                 draft = sc_db.get_draft(int(chat_id_raw)) if str(chat_id_raw or "").lstrip("-").isdigit() else {}
-                if cmd in ("/parents", "/bookmarks", "/help") or (draft.get("step") == "sigungu" and text and not text.startswith("/")):
+                if cmd in SILVER_DISPATCH_COMMANDS or (draft.get("step") == "sigungu" and text and not text.startswith("/")):
                     sc_channel = SilverTelegramChannel(bot_token=bot_token, opener=opener)
                     sc_bot = SilverCareInteractiveBot(channel=sc_channel, db=sc_db)
                     sc_bot.handle_update(item)
@@ -2759,7 +2907,7 @@ class DynamicBotManager:
                         kc_bot = KidsCompassInteractiveBot(channel=kc_channel, db=kc_db)
                         kc_bot.handle_update(item)
                         return True, "kids_home_handled"
-                if cmd in ("/fever", "/hospital", "/weekend", "/dday", "/child", "/help", "/preg", "/food", "/cancel", "/settings"):
+                if cmd in KIDS_DISPATCH_COMMANDS:
                     kc_channel = KidsTelegramChannel(bot_token=bot_token, opener=opener)
                     kc_bot = KidsCompassInteractiveBot(channel=kc_channel, db=kc_db)
                     kc_bot.handle_update(item)
@@ -2847,7 +2995,9 @@ class DynamicBotManager:
                 msg = item["message"]
                 text = (msg.get("text") or "").strip()
                 cmd = text.split()[0].lower().split("@")[0] if text else ""
-                if cmd in ("/weekend", "/yolo", "/plan", "/ott", "/help"):
+                # [BOT-STD-02] core 4 (`/start`, `/menu`, `/settings`, `/help`) + domain shortcuts; `/curation`,
+                # `/yolo` are hidden `/weekend` aliases. Un-subscribed callers never get here (access gate).
+                if cmd in YOLO_DISPATCH_COMMANDS:
                     yolo_channel = YoloTelegramChannel(token=bot_token, opener=opener)
                     yolo_bot = self._build_yolo_interactive_bot(YoloInteractiveBot, yolo_db, yolo_channel)
                     yolo_bot.handle_update(item)
@@ -2891,8 +3041,10 @@ class DynamicBotManager:
                 return False, "not_chungyak_interactive_event"
             if text.startswith("/"):
                 cmd = text.split()[0].lower().split("@")[0]
-                if cmd == "/start" or cmd not in COMMANDS_ALL:
-                    return False, "not_chungyak_interactive_event"  # /start keeps the shared onboarding flow
+                if cmd not in COMMANDS_ALL:
+                    return False, "not_chungyak_interactive_event"
+                # `/start` & `/menu` (COMMANDS_HUB) -> ChungyakInteractiveBot.render_home(); un-subscribed
+                # callers were already sent to the shared onboarding/subscribe flow by the access gate.
             elif not is_private_chat(message.get("chat") or {}) or not parse_condition_text(text):
                 return False, "not_chungyak_interactive_event"
         else:

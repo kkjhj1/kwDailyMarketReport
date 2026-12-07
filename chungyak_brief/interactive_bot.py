@@ -645,7 +645,7 @@ PRESETS: dict[str, tuple[str, str]] = {
 REGULAR_TYPE_TOGGLES: dict[str, str] = {"m": "moosunwi", "p": "public", "g": "general", "d": "deadline_d1"}
 HELP_TEXT = (
     "🏠 <b>청약 알림봇 안내</b>\n"
-    "🏠 /start — 홈 (정기·맞춤 알림 선택)\n"
+    "🏠 /menu — 홈 (정기·맞춤 알림 선택)\n"
     "📰 /regular — 정기알림: 08:00 시장 공고 다이제스트 (지역·유형·금액·평형)\n"
     "🎯 /custom — 맞춤알림: 내 자격(통장·가점·거주지 등) 기준 즉시 알림\n"
     "📋 /today — 오늘 진행중 공고\n"
@@ -656,7 +656,8 @@ HELP_TEXT = (
     + DISCLAIMER
 )
 LOCKED_TEXT = "🔒 청약 알림봇 구독 후 이용할 수 있어요. 메뉴봇에서 구독해 주세요."
-COMMANDS_HUB = ("/start",)
+# [BOT-STD-02] `/start` and `/menu` both land on render_home() (`/regular` & `/radar` stay hidden aliases).
+COMMANDS_HUB = ("/start", "/menu")
 COMMANDS_CUSTOM = ("/custom", "/profile", "/프로필", "/조건", "/맞춤")
 COMMANDS_HOME = COMMANDS_HUB + COMMANDS_CUSTOM  # backward-compat alias (all "home-ish" commands)
 COMMANDS_TODAY = ("/today", "/list", "/공고", "/오늘")

@@ -42,6 +42,7 @@ from market_brief.market_watch import (
 from market_brief.market_data.naver_provider import NewsItem
 from market_brief.multi_bot_manager import (
     OFFICIAL_BOT_COMMANDS,
+    WATCH_COMMANDS,
     DynamicBotManager,
     MultiBotInteractionRouter,
 )
@@ -178,7 +179,10 @@ class TestCatalogAndInputs(unittest.TestCase):
 
     def test_brief_bot_commands_registered(self):
         cmds = {c["command"] for c in OFFICIAL_BOT_COMMANDS["brief_bot"]}
-        self.assertTrue({"watch", "alert", "start", "help"} <= cmds)
+        self.assertTrue({"watch", "start", "menu", "settings", "help"} <= cmds)
+        # [BOT-STD-02] `/alert` left the [/] menu but stays a hidden working alias of `/watch`.
+        self.assertNotIn("alert", cmds)
+        self.assertIn("/alert", WATCH_COMMANDS)
 
 
 class TestLiveQuoteGate(unittest.TestCase):

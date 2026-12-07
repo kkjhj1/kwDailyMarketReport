@@ -45,6 +45,18 @@ MAX_CALLBACK_BYTES = 64
 WEB_MAGAZINE_URL = "http://161.33.196.211:8002/reports/yolo_latest.html"
 WEB_MAGAZINE_BUTTON_TEXT = "🌐 나홀로 풀코스 매거진"  # 360px 1-column row <= 34u
 
+# [BOT-STD-02] Blue [/] menu SSOT for yolo_bot (mirrored by OFFICIAL_BOT_COMMANDS["yolo_bot"]).
+# `/curation` and `/yolo` stay hidden working aliases of `/weekend`.
+YOLO_COMMANDS: tuple[dict[str, str], ...] = (
+    {"command": "start", "description": "🏠 욜로 라이프 시작"},
+    {"command": "menu", "description": "🧭 메인 메뉴"},
+    {"command": "weekend", "description": "🏄 이번 주말 핫플레이스"},
+    {"command": "plan", "description": "🗓️ 1인 플랜 짜기"},
+    {"command": "ott", "description": "🍿 집콕·OTT 추천"},
+    {"command": "settings", "description": "⚙️ 성향·알림 설정"},
+    {"command": "help", "description": "❓ 이용 가이드"},
+)
+
 _TAG_RE = re.compile(r"<[^>]+>")
 _NUMBER_BADGES = ("1️⃣", "2️⃣", "3️⃣")
 
@@ -227,7 +239,8 @@ def render_help_card(user: Optional[YoloUserProfile] = None) -> tuple[str, dict[
         "   · 예산: 무료 / 1만원 / 3만원",
         "   · 시간: 2시간 / 반나절 / 하루",
         "   · 공간: 집콕 / 외출",
-        "🏠 <code>/start</code> — 성향 다시 고르기",
+        "🏠 <code>/menu</code> — 이번 주 추천 홈",
+        "⚙️ <code>/settings</code> — 시간대·성향·지역 설정",
         TG_DIVIDER,
         "📘 <b>N번</b> (상세): 1인 실행 요령·준비물·찜/다녀옴",
         "▶ <b>다음</b>: 이번 추천을 넘기고 새 코스",

@@ -800,6 +800,50 @@ def render_inquiry_prompt_view(user: UserProfile) -> tuple[str, dict[str, Any]]:
     return text, {"inline_keyboard": keyboard}
 
 
+def render_onboarding_view(user: UserProfile) -> tuple[str, dict[str, Any]]:
+    """First-time `/start` card: 3-step guide into bot discovery (re-visits get `render_main_menu`)."""
+    name = html.escape(user.first_name or user.username or "회원")
+    text = (
+        f"🎉 <b>{name}님, 통합 메뉴봇에 처음 오셨네요!</b>\n"
+        f"{TG_DIVIDER}\n"
+        f"1️⃣ <b>봇 찾기</b>: 관심 분야(시황·여행·입시·청약·키즈…)의 정보봇을 고릅니다.\n"
+        f"2️⃣ <b>구독하기</b>: [➕ 구독] 버튼 한 번이면 정기 알림이 시작됩니다.\n"
+        f"3️⃣ <b>입장하기</b>: 구독한 봇 채팅방에서 맞춤 정보를 받아보세요.\n"
+        f"{TG_DIVIDER}\n"
+        f"💡 <i>언제든 /menu 로 홈, /settings 로 내 설정을 열 수 있습니다.</i>"
+    )
+    keyboard = [
+        [tg_btn("📂 봇 찾기", "cat:home"), tg_btn("❓ 이용안내", "nav:help")],
+        [tg_btn(NAV_HOME, "nav:main")],
+    ]
+    return text, {"inline_keyboard": keyboard}
+
+
+def render_settings_view(
+    user: UserProfile, subs: Optional[dict[BotServiceType, bool]] = None
+) -> tuple[str, dict[str, Any]]:
+    """Dedicated `/settings` screen: tier, slot gauge and active subscriptions (never the Home card)."""
+    name = html.escape(user.first_name or user.username or "회원")
+    subs = subs or {}
+    active_count = sum(1 for v in subs.values() if v)
+    active_bots = [b.short_name for b, act in subs.items() if act and b.is_public]
+    active_line = " · ".join(html.escape(b) for b in active_bots) if active_bots else "아직 구독 중인 봇이 없습니다."
+    text = (
+        f"⚙️ <b>내 설정</b> — {name}님\n"
+        f"{TG_DIVIDER}\n"
+        f"🏅 <b>회원 등급</b>: {user.tier.badge}\n"
+        f"📊 <b>구독 슬롯</b>: <b>{build_slot_gauge(active_count, user.tier)}</b>\n"
+        f"📌 <b>활성 구독</b>: {active_line}\n"
+        f"{TG_DIVIDER}\n"
+        f"💡 <i>구독 추가·해지는 [📋 구독 관리], 슬롯 확장은 [💎 등급 혜택]에서 할 수 있습니다.</i>"
+    )
+    keyboard = [
+        [tg_btn("📋 구독 관리", "nav:subs"), tg_btn("💎 등급 혜택", "nav:tiers")],
+        [tg_btn("💬 고객센터", "support:home"), tg_btn(NAV_HOME, "nav:main")],
+    ]
+    return text, {"inline_keyboard": keyboard}
+
+
 def render_help_view() -> tuple[str, dict[str, Any]]:
     """Renders FAQ and help tips."""
     text = (

@@ -1342,13 +1342,15 @@ class ManagerFreeTextRoutingTests(unittest.TestCase):
                 patch.object(ChungyakAlertService, "run_tick", side_effect=AssertionError("no alert dispatch")):
             self.assertEqual(self.route("서울 84 9억", priv), (True, "chungyak_message_handled"))
             self.assertEqual(self.route("/today", priv), (True, "chungyak_message_handled"))
-            self.assertEqual(self.route("/start", priv), (False, "not_chungyak_interactive_event"))
+            # [BOT-STD-02] `/start`·`/menu` reach render_home() (un-subscribed callers never get here: access gate)
+            self.assertEqual(self.route("/start", priv), (True, "chungyak_message_handled"))
+            self.assertEqual(self.route("/menu@KwAptApply_bot", priv), (True, "chungyak_message_handled"))
             self.assertEqual(self.route("hello", priv), (False, "not_chungyak_interactive_event"))
             self.assertEqual(self.route("/unknown 서울", priv), (False, "not_chungyak_interactive_event"))
             self.assertEqual(self.route("서울 84", {"id": -100, "type": "supergroup"}),
                              (False, "not_chungyak_interactive_event"))
             self.assertEqual(self.route("서울 84", {"id": 7, "type": "group"}), (False, "not_chungyak_interactive_event"))
-        self.assertEqual(handle.call_count, 2)
+        self.assertEqual(handle.call_count, 4)  # free text, /today, /start, /menu
 
 
 class AdminRegularPrefsApiTests(unittest.TestCase):

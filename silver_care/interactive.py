@@ -26,6 +26,7 @@ from market_brief.channels.tg_ui_style import (
     NAV_HOME,
     NAV_LIST,
     NAV_SETTINGS,
+    TG_DIVIDER,
     tg_btn,
     tg_confirm_row,
     tg_fit_rows,
@@ -249,6 +250,56 @@ def build_delete_confirm_keyboard(pid: int) -> dict[str, Any]:
                                confirm_label=NAV_DELETE, cancel_label=NAV_CANCEL)])
 
 
+SETTINGS_PARENT_MAX = 3
+
+
+def format_settings_card(
+    parents: list[ParentProfile] = (), weekly_on: bool = False, ref_year: Optional[int] = None
+) -> str:
+    lines = ["⚙️ <b>실버케어 · 내 설정</b>", TG_DIVIDER]
+    if parents:
+        lines.append(f"👵 <b>등록된 부모님 ({len(parents)}명)</b>")
+        lines.extend(f"• {esc(parent_name(p, ref_year))} · 📍 {esc(p.region_label)}" for p in parents)
+    else:
+        lines.append("👵 아직 등록된 부모님이 없습니다. 홈에서 연령대를 눌러 바로 시작하세요.")
+    lines.append(f"🔔 <b>주간 혜택 알림</b>: {'ON' if weekly_on else 'OFF'}")
+    lines.append(TG_DIVIDER)
+    lines.append("👇 <i>부모님 이름을 누르면 1순위 미션을, 알림 버튼으로 ON/OFF를 바꿀 수 있습니다.</i>")
+    return "\n".join(lines)
+
+
+def build_settings_keyboard(
+    parents: list[ParentProfile] = (), weekly_on: bool = False, ref_year: Optional[int] = None
+) -> dict[str, Any]:
+    rows = [
+        [tg_btn(f"👵 {_short(parent_name(p, ref_year), 14)}", cb("L", p.id, 0))]
+        for p in list(parents)[:SETTINGS_PARENT_MAX]
+    ]
+    rows.append([tg_btn(f"🔔 주간 알림 {'ON' if weekly_on else 'OFF'}", cb("wk")), tg_btn("⭐ 찜한 혜택", cb("bm"))])
+    rows.append([tg_btn("❓ 도움말", cb("hlp")), tg_btn(NAV_HOME, cb("m"))])
+    return _kb(rows)
+
+
+def format_help_card() -> str:
+    return "\n".join([
+        "❓ <b>실버케어 이용 가이드</b>",
+        TG_DIVIDER,
+        "🏠 <code>/menu</code> — 연령대 1-클릭 홈",
+        "📋 <code>/parents</code> — 부모님 등록·혜택 찾기",
+        "⭐ <code>/bookmarks</code> — 찜한 혜택 모아보기",
+        "⚙️ <code>/settings</code> — 등록 부모님·주간 알림 설정",
+        TG_DIVIDER,
+        "1️⃣ 부모님 연령대를 누르면 1순위 대리신청 미션이 바로 열립니다.",
+        "2️⃣ 미션 카드의 📞 통화 대본·💌 카톡 전송문으로 부모님께 확인하세요.",
+        "3️⃣ 📌 진행 상태를 저장하면 다음 추천으로 넘어갑니다.",
+        "💡 <i>구독 해지는 언제든 <code>/stop</code> 을 입력하세요.</i>",
+    ])
+
+
+def build_help_keyboard() -> dict[str, Any]:
+    return _kb([[tg_btn(NAV_SETTINGS, cb("set")), tg_btn(NAV_HOME, cb("m"))]])
+
+
 # ── Bot ───────────────────────────────────────────────────────
 class SilverCareInteractiveBot:
     def __init__(self, channel: Any, db: SilverCareDatabase, ref_year: Optional[int] = None):
@@ -282,6 +333,13 @@ class SilverCareInteractiveBot:
         if cmd in ("/start", "/menu", "/parents"):
             self.db.clear_draft(chat_id)
             self._show_menu(chat_id, None)
+            return
+        if cmd == "/settings":
+            self.db.clear_draft(chat_id)
+            self._show_settings(chat_id, None)
+            return
+        if cmd == "/help":
+            self._show_help(chat_id, None)
             return
         if cmd == "/bookmarks":
             self._show_bookmarks(chat_id, None)
@@ -376,6 +434,11 @@ class SilverCareInteractiveBot:
             self._show_benefit(chat_id, mid, action, pid, bid, page)
         elif action == "bm":
             self._show_bookmarks(chat_id, mid)
+        elif action == "set":
+            self.db.clear_draft(chat_id)
+            self._show_settings(chat_id, mid)
+        elif action == "hlp":
+            self._show_help(chat_id, mid)
         elif action == "x":
             self._confirm_delete(chat_id, mid, int(args[0]))
         elif action == "xy":
@@ -468,6 +531,18 @@ class SilverCareInteractiveBot:
             chat_id, mid, format_main_menu(parents, self.ref_year),
             build_main_menu_keyboard(parents, self.db.is_weekly_opt_in(chat_id), self.ref_year),
         )
+
+    def _show_settings(self, chat_id: int, mid: Optional[int]) -> None:
+        """Dedicated `/settings` screen (`SC:set`): registered parents + weekly alert switch."""
+        self._safe_edit_or_send(
+            chat_id, mid,
+            format_settings_card(self.db.list_parents(chat_id), self.db.is_weekly_opt_in(chat_id), self.ref_year),
+            build_settings_keyboard(self.db.list_parents(chat_id), self.db.is_weekly_opt_in(chat_id), self.ref_year),
+        )
+
+    def _show_help(self, chat_id: int, mid: Optional[int]) -> None:
+        """Dedicated `/help` screen (`SC:hlp`): commands + how the 1-click mission works."""
+        self._safe_edit_or_send(chat_id, mid, format_help_card(), build_help_keyboard())
 
     def _show_list(self, chat_id: int, mid: Optional[int], pid: int, page: int) -> None:
         parent = self.db.get_parent(pid, chat_id)

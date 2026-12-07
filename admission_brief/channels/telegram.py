@@ -30,14 +30,15 @@ logger = logging.getLogger(__name__)
 # DynamicBotManager both register exactly this list).  Immutable on purpose;
 # call ``admission_bot_commands()`` for a mutable copy.
 ADMISSION_BOT_COMMANDS: tuple[dict[str, str], ...] = (
-    {"command": "start", "description": "🏠 입시 나침반 홈"},
+    {"command": "start", "description": "🏠 입시 나침반 시작"},
+    {"command": "menu", "description": "🧭 메인 메뉴"},
     {"command": "todo", "description": "📅 지금 우리 아이 필수 To-Do"},
     {"command": "events", "description": "🎪 설명회·모집일정"},
     {"command": "guide", "description": "📚 학년별 학습 가이드"},
-    {"command": "glossary", "description": "📖 1초 입시용어 사전"},
     {"command": "settings", "description": "⚙️ 내 설정 (자녀·알림)"},
     {"command": "help", "description": "❓ 도움말"},
 )
+# `/glossary`, `/hot`, `/recap`, `/fact`, `/grade`, `/region`, `/briefing` stay hidden working aliases.
 
 
 def admission_bot_commands() -> list[dict[str, str]]:

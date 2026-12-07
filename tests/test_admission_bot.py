@@ -274,7 +274,8 @@ def test_admission_command_ssot_shared_by_standalone_and_manager():
 
     assert isinstance(ADMISSION_BOT_COMMANDS, tuple)
     names = [c["command"] for c in ADMISSION_BOT_COMMANDS]
-    assert names == ["start", "todo", "events", "guide", "glossary", "settings", "help"]
+    # [BOT-STD-02] Phase A: core 4 + todo/events/guide; `/glossary` is a hidden working alias.
+    assert names == ["start", "menu", "todo", "events", "guide", "settings", "help"]
     assert "briefing" not in names
     assert OFFICIAL_BOT_COMMANDS["admission_bot"] == list(ADMISSION_BOT_COMMANDS)
     assert admission_bot_commands() == list(ADMISSION_BOT_COMMANDS)

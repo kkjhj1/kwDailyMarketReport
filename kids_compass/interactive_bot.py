@@ -289,6 +289,29 @@ def build_home_keyboard(children: Optional[list] = None, has_profile: bool = Fal
     return _kb(rows)
 
 
+def format_help_html(registered: bool = False) -> str:
+    """`/help` usage card text."""
+    lines = [
+        "❓ <b>키즈 나침반 이용 가이드</b>",
+        "──────────────",
+        "🏠 <code>/menu</code> — 우리 아이 맞춤 홈",
+        "🌡️ <code>/fever</code> — 해열제 용량 계산·교차복용 타이머",
+        "🏥 <code>/hospital</code> — 밤·주말 달빛어린이병원",
+        "🎪 <code>/weekend</code> — 주말 나들이 3-Pick",
+        "⚙️ <code>/settings</code> — 아이 프로필·지역·알림 설정",
+        "──────────────",
+    ]
+    if not registered:
+        lines.append("👧 먼저 홈의 <b>[➕ 아이 등록]</b>을 누르면 월령 맞춤 정보가 열려요.")
+    lines.append("📞 위급하면 <b>119</b> · 구독 해지는 <code>/stop</code>")
+    return "\n".join(lines)
+
+
+def build_help_keyboard(registered: bool = False) -> dict[str, Any]:
+    first = tg_btn("⚙️ 아이·알림 설정", cb("set")) if registered else tg_btn("➕ 아이 등록", cb("ob", "c"))
+    return _kb([[first], HOME_ROW])
+
+
 FOOD_CATEGORY_BUTTONS: tuple[tuple[str, str, str], ...] = (
     ("🚫 금지·질식", "FORBIDDEN", "금지·질식 주의"),
     ("🥩 단백질", "PROTEIN", "단백질"),
@@ -299,8 +322,8 @@ FOOD_CATEGORY_BUTTONS: tuple[tuple[str, str, str], ...] = (
 
 def build_food_hub_keyboard(has_pregnancy: bool = False, is_pregnancy: bool = False) -> dict[str, Any]:
     has_pregnancy = has_pregnancy or is_pregnancy
-    rows = [[tg_btn("🚫 지금 금지·주의 전체", cb("fd", "r", 0)),
-             tg_btn("🔍 음식 이름 검색", cb("fd", "q"))],
+    rows = [[tg_btn("🚫 지금 금지·주의 전체", cb("fd", "r", 0))],
+            [tg_btn("🔍 음식 이름 검색", cb("fd", "q"))],
             [tg_btn(label, cb("fd", "c", category, 0)) for label, category, _ in FOOD_CATEGORY_BUTTONS[:2]],
             [tg_btn(label, cb("fd", "c", category, 0)) for label, category, _ in FOOD_CATEGORY_BUTTONS[2:]]]
     if has_pregnancy and not is_pregnancy:
@@ -1082,7 +1105,11 @@ class KidsCompassInteractiveBot:
                 self._show_food(chat_id, None)
             return
         self.db.ensure_user(chat_id)
-        screens = {"/fever": self._show_fever_menu, "/hospital": self._show_hospital_regions,
+        # [BOT-STD-02] `/start`·`/menu` -> Home (no profile: the register-first onboarding variant of Home),
+        # `/settings`·`/help` -> dedicated screens (never the Home fallback).
+        screens = {"/start": self._show_home, "/menu": self._show_home,
+                   "/settings": self._show_settings, "/help": self._show_help,
+                   "/fever": self._show_fever_menu, "/hospital": self._show_hospital_regions,
                    "/weekend": self._show_exp_menu, "/dday": self._show_dday, "/preg": self._show_pregnancy,
                    "/food": self._show_food}
         screens.get(cmd, self._show_home)(chat_id, None)
@@ -1833,6 +1860,11 @@ class KidsCompassInteractiveBot:
         lines += ["", "🩺 검진·접종: 이번 주 챙길 항목만 1통 · 🎈 목 17시: 내 지역 1~2곳 · ⏰ 월 9시: 내 아이 맞춤 예약",
                   "추천할 게 없으면 보내지 않아요."]
         self._safe_edit_or_send(chat_id, mid, "\n".join(lines), build_settings_keyboard(profile, children, preg))
+
+    def _show_help(self, chat_id: int, mid: Optional[int]) -> None:
+        """Dedicated `/help` screen: commands + first steps (back to settings / Home)."""
+        registered = self.db.has_active_profile(chat_id)
+        self._safe_edit_or_send(chat_id, mid, format_help_html(registered), build_help_keyboard(registered))
 
     # ---------- transport ----------
     def _safe_edit_or_send(self, chat_id: int, message_id: Optional[int], text: str,

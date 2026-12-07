@@ -554,6 +554,8 @@ class AdmissionInteractiveBot:
             self._cmd_start(chat_id, first_name)
             return
         handlers = {
+            # [BOT-STD-02] `/menu` is always the Home card (explicit route, never the unknown fallback).
+            "menu": self._cmd_menu,
             "todo": self._cmd_todo,
             # Retired /briefing (still cached in some Telegram clients) -> essentials pillar.
             "briefing": self._cmd_essentials,
@@ -576,11 +578,40 @@ class AdmissionInteractiveBot:
         else:
             handler(chat_id)
 
+    @staticmethod
+    def _is_configured(profile: Optional[ParentUserProfile]) -> bool:
+        """True once the parent picked a specific child grade/stage (or registered a child).
+
+        New subscribers carry the `TargetGrade.ALL` defaults (stage/level are back-filled from it), so only a
+        deviation from that default counts as configured; fail-safe -> onboarding."""
+        from admission_brief.models import legacy_target_grade_to_stage_level
+
+        if profile is None:
+            return False
+        if profile.children:
+            return True
+        default_stage_level = legacy_target_grade_to_stage_level(TargetGrade.ALL)
+        return (
+            profile.target_grade != TargetGrade.ALL
+            or (profile.education_stage, profile.grade_level) != default_stage_level
+        )
+
+    def _cmd_menu(self, chat_id: str) -> None:
+        """`/menu` (and a configured `/start`): the Home main-menu card."""
+        self.channel.send_message(
+            chat_id,
+            "🎓 <b>에듀브리프 메인 메뉴</b>입니다.\n원하시는 메뉴를 탭해 주세요 👇",
+            reply_markup=build_main_menu_inline_keyboard(),
+        )
+
     def _cmd_start(self, chat_id: str, first_name: str) -> None:
-        """Sends welcome greeting with the unified stage -> grade onboarding keyboard.
+        """First visit -> welcome + unified stage -> grade onboarding keyboard; configured parent -> Home.
 
         Legacy ``grade:*`` / ``adm:cadd:*`` callbacks remain fully handled for old messages.
         """
+        if self._is_configured(self.db.get_subscriber(chat_id)):
+            self._cmd_menu(chat_id)
+            return
         name_str = f" {html.escape(first_name)}님" if first_name else " 학부모님"
         welcome_text = (
             f"반갑습니다{name_str}! 🎓\n"

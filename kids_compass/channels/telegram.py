@@ -69,14 +69,15 @@ MAX_HTML_CHARS = 3500
 HOSPITAL_PHONE_WARNING = "⚠️ 출발 전 반드시 유선 전화로 당일 진료 여부를 확인하세요"
 EMERGENCY_FALLBACK = "📞 위급하면 <b>119</b> · 병원·약국 안내도 119에서 받을 수 있어요"
 
+# [BOT-STD-02] Blue [/] menu SSOT (mirrored by OFFICIAL_BOT_COMMANDS["kids_bot"] in the manager).
+# `/child`, `/preg`, `/food`, `/dday`, `/cancel` stay hidden working aliases.
 KIDS_COMMANDS = [
-    {"command": "start", "description": "🏠 키즈 나침반 홈"},
+    {"command": "start", "description": "🏠 자녀 안심 시작"},
     {"command": "menu", "description": "🧭 메인 메뉴"},
-    {"command": "fever", "description": "🌡️ 해열제 용량 계산기"},
+    {"command": "fever", "description": "🌡️ 열나요 응급 가이드"},
     {"command": "hospital", "description": "🏥 달빛어린이병원 찾기"},
-    {"command": "weekend", "description": "🎪 주말 나들이 3-Pick"},
-    {"command": "preg", "description": "🤰 임신기 태교·바우처"},
-    {"command": "food", "description": "🥣 이유식·음식 안전 사전"},
+    {"command": "weekend", "description": "🎪 주말 체험/나들이"},
+    {"command": "settings", "description": "⚙️ 아이 프로필·알림 설정"},
     {"command": "help", "description": "❓ 이용 가이드"},
 ]
 

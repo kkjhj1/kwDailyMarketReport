@@ -1702,11 +1702,29 @@ class TravelInteractiveHandler:
     def _handle_start(
         self, chat_id: str, sender_name: str, on_subscribe: Optional[Callable[[str, str], Any]]
     ) -> tuple[bool, str]:
+        """`/start`: first visit -> onboarding card; configured user (watches / saved prefs) -> menu hub Home."""
+        configured = self._is_configured_user(chat_id)
         if on_subscribe is not None:
             self._call_subscribe(on_subscribe, chat_id, sender_name)
         self._set_chat_state(chat_id, STATE_IDLE)
+        if configured:
+            text, markup = self.build_menu_hub_card(chat_id)
+            self._render_watch_card(chat_id, 0, text, markup, edit=False)
+            return True, "travel_start_home"
         self._send_card(chat_id, self.build_onboarding_card(chat_id=chat_id), self.build_onboarding_keyboard())
         return True, "travel_start"
+
+    def _is_configured_user(self, chat_id: str) -> bool:
+        """True once the user saved a price watch or delivery preference. Fail-closed -> onboarding."""
+        if self.db is None:
+            return False
+        try:
+            if self.db.list_travel_watches(chat_id, active_only=True):
+                return True
+            return self.db.get_travel_user_prefs(chat_id).get("updated_at") is not None
+        except Exception as exc:
+            logger.warning("Travel configured-user check failed for %s: %s", chat_id, exc)
+            return False
 
     @staticmethod
     def _call_subscribe(on_subscribe: Callable[[str, str], Any], chat_id: str, sender_name: str) -> None:

@@ -261,27 +261,49 @@ class YoloInteractiveBot:
             user = self.db.get_user(chat_id) or self.db.upsert_onboarding_user(chat_id)
             return self._ott_entry(user, message_id=None)
 
-        if text.startswith("/start") or text.startswith("/menu"):
-            user = self.db.upsert_onboarding_user(chat_id)
-            card_html, markup = render_onboarding_card(user)
+        if command == "/settings":
+            # [BOT-STD-02] dedicated settings screen (`⚙️ 설정·더보기`), never the Home/onboarding fallback.
+            user = self.db.get_user(chat_id) or self.db.upsert_onboarding_user(chat_id)
+            card_html, markup = render_more_card(user)
             return self.channel.send_message(chat_id, card_html, reply_markup=markup)
 
-        if text.startswith("/weekend") or text.startswith("/yolo"):
+        if command in ("/start", "/menu"):
+            # `/start` re-opens an unsubscribed profile; a configured archetype lands on the Home
+            # curation card, an unconfigured one on onboarding. `/menu` never resets anything.
+            if command == "/start":
+                user = self.db.upsert_onboarding_user(chat_id)
+            else:
+                user = self.db.get_user(chat_id) or self.db.upsert_onboarding_user(chat_id)
+            if user.archetype is None:
+                card_html, markup = render_onboarding_card(user)
+                return self.channel.send_message(chat_id, card_html, reply_markup=markup)
+            return self._send_home_curation(user, weather_override=weather_override, ref_date=ref_date)
+
+        if command in ("/weekend", "/yolo", "/curation"):
             user = self.db.get_user(chat_id) or self.db.upsert_onboarding_user(chat_id)
             if user.archetype is None:
                 card_html, markup = render_onboarding_card(user)
                 return self.channel.send_message(chat_id, card_html, reply_markup=markup)
-            match = self._match_for_user(user, weather_override=weather_override, ref_date=ref_date)
-            card_html, markup = render_curation_card(user, match)
-            resp = self.channel.send_message(chat_id, card_html, reply_markup=markup)
-            if resp is not None and resp.get("ok", True):
-                self._record_seen_items(chat_id, match)
-            return resp
+            return self._send_home_curation(user, weather_override=weather_override, ref_date=ref_date)
 
         # Default response: guide user to onboarding/menu
         user = self.db.get_user(chat_id) or self.db.upsert_onboarding_user(chat_id)
         card_html, markup = render_onboarding_card(user)
         return self.channel.send_message(chat_id, card_html, reply_markup=markup)
+
+    def _send_home_curation(
+        self,
+        user: YoloUserProfile,
+        weather_override: Optional[WeatherSnapshot] = None,
+        ref_date: Optional[date] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Home = this week's curation card for a configured archetype (sent as a new message)."""
+        match = self._match_for_user(user, weather_override=weather_override, ref_date=ref_date)
+        card_html, markup = render_curation_card(user, match)
+        resp = self.channel.send_message(user.chat_id, card_html, reply_markup=markup)
+        if resp is not None and resp.get("ok", True):
+            self._record_seen_items(user.chat_id, match)
+        return resp
 
     def _edit_curation_card(
         self,

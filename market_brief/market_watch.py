@@ -1131,6 +1131,129 @@ class MarketWatchService:
         return self.db.deactivate_all_market_watches(str(uid), reason=reason)
 
 
+# =============================================================================
+# brief_bot core screens ([BOT-STD-02]: `/menu` Home, `/settings`, `/help`)
+# Pure renderers: the router resolves subscription/tier and owns all routing.
+# =============================================================================
+
+BRIEF_BOT_ID = "brief_bot"
+BRIEF_CB_HOME = f"info:home:{BRIEF_BOT_ID}"
+BRIEF_CB_SETTINGS = f"info:settings:{BRIEF_BOT_ID}"
+BRIEF_CB_HELP = f"info:help:{BRIEF_BOT_ID}"
+BRIEF_CB_PREVIEW = f"info:preview:{BRIEF_BOT_ID}"
+BRIEF_CB_SUBSCRIBE = f"info:sub:{BRIEF_BOT_ID}"
+BRIEF_CB_UNSUB = f"info:unsub:{BRIEF_BOT_ID}"
+BRIEF_SCREEN_HOME = "brief_home"
+BRIEF_SCREEN_SETTINGS = "brief_settings"
+BRIEF_SCREEN_HELP = "brief_help"
+
+
+def _brief_nav_row() -> list[dict[str, Any]]:
+    return [
+        {"text": "⚙️ 설정", "callback_data": _cb(BRIEF_CB_SETTINGS)},
+        {"text": "❓ 도움말", "callback_data": _cb(BRIEF_CB_HELP)},
+    ]
+
+
+def _brief_portal_row(menu_uname: str) -> list[list[dict[str, Any]]]:
+    return [[{"text": "🧭 메뉴봇(다른 정보봇 보기)", "url": f"https://t.me/{menu_uname}"}]] if menu_uname else []
+
+
+def render_brief_home(
+    *,
+    bot_label: str,
+    bot_name: str,
+    subscribed: bool,
+    tier_line: str = "",
+    slot_str: str = "",
+    menu_uname: str = "",
+) -> dict[str, Any]:
+    """`brief_home`: subscriber Home (configured `/start` + every `/menu`) or the guest Home (subscribe CTA only,
+    never auto-subscribes). `bot_label` is plain text (escaped here)."""
+    label = html.escape(bot_label)
+    if not subscribed:
+        lines = [
+            f"📈 <b>[{label}] 홈</b>",
+            TG_DIVIDER,
+            "아직 구독 전입니다. 구독하시면 정기 07:50/15:40 시황 브리핑과 장중 변동성 타겟 알림을 받을 수 있습니다.",
+            "👇 아래 버튼으로 구독하거나 <code>/help</code> 로 이용 방법을 확인하세요.",
+        ]
+        kb: list[list[dict[str, Any]]] = [
+            [{"text": "📈 시황 브리핑 구독하기", "callback_data": _cb(BRIEF_CB_SUBSCRIBE)}],
+            [{"text": "❓ 도움말", "callback_data": _cb(BRIEF_CB_HELP)}],
+        ]
+        kb += _brief_portal_row(menu_uname)
+        return {"html": "\n".join(lines), "inline_keyboard": kb, "toast": "", "code": "BRIEF_HOME_GUEST"}
+    lines = [
+        f"✅ <b>[{label}] 구독 유지 중</b>",
+        "이미 정상적으로 구독 중인 정보봇입니다.",
+        TG_DIVIDER,
+    ]
+    if tier_line:
+        lines.append(f"👤 <b>회원 등급:</b> {tier_line}")
+    if slot_str:
+        lines.append(f"📊 <b>구독 현황:</b> <code>{html.escape(slot_str)}</code>")
+    lines += [
+        "",
+        "📢 <b>공통 브리핑 안내:</b> 직전에 발송되었던 최신 시황 브리핑을 아래 버튼으로 바로 확인하실 수 있습니다.",
+        "💡 <i>구독을 해지(탈퇴)하시려면 언제든 <code>/stop</code>을 입력하거나 아래 버튼을 눌러주세요.</i>",
+        "🔔 <i>장중 급등락 알림은 <code>/watch</code>로 원하는 자산·조건을 직접 설정할 때만 발송됩니다.</i>",
+    ]
+    kb = [
+        [{"text": "📊 직전 발송 최신 시황 브리핑 보기", "callback_data": _cb(BRIEF_CB_PREVIEW)}],
+        [{"text": "🔔 변동성 타겟", "callback_data": _cb("mbw:m")}, {"text": "⚡ ±3% 기본 알림", "callback_data": _cb("mbw:q3")}],
+        _brief_nav_row(),
+        [{"text": f"❌ {bot_name} 구독 탈퇴(해지)", "callback_data": _cb(BRIEF_CB_UNSUB)}],
+    ]
+    kb += _brief_portal_row(menu_uname)
+    return {"html": "\n".join(lines), "inline_keyboard": kb, "toast": "", "code": "ALREADY_SUBSCRIBED"}
+
+
+def render_brief_settings(*, subscribed: bool, watch_count: int = 0, watch_limit: int = 0) -> dict[str, Any]:
+    """`brief_settings`: delivery schedule + intraday watch quota (dedicated `/settings`, never Home)."""
+    lines = ["⚙️ <b>[시황 브리핑] 알림 설정</b>", TG_DIVIDER]
+    if subscribed:
+        lines += [
+            "📰 <b>정기 브리핑</b>: 평일 07:50 모닝 · 15:40 마감 (구독 중 자동 발송)",
+            f"🔔 <b>장중 변동성 타겟</b>: <b>{int(watch_count)} / {int(watch_limit)}</b>개 사용 중",
+            "⚡ <b>±3% 기본 알림</b>: 버튼 한 번으로 주요 지수 급등락 감시를 켭니다.",
+            TG_DIVIDER,
+            "💡 <i>구독 해지는 <code>/stop</code> 으로 언제든 가능합니다.</i>",
+        ]
+        kb: list[list[dict[str, Any]]] = [
+            [{"text": "🔔 변동성 타겟", "callback_data": _cb("mbw:m")}, {"text": "⚡ ±3% 기본 알림", "callback_data": _cb("mbw:q3")}],
+        ]
+    else:
+        lines += [
+            "🔒 알림 설정은 <b>구독 중인 회원</b>만 변경할 수 있습니다.",
+            "구독하시면 정기 브리핑 시간과 장중 변동성 타겟을 여기서 관리할 수 있습니다.",
+        ]
+        kb = [[{"text": "📈 시황 브리핑 구독하기", "callback_data": _cb(BRIEF_CB_SUBSCRIBE)}]]
+    kb.append([{"text": "❓ 도움말", "callback_data": _cb(BRIEF_CB_HELP)}, {"text": "🏠 홈", "callback_data": _cb(BRIEF_CB_HOME)}])
+    return {"html": "\n".join(lines), "inline_keyboard": kb, "toast": "", "code": "BRIEF_SETTINGS"}
+
+
+def render_brief_help(*, subscribed: bool) -> dict[str, Any]:
+    """`brief_help`: command guide + support/home navigation (dedicated `/help`, never Home)."""
+    lines = [
+        "❓ <b>[시황 브리핑] 이용 안내</b>",
+        TG_DIVIDER,
+        "🏠 <code>/menu</code> — 시황 브리핑 홈",
+        "📈 <code>/briefing</code> — 직전 모닝/마감 시황 요약",
+        "📊 <code>/market</code> — 글로벌 증시 현황",
+        "🔔 <code>/watch</code> — 내 장중 변동성 타겟 설정",
+        "⚙️ <code>/settings</code> — 정기·장중 알림 설정",
+        "👋 <code>/stop</code> — 구독 해지",
+        TG_DIVIDER,
+        "💬 <i>문의·등급 변경은 메뉴봇 고객센터에서 도와드립니다.</i>",
+    ]
+    kb: list[list[dict[str, Any]]] = []
+    if not subscribed:
+        kb.append([{"text": "📈 시황 브리핑 구독하기", "callback_data": _cb(BRIEF_CB_SUBSCRIBE)}])
+    kb.append([{"text": "⚙️ 설정", "callback_data": _cb(BRIEF_CB_SETTINGS)}, {"text": "🏠 홈", "callback_data": _cb(BRIEF_CB_HOME)}])
+    return {"html": "\n".join(lines), "inline_keyboard": kb, "toast": "", "code": "BRIEF_HELP"}
+
+
 def iter_callback_samples() -> Iterable[str]:
     """Every callback_data shape the watch UI can emit (used by [TG-04] byte-length tests)."""
     yield from ("mbw:m", "mbw:a", "mbw:q3")

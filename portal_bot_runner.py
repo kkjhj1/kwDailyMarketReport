@@ -81,10 +81,14 @@ PORTAL_BOT_COMMANDS: tuple[dict[str, str], ...] = (
     {"command": "menu", "description": "🧭 통합 메뉴 열기"},
     {"command": "subs", "description": "📋 내 구독 센터"},
     {"command": "category", "description": "📂 카테고리 둘러보기"},
-    {"command": "tiers", "description": "💎 등급 혜택 안내"},
     {"command": "support", "description": "💬 고객센터 / 문의"},
+    {"command": "settings", "description": "⚙️ 내 설정·등급"},
     {"command": "help", "description": "❓ 이용 도움말"},
 )
+# `/tiers` stays a hidden working alias (TIER action) after leaving the official [/] menu.
+MENU_SETTINGS_COMMANDS = {
+    "/settings", "/setting", "/config", "설정", "⚙️ 설정", "내 설정", "내설정", "환경설정", "⚙️ 내 설정",
+}
 MENU_SUBS_COMMANDS = {
     "/subs", "/mysubs", "/sub", "내구독", "내 구독", "내구독관리", "내 구독 관리", "📋 내 구독 관리",
     "내구독센터", "내 구독 센터", "📋 내 구독 센터", "구독 관리", "구독관리", "구독 센터", "구독센터",
@@ -135,7 +139,7 @@ def extract_command(text: str) -> Optional[str]:
 
 
 def match_menu_action(text: str) -> Optional[str]:
-    """Matches raw or space-free text to one of: 'START', 'SUBS', 'CAT', 'TIER', 'HELP', 'SUPPORT'.
+    """Matches raw or space-free text to one of: 'START', 'SUBS', 'CAT', 'TIER', 'SETTINGS', 'HELP', 'SUPPORT'.
     Returns None if text is a keyword search query."""
     if not text:
         return None
@@ -148,6 +152,8 @@ def match_menu_action(text: str) -> Optional[str]:
         return "CAT"
     if cmd in {"/tiers", "/tier", "/upgrade"}:
         return "TIER"
+    if cmd in {"/settings", "/setting", "/config"}:
+        return "SETTINGS"
     if cmd in {"/help", "/guide", "/faq"}:
         return "HELP"
     if cmd in {"/support", "/inquiry", "/contact"}:
@@ -198,6 +204,10 @@ def match_menu_action(text: str) -> Optional[str]:
     ):
         return "TIER"
 
+    # 4-1. Personal settings (tier / slots / subscriptions overview)
+    if raw_lower in MENU_SETTINGS_COMMANDS or norm in {"settings", "/settings", "설정", "내설정", "환경설정"}:
+        return "SETTINGS"
+
     # 5. Usage Help & Guide
     if (
         raw_lower in MENU_HELP_COMMANDS
@@ -219,6 +229,15 @@ def match_menu_action(text: str) -> Optional[str]:
         return "SUPPORT"
 
     return None
+
+
+def render_start_or_home(text: str, user: UserProfile, subs) -> tuple[str, dict]:
+    """`/start` from a first-time user -> onboarding card; every other START (`/menu`, re-visit) -> Home."""
+    from portal_hub.interactive import render_onboarding_view
+
+    if extract_command(text) == "/start" and getattr(user, "is_new", False) is True:
+        return render_onboarding_view(user)
+    return render_main_menu(user, subs)
 
 
 def get_portal_token() -> str:
@@ -397,9 +416,15 @@ def run_polling(token: str) -> None:
                     # Handle Fixed Commands & Persistent Keyboard Texts
                     if action == "START":
                         subs = db.get_user_subscriptions(user_id)
-                        reply_text, markup = render_main_menu(user, subs)
+                        reply_text, markup = render_start_or_home(text, user, subs)
                         # Clear any legacy bottom reply keyboard, then render the inline main card
                         client.send_message(chat_id, "🏠 메인 메뉴를 불러옵니다.", reply_markup=reply_kb)
+                        client.send_message(chat_id, reply_text, reply_markup=markup)
+
+                    elif action == "SETTINGS":
+                        from portal_hub.interactive import render_settings_view
+                        subs = db.get_user_subscriptions(user_id)
+                        reply_text, markup = render_settings_view(user, subs)
                         client.send_message(chat_id, reply_text, reply_markup=markup)
 
                     elif action == "SUBS":
