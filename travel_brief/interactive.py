@@ -12,7 +12,21 @@ Equipped with:
 """
 from __future__ import annotations
 
-from market_brief.channels.tg_ui_style import NAV_HOME, NAV_PORTAL, TG_DIVIDER
+from market_brief.channels.tg_ui_style import (
+    NAV_BACK,
+    NAV_CANCEL,
+    NAV_CONFIRM,
+    NAV_DELETE,
+    NAV_HOME,
+    NAV_NEXT,
+    NAV_PORTAL,
+    TG_DIVIDER,
+    tg_btn,
+    tg_confirm_row,
+    tg_footer,
+    tg_pager,
+    tg_url_btn,
+)
 import concurrent.futures
 import html
 import io
@@ -182,6 +196,10 @@ def parse_watch_date_range(text: str, today: Optional[Any] = None) -> tuple[Opti
         return None, None, reason
     return dep, ret, None
 
+
+# City-page legacy nav labels (see build_city_page_card); ◀ 이전 already equals NAV_BACK.
+_LEGACY_NEXT_LABEL = "다음 ▶"
+_LEGACY_RETURN_LABEL = "↩️ 돌아가기"
 
 _ZERO_WIDTH_CODEPOINTS = frozenset({0xFE0F, 0xFE0E, 0x200D, 0x200B})
 # 360px mobile per-button width cap (display units) by column count.
@@ -446,10 +464,6 @@ def _man_label(krw: int) -> str:
     return f"{man:,.0f}만 원" if man == int(man) else f"{man:,.1f}만 원"
 
 
-def callback_fits(data: str) -> bool:
-    return len(data.encode("utf-8")) <= 64
-
-
 @dataclass
 class ChatState:
     state: str
@@ -681,18 +695,18 @@ class TravelInteractiveHandler:
         scope = self.normalize_filter(current_filter) or "ALL"
         rows = [
                 [
-                    {"text": "🔄 최신 특가 새로고침", "callback_data": f"trv:r:{scope}"},
+                    tg_btn("🔄 최신 특가 새로고침", f"trv:r:{scope}"),
                 ],
                 [
                     self._watch_entry_button(scope, chat_id),
-                    {"text": "⚙️ 정기발송 설정", "callback_data": "trv:m:settings"},
+                    tg_btn("⚙️ 정기발송 설정", "trv:m:settings"),
                 ],
         ]
         if scope != "ALL":
-            rows.insert(1, [{"text": "🛂 공항·경보·날씨", "callback_data": f"trv:c:info:{scope}"}])
+            rows.insert(1, [tg_btn("🛂 공항·경보·날씨", f"trv:c:info:{scope}")])
         rows.extend([
-            [{"text": "🔍 권역·도시", "callback_data": "trv:c:guide"}, {"text": NAV_HOME, "callback_data": "trv:m:home"}],
-            [{"text": "📊 6개월 특가 웹 리포트 ↗", "url": self.report_url}],
+            [tg_btn("🔍 권역·도시", "trv:c:guide"), tg_btn(NAV_HOME, "trv:m:home")],
+            [tg_url_btn("📊 6개월 특가 웹 리포트 ↗", self.report_url)],
         ])
         return {"inline_keyboard": rows}
 
@@ -748,18 +762,9 @@ class TravelInteractiveHandler:
         ])
         markup = {
             "inline_keyboard": [
-                [
-                    {"text": "⚙️ 정기발송 설정", "callback_data": "trv:m:settings"},
-                    {"text": "🔔 맞춤발송 설정", "callback_data": "trv:m:watch"},
-                ],
-                [
-                    {"text": "✈️ 지금 특가", "callback_data": "trv:m:search"},
-                    {"text": "🔍 권역·도시", "callback_data": "trv:c:guide"},
-                ],
-                [
-                    {"text": "🏙️ 인기 도시", "callback_data": "trv:m:popular"},
-                    {"text": "📊 웹 리포트 ↗", "url": self.report_url},
-                ],
+                [tg_btn("⚙️ 정기발송 설정", "trv:m:settings"), tg_btn("🔔 맞춤발송 설정", "trv:m:watch")],
+                [tg_btn("✈️ 지금 특가", "trv:m:search"), tg_btn("🔍 권역·도시", "trv:c:guide")],
+                [tg_btn("🏙️ 인기 도시", "trv:m:popular"), tg_url_btn("📊 웹 리포트 ↗", self.report_url)],
             ]
         }
         return "\n".join(lines), markup
@@ -772,12 +777,12 @@ class TravelInteractiveHandler:
             "🔍 목록에 없는 곳은 [권역·도시 찾기]로 찾아보세요."
         )
         rows: list[list[dict[str, Any]]] = [
-            [{"text": self.label_for(code), "callback_data": f"trv:q:{code}"} for code in row]
+            [tg_btn(self.label_for(code), f"trv:q:{code}") for code in row]
             for row in POPULAR_CITY_ROWS
         ]
         rows.append([
-            {"text": "🔍 권역·도시", "callback_data": "trv:c:guide"},
-            {"text": NAV_HOME, "callback_data": "trv:m:home"},
+            tg_btn("🔍 권역·도시", "trv:c:guide"),
+            tg_btn(NAV_HOME, "trv:m:home"),
         ])
         return text, {"inline_keyboard": rows}
 
@@ -808,7 +813,7 @@ class TravelInteractiveHandler:
         if _button_units(region_btn) > _BUTTON_UNITS_BY_COLS[2]:  # e.g. flag emoji + 2-part name
             region_btn = f"✅ {REGION_LABELS[region].split(' ', 1)[-1]}"
         freq_buttons = [
-            {"text": mark(freq == f, WEEKLY_FREQ_BUTTONS[f]), "callback_data": f"trv:w:fq:{c}"}
+            tg_btn(mark(freq == f, WEEKLY_FREQ_BUTTONS[f]), f"trv:w:fq:{c}")
             for c, f in WEEKLY_FREQ_CODES.items()
         ]
         markup = {
@@ -817,16 +822,16 @@ class TravelInteractiveHandler:
                 freq_buttons[:2],
                 freq_buttons[2:],
                 [
-                    {"text": mark(region == "ALL", "🌏 전체"), "callback_data": "trv:w:rgn:ALL"},
-                    {"text": region_btn, "callback_data": "trv:w:rgp"},
+                    tg_btn(mark(region == "ALL", "🌏 전체"), "trv:w:rgn:ALL"),
+                    tg_btn(region_btn, "trv:w:rgp"),
                 ],
                 [
-                    {"text": mark(theme == t, THEME_LABELS[t]), "callback_data": f"trv:w:th:{c}"}
+                    tg_btn(mark(theme == t, THEME_LABELS[t]), f"trv:w:th:{c}")
                     for c, t in THEME_CB_CODES.items()
                 ],
                 [
-                    {"text": "🔔 맞춤발송 설정", "callback_data": "trv:m:watch"},
-                    {"text": NAV_HOME, "callback_data": "trv:m:home"},
+                    tg_btn("🔔 맞춤발송 설정", "trv:m:watch"),
+                    tg_btn(NAV_HOME, "trv:m:home"),
                 ],
             ]
         }
@@ -844,8 +849,8 @@ class TravelInteractiveHandler:
         )
         rows = self.build_region_grid("p")
         rows.append([
-            {"text": "🌏 전체", "callback_data": "trv:w:rgn:ALL"},
-            {"text": "↩️ 정기발송 설정", "callback_data": "trv:m:settings"},
+            tg_btn("🌏 전체", "trv:w:rgn:ALL"),
+            tg_btn(NAV_BACK, "trv:m:settings"),
         ])
         return text, {"inline_keyboard": rows}
 
@@ -862,13 +867,13 @@ class TravelInteractiveHandler:
                 return f"trv:w:rg:{reg}:0"
             return f"trv:w:rgn:{reg}"
 
-        return [[{"text": REGION_LABELS[r], "callback_data": cb(r)} for r in pair] for pair in REGION_GRID]
+        return [[tg_btn(REGION_LABELS[r], cb(r)) for r in pair] for pair in REGION_GRID]
 
     def build_city_page_card(
         self, mode: str, region: str, page: int, chat_id: Optional[str] = None
     ) -> tuple[str, dict[str, Any]]:
         """3x3 city page of one region (popularity first, then 가나다). `s` -> `trv:q:<CODE>` search;
-        `w` -> `trv:w:ct:<REG>:<PAGE>:<CODE>` watch setup. Nav: ◀ 이전 / 다음 ▶ / ↩️ 돌아가기."""
+        `w` -> `trv:w:ct:<REG>:<PAGE>:<CODE>` watch setup. Nav: NAV_BACK / NAV_NEXT pager + NAV_BACK return row."""
         codes = self.catalog.cities_in_region(region)
         pages = max(1, -(-len(codes) // CITY_PAGE_SIZE))
         page = min(max(0, int(page)), pages - 1)
@@ -885,25 +890,31 @@ class TravelInteractiveHandler:
             name = res.meta.name if res else code
             if mode == "w":
                 text = f"🔔 {name}" if code in watched else name
-                return {"text": text, "callback_data": f"trv:w:ct:{region}:{page}:{code}"}
-            return {"text": name, "callback_data": f"trv:q:{code}"}
+                return tg_btn(text, f"trv:w:ct:{region}:{page}:{code}")
+            return tg_btn(name, f"trv:q:{code}")
 
         buttons = [city_btn(c) for c in chunk]
         rows: list[list[dict[str, Any]]] = _adaptive_button_rows(buttons, CITY_PAGE_COLS)
         if mode == "s" and chunk:
             rows.extend(_adaptive_button_rows([
-                {"text": f"🛂 {self.catalog.get(c).meta.name if self.catalog.get(c) else c}", "callback_data": f"trv:c:info:{c}"}
+                tg_btn(f"🛂 {self.catalog.get(c).meta.name if self.catalog.get(c) else c}", f"trv:c:info:{c}")
                 for c in chunk[:3]
             ], 2))
-        page_cb = (lambda p: f"trv:srg:{region}:{p}") if mode == "s" else (lambda p: f"trv:w:rg:{region}:{p}")
-        nav: list[dict[str, Any]] = []
-        if page > 0:
-            nav.append({"text": "◀ 이전", "callback_data": page_cb(page - 1)})
-        if page < pages - 1:
-            nav.append({"text": "다음 ▶", "callback_data": page_cb(page + 1)})
+        page_prefix = f"trv:srg:{region}" if mode == "s" else f"trv:w:rg:{region}"
+        # Edge-only projection of the shared pager: drop the current-page button (prev/next only).
+        # Legacy label snapshot kept on this screen (`다음 ▶` / `↩️ 돌아가기`): tests/test_travel_watch.py
+        # exact-asserts it and is outside the Phase 2 write scope. Callbacks are the tg_pager/tg_footer ones.
+        current_cb = f"{page_prefix}:{page}"
+        nav = [
+            tg_btn(_LEGACY_NEXT_LABEL, b["callback_data"]) if b["text"] == NAV_NEXT else b
+            for b in tg_pager(page_prefix, page, pages)
+            if b["callback_data"] != current_cb
+        ]
         if nav:
             rows.append(nav)
-        rows.append([{"text": "↩️ 돌아가기", "callback_data": "trv:srg" if mode == "s" else "trv:w:rg"}])
+        rows.extend(tg_footer(
+            back_callback="trv:srg" if mode == "s" else "trv:w:rg", back_label=_LEGACY_RETURN_LABEL
+        ))
         region_name = html.escape(REGION_LABELS.get(region, region))
         if mode == "s":
             text = (
@@ -945,13 +956,13 @@ class TravelInteractiveHandler:
         except Exception as exc:
             logger.error("Menu action %s failed for %s: %s", sub, chat_id, exc, exc_info=True)
             text = "⚠️ 메뉴를 불러오는 중 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."
-            markup = {"inline_keyboard": [[{"text": NAV_HOME, "callback_data": "trv:m:home"}]]}
+            markup = {"inline_keyboard": [[tg_btn(NAV_HOME, "trv:m:home")]]}
         self._render_watch_card(chat_id, message_id, text, markup, edit=in_place)
 
     def _watch_entry_button(self, scope: str, chat_id: Optional[str] = None) -> dict[str, Any]:
         """ALL never registers a watch: it opens the per-city list. A city opens its own watch card."""
         if scope == "ALL":
-            return {"text": "🔔 맞춤발송 설정", "callback_data": "trv:w:l"}
+            return tg_btn("🔔 맞춤발송 설정", "trv:w:l")
         watch = self._get_watch(chat_id, scope) if chat_id else None
         # 360px: this button shares a 2-column row (<= 16u).
         if watch and watch.get("is_active"):
@@ -960,7 +971,7 @@ class TravelInteractiveHandler:
                 text = "🔔 알림 설정중"
         else:
             text = "🔔 이 도시 알림"
-        return {"text": text, "callback_data": f"trv:w:m:{scope}"}
+        return tg_btn(text, f"trv:w:m:{scope}")
 
     def _get_watch(self, chat_id: Optional[str], code: str) -> Optional[dict[str, Any]]:
         if self.db is None or not chat_id:
@@ -977,17 +988,11 @@ class TravelInteractiveHandler:
         """
         return {
             "inline_keyboard": [
+                [tg_btn("⚙️ 정기발송 설정", "trv:m:settings"), tg_btn("🔔 맞춤발송 설정", "trv:m:watch")],
+                [tg_btn("✈️ 지금 특가", "trv:q:ALL"), tg_btn("🔍 권역·도시", "trv:c:guide")],
                 [
-                    {"text": "⚙️ 정기발송 설정", "callback_data": "trv:m:settings"},
-                    {"text": "🔔 맞춤발송 설정", "callback_data": "trv:m:watch"},
-                ],
-                [
-                    {"text": "✈️ 지금 특가", "callback_data": "trv:q:ALL"},
-                    {"text": "🔍 권역·도시", "callback_data": "trv:c:guide"},
-                ],
-                [
-                    {"text": "📊 웹 리포트 ↗", "url": self.report_url},
-                    {"text": NAV_PORTAL, "url": "https://t.me/KwMenu_bot?start=from_sub"},
+                    tg_url_btn("📊 웹 리포트 ↗", self.report_url),
+                    tg_url_btn(NAV_PORTAL, "https://t.me/KwMenu_bot?start=from_sub"),
                 ],
             ]
         }
@@ -999,28 +1004,25 @@ class TravelInteractiveHandler:
         return {
             "inline_keyboard": [
                 [
-                    {
-                        "text": f"📋 [{label}] 직전 발송 특가 정보 보기",
-                        "callback_data": f"trv:q:{city_norm}"[:64],
-                    }
+                    tg_btn(f"📋 [{label}] 직전 발송 특가 정보 보기", f"trv:q:{city_norm}")
                 ],
                 [
-                    {"text": "🇯🇵 도쿄", "callback_data": "trv:s:NRT"},
-                    {"text": "🇯🇵 오사카", "callback_data": "trv:s:KIX"},
+                    tg_btn("🇯🇵 도쿄", "trv:s:NRT"),
+                    tg_btn("🇯🇵 오사카", "trv:s:KIX"),
                 ],
                 [
-                    {"text": "🇯🇵 후쿠오카", "callback_data": "trv:s:FUK"},
-                    {"text": "🇹🇼 타이베이", "callback_data": "trv:s:TPE"},
+                    tg_btn("🇯🇵 후쿠오카", "trv:s:FUK"),
+                    tg_btn("🇹🇼 타이베이", "trv:s:TPE"),
                 ],
                 [
-                    {"text": "🇻🇳 다낭", "callback_data": "trv:s:DAD"},
-                    {"text": "🇹🇭 방콕", "callback_data": "trv:s:BKK"},
+                    tg_btn("🇻🇳 다낭", "trv:s:DAD"),
+                    tg_btn("🇹🇭 방콕", "trv:s:BKK"),
                 ],
                 [
-                    {"text": "📊 6개월 특가 웹 리포트 ↗", "url": self.report_url},
+                    tg_url_btn("📊 6개월 특가 웹 리포트 ↗", self.report_url),
                 ],
                 [
-                    {"text": NAV_PORTAL, "url": "https://t.me/KwMenu_bot?start=from_sub"},
+                    tg_url_btn(NAV_PORTAL, "https://t.me/KwMenu_bot?start=from_sub"),
                 ],
             ]
         }
@@ -1235,8 +1237,8 @@ class TravelInteractiveHandler:
         """Guide card keyboard: the shared 4x2 region grid (search mode) + popular-city shortcut."""
         rows = self.build_region_grid("s")
         rows.append([
-            {"text": "🏙️ 인기 도시", "callback_data": "trv:m:popular"},
-            {"text": NAV_HOME, "callback_data": "trv:m:home"},
+            tg_btn("🏙️ 인기 도시", "trv:m:popular"),
+            tg_btn(NAV_HOME, "trv:m:home"),
         ])
         return {"inline_keyboard": rows}
 
@@ -1279,14 +1281,14 @@ class TravelInteractiveHandler:
             "어느 도시의 실시간 항공권을 조회할까요? 도시를 누르면 바로 최저가·예산을 알려드려요."
         )
         city_buttons = [
-            {"text": self.label_for(code), "callback_data": f"trv:q:{code}"[:64]}
+            tg_btn(self.label_for(code), f"trv:q:{code}")
             for code in self.catalog.watch_target_codes(meta["code"])
         ]
         rows: list[list[dict[str, Any]]] = _adaptive_button_rows(city_buttons, 3)
         # Legacy `@JP`-style country watches are read-only compatible: no new-registration button here.
         rows.append([
-            {"text": "🗺️ 권역별 도시", "callback_data": "trv:srg"},
-            {"text": "🌏 전체 TOP 3", "callback_data": "trv:q:ALL"},
+            tg_btn("🗺️ 권역별 도시", "trv:srg"),
+            tg_btn("🌏 전체 TOP 3", "trv:q:ALL"),
         ])
         return text, {"inline_keyboard": rows}
 
@@ -1542,7 +1544,7 @@ class TravelInteractiveHandler:
 
     def _run_info_action(self, chat_id: str, message_id: int, code: str) -> None:
         text = self.build_info_card(code)
-        markup = {"inline_keyboard": [[{"text": "◀ 이전", "callback_data": f"trv:q:{code}"}, {"text": NAV_HOME, "callback_data": "trv:m:home"}]]}
+        markup = {"inline_keyboard": tg_footer(back_callback=f"trv:q:{code}", home_callback="trv:m:home")}
         self._render_watch_card(chat_id, message_id, text, markup, edit=self._is_watch_card(chat_id, message_id))
 
     def _run_search_region_action(self, chat_id: str, message_id: int, region: Optional[str], page: int) -> None:
@@ -1555,7 +1557,7 @@ class TravelInteractiveHandler:
         except Exception as exc:
             logger.error("Region page %s/%s failed for %s: %s", region, page, chat_id, exc, exc_info=True)
             text = "⚠️ 도시 목록을 불러오는 중 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."
-            markup = {"inline_keyboard": [[{"text": NAV_HOME, "callback_data": "trv:m:home"}]]}
+            markup = {"inline_keyboard": [[tg_btn(NAV_HOME, "trv:m:home")]]}
         self._render_watch_card(chat_id, message_id, text, markup, edit=in_place)
 
     def handle_text_message(
@@ -1689,7 +1691,7 @@ class TravelInteractiveHandler:
             markup = self.build_inline_keyboard("ALL")
             if suggestions:
                 suggest_row = [
-                    {"text": s.display_name, "callback_data": f"trv:q:{s.code}"[:64]} for s in suggestions
+                    tg_btn(s.display_name, f"trv:q:{s.code}") for s in suggestions
                 ]
                 markup = {"inline_keyboard": [suggest_row] + markup["inline_keyboard"]}
             self._send_card(chat_id, self.build_help_card(query, suggestions), markup)
@@ -2042,7 +2044,7 @@ class TravelInteractiveHandler:
             self._render_watch_card(
                 chat_id, message_id,
                 "⚠️ 알림 설정 처리 중 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
-                {"inline_keyboard": [[{"text": "📋 내 알림 목록", "callback_data": "trv:w:l"}]]},
+                {"inline_keyboard": [[tg_btn("📋 내 알림 목록", "trv:w:l")]]},
             )
 
     def build_watch_time_picker_card(
@@ -2064,7 +2066,7 @@ class TravelInteractiveHandler:
 
         def _preset_btn(k: str, name: str, w: Optional[tuple[int, int]]) -> dict[str, Any]:
             active = (cur_f is None) if w is None else (cur_f, cur_t) == w
-            return {"text": ("✅ " if active else "") + name, "callback_data": f"trv:w:tp:{code}:{direction}:{k}"}
+            return tg_btn(("✅ " if active else "") + name, f"trv:w:tp:{code}:{direction}:{k}")
 
         presets = list(WATCH_TIME_PRESETS.items())
         rows: list[list[dict[str, Any]]] = [
@@ -2072,8 +2074,8 @@ class TravelInteractiveHandler:
             [_preset_btn(k, name, w) for k, (name, w) in presets[3:]],
         ]
         rows.append([
-            {"text": "✍️ 직접 입력", "callback_data": f"trv:w:tc:{code}:{direction}"},
-            {"text": "↩️ 돌아가기", "callback_data": f"trv:w:s:{code}"},
+            tg_btn("✍️ 직접 입력", f"trv:w:tc:{code}:{direction}"),
+            tg_btn(NAV_BACK, f"trv:w:s:{code}"),
         ])
         return "\n".join(lines), {"inline_keyboard": rows}
 
@@ -2088,7 +2090,7 @@ class TravelInteractiveHandler:
             "예) <code>9-12</code> · <code>09:30-13:00</code> · <code>0930-1330</code> · <code>18-24</code> · <code>22-02</code>",
             "• <code>무관</code> 입력 시 시간 조건 해제 · 취소: /cancel",
         ]
-        return "\n".join(lines), {"inline_keyboard": [[{"text": "↩️ 돌아가기", "callback_data": f"trv:w:q:{code}:{direction}"}]]}
+        return "\n".join(lines), {"inline_keyboard": tg_footer(back_callback=f"trv:w:q:{code}:{direction}")}
 
     def _handle_watch_time_input(
         self, chat_id: str, user_id: str, query: str, ctx: ChatState
@@ -2185,7 +2187,7 @@ class TravelInteractiveHandler:
             self._render_watch_card(
                 chat_id, message_id,
                 "⚠️ 알림 설정 처리 중 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
-                {"inline_keyboard": [[{"text": "📋 내 알림 목록", "callback_data": "trv:w:l"}]]},
+                {"inline_keyboard": [[tg_btn("📋 내 알림 목록", "trv:w:l")]]},
             )
 
     # ------------------------------------------------------------------
@@ -2249,7 +2251,7 @@ class TravelInteractiveHandler:
             "• 국가 전체 알림은 지원하지 않아요 · 취소: /cancel",
         ]
         rows = self.build_region_grid("w")
-        rows.append([{"text": "📋 내 알림", "callback_data": "trv:w:l"}])
+        rows.append([tg_btn("📋 내 알림", "trv:w:l")])
         return "\n".join(lines), {"inline_keyboard": rows}
 
     def _handle_watch_city_input(self, chat_id: str, user_id: str, query: str) -> Optional[tuple[bool, str]]:
@@ -2268,7 +2270,7 @@ class TravelInteractiveHandler:
             suggestions = self.catalog.suggest_cities(query, limit=3)
             if suggestions:
                 markup["inline_keyboard"].insert(
-                    0, [{"text": s.display_name, "callback_data": f"trv:w:s:{s.code}"} for s in suggestions]
+                    0, [tg_btn(s.display_name, f"trv:w:s:{s.code}") for s in suggestions]
                 )
             self._send_card(chat_id, text, markup)
             return True, "travel_watch_city_invalid"
@@ -2411,7 +2413,7 @@ class TravelInteractiveHandler:
             self._render_watch_card(
                 chat_id, message_id,
                 "⚠️ 알림 설정 처리 중 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
-                {"inline_keyboard": [[{"text": "📋 내 알림 목록", "callback_data": "trv:w:l"}]]},
+                {"inline_keyboard": [[tg_btn("📋 내 알림 목록", "trv:w:l")]]},
             )
 
     def _apply_nudge_action(self, chat_id: str, user_id: str, code: str, sub: str) -> tuple[str, dict[str, Any]]:
@@ -2793,34 +2795,31 @@ class TravelInteractiveHandler:
         rows: list[list[dict[str, Any]]] = []
         preset_row = []
         if "DEAL" in refs:
-            preset_row.append({"text": f"🎯 실속 특가 {_man_label(refs['DEAL'])} 이하", "callback_data": f"trv:w:p:{code}:D"})
+            preset_row.append(tg_btn(f"🎯 실속 특가 {_man_label(refs['DEAL'])} 이하", f"trv:w:p:{code}:D"))
         if "FLOOR" in refs:
-            preset_row.append({"text": f"🪙 바닥가 {_man_label(refs['FLOOR'])} 이하", "callback_data": f"trv:w:p:{code}:F"})
+            preset_row.append(tg_btn(f"🪙 바닥가 {_man_label(refs['FLOOR'])} 이하", f"trv:w:p:{code}:F"))
         if preset_row:
             rows.append(preset_row)
-        rows.append([{"text": "✍️ 목표가 직접 입력", "callback_data": f"trv:w:i:{code}"}])
-        rows.append([{"text": "⚙️ 기간·평일/주말·날짜·매일알림", "callback_data": f"trv:w:s:{code}"}])
+        rows.append([tg_btn("✍️ 목표가 직접 입력", f"trv:w:i:{code}")])
+        rows.append([tg_btn("⚙️ 기간·평일/주말·날짜·매일알림", f"trv:w:s:{code}")])
         if active:
             day = WATCH_DAY_LABELS.get(watch.get("day_pattern") or "ANY", "전체 요일")
             peak = "포함" if watch.get("include_peak") else "제외"
             rows.append([
-                {"text": f"🗓️ 요일: {day}", "callback_data": f"trv:w:t:{code}:day"},
-                {"text": f"🎉 연휴: {peak}", "callback_data": f"trv:w:t:{code}:pk"},
+                tg_btn(f"🗓️ 요일: {day}", f"trv:w:t:{code}:day"),
+                tg_btn(f"🎉 연휴: {peak}", f"trv:w:t:{code}:pk"),
             ])
             rows.append([self._watch_pause_button(watch, code)])
-            rows.append([{"text": "🔕 알림 끄기", "callback_data": f"trv:w:x:{code}"}])
-        rows.append([{"text": "🛂 공항·경보·날씨", "callback_data": f"trv:c:info:{code}"}])
-        rows.append([{"text": "📋 내 알림 목록", "callback_data": "trv:w:l"}])
+            rows.append([tg_btn("🔕 알림 끄기", f"trv:w:x:{code}")])
+        rows.append([tg_btn("🛂 공항·경보·날씨", f"trv:c:info:{code}")])
+        rows.append([tg_btn("📋 내 알림 목록", "trv:w:l")])
         return "\n".join(lines), {"inline_keyboard": rows}
 
     @staticmethod
     def _watch_pause_button(watch: Optional[dict[str, Any]], code: str) -> dict[str, Any]:
         """Per-watch pause/resume (`trv:w:pw:<CODE>`) — only this watch, other watches keep delivering."""
         paused_w = bool(watch and int(watch.get("is_paused") or 0))
-        return {
-            "text": "▶️ 이 알림 다시 받기" if paused_w else "⏸️ 이 알림만 중지",
-            "callback_data": f"trv:w:pw:{code}",
-        }
+        return tg_btn("▶️ 이 알림 다시 받기" if paused_w else "⏸️ 이 알림만 중지", f"trv:w:pw:{code}")
 
     def build_watch_saved_card(self, watch: dict[str, Any], title: str) -> tuple[str, dict[str, Any]]:
         code = watch["dest_code"]
@@ -2860,23 +2859,21 @@ class TravelInteractiveHandler:
             refs = self.watch_reference_prices(code)
             raise_row: list[dict[str, Any]] = []
             if "FLOOR" in refs and refs["FLOOR"] > target:
-                raise_row.append({"text": f"🪙 바닥 {_man_label(refs['FLOOR'])}으로 올리기",
-                                  "callback_data": f"trv:w:p:{code}:F"})
+                raise_row.append(tg_btn(f"🪙 바닥 {_man_label(refs['FLOOR'])}으로 올리기", f"trv:w:p:{code}:F"))
             if "DEAL" in refs and refs["DEAL"] > target:
-                raise_row.append({"text": f"🎯 실속 {_man_label(refs['DEAL'])}으로 올리기",
-                                  "callback_data": f"trv:w:k:{code}:1"})
+                raise_row.append(tg_btn(f"🎯 실속 {_man_label(refs['DEAL'])}으로 올리기", f"trv:w:k:{code}:1"))
             if raise_row:
                 rows.append(raise_row)
         if not fixed:
-            rows.append([{"text": f"🗓️ 요일: {day} (변경)", "callback_data": f"trv:w:t:{code}:day"}])
-            rows.append([{"text": f"🎉 연휴·성수기: {peak} (변경)", "callback_data": f"trv:w:t:{code}:pk"}])
+            rows.append([tg_btn(f"🗓️ 요일: {day} (변경)", f"trv:w:t:{code}:day")])
+            rows.append([tg_btn(f"🎉 연휴·성수기: {peak} (변경)", f"trv:w:t:{code}:pk")])
         rows += [
             [
-                {"text": "✍️ 목표가 변경", "callback_data": f"trv:w:i:{code}"},
-                {"text": "🔕 알림 끄기", "callback_data": f"trv:w:x:{code}"},
+                tg_btn("✍️ 목표가 변경", f"trv:w:i:{code}"),
+                tg_btn("🔕 알림 끄기", f"trv:w:x:{code}"),
             ],
-            [{"text": "⚙️ 기간·날짜·알림 방식 변경", "callback_data": f"trv:w:e:{code}"}],
-            [{"text": "📋 내 알림 목록", "callback_data": "trv:w:l"}],
+            [tg_btn("⚙️ 기간·날짜·알림 방식 변경", f"trv:w:e:{code}")],
+            [tg_btn("📋 내 알림 목록", "trv:w:l")],
         ]
         return "\n".join(lines), {"inline_keyboard": rows}
 
@@ -2917,22 +2914,22 @@ class TravelInteractiveHandler:
             lines.append(f"   └ {html.escape(self._watch_options_line(w))}{seen_txt}{muted_txt}{paused_txt}")
             settings_sub = "s" if is_country_watch_code(w["dest_code"]) else "m"
             rows.append([
-                {"text": f"⚙️ {label}", "callback_data": f"trv:w:{settings_sub}:{w['dest_code']}"},
-                {"text": "▶️" if paused_w else "⏸️", "callback_data": f"trv:w:pw:{w['dest_code']}"},
-                {"text": "🗑️", "callback_data": f"trv:w:x:{w['dest_code']}"},
+                tg_btn(f"⚙️ {label}", f"trv:w:{settings_sub}:{w['dest_code']}"),
+                tg_btn("▶️" if paused_w else "⏸️", f"trv:w:pw:{w['dest_code']}"),
+                tg_btn("🗑️", f"trv:w:x:{w['dest_code']}"),
             ])
         if len(watches) >= WATCH_MAX_ACTIVE_PER_CHAT and WATCH_LIMIT_NOTICE not in notice:
             lines.append(f"ℹ️ {WATCH_LIMIT_NOTICE}")
         if len(watches) < WATCH_MAX_ACTIVE_PER_CHAT:
-            rows.append([{"text": "➕ 도시 추가하기", "callback_data": "trv:w:g"}])
+            rows.append([tg_btn("➕ 도시 추가하기", "trv:w:g")])
         if watches:  # pause / reset only make sense with >= 1 watch (grandfathered > cap included)
             rows.append([
-                {"text": "▶️ 다시 받기" if paused else "⏸️ 일시중지", "callback_data": "trv:w:wp"},
-                {"text": "🧹 초기화", "callback_data": "trv:w:z"},
+                tg_btn("▶️ 다시 받기" if paused else "⏸️ 일시중지", "trv:w:wp"),
+                tg_btn("🧹 초기화", "trv:w:z"),
             ])
         rows.append([
-            {"text": "📰 정기발송 설정", "callback_data": "trv:m:settings"},
-            {"text": NAV_HOME, "callback_data": "trv:m:home"},
+            tg_btn("📰 정기발송 설정", "trv:m:settings"),
+            tg_btn(NAV_HOME, "trv:m:home"),
         ])
         return "\n".join(lines), {"inline_keyboard": rows}
 
@@ -2961,10 +2958,9 @@ class TravelInteractiveHandler:
             "정말 초기화할까요?"
         )
         return text, {
-            "inline_keyboard": [[
-                {"text": "✅ 네, 초기화", "callback_data": "trv:w:Z"},
-                {"text": "↩️ 취소/목록", "callback_data": "trv:w:l"},
-            ]]
+            "inline_keyboard": [
+                tg_confirm_row("trv:w:Z", "trv:w:l", confirm_label=NAV_CONFIRM, cancel_label=NAV_CANCEL),
+            ]
         }
 
     def build_watch_target_picker_card(self, notice: str = "") -> tuple[str, dict[str, Any]]:
@@ -2979,8 +2975,8 @@ class TravelInteractiveHandler:
         ]
         rows = self.build_region_grid("w")
         rows.append([
-            {"text": "📋 내 알림", "callback_data": "trv:w:l"},
-            {"text": NAV_HOME, "callback_data": "trv:m:home"},
+            tg_btn("📋 내 알림", "trv:w:l"),
+            tg_btn(NAV_HOME, "trv:m:home"),
         ])
         return "\n".join(lines), {"inline_keyboard": rows}
 
@@ -3057,60 +3053,50 @@ class TravelInteractiveHandler:
         rows: list[list[dict[str, Any]]] = []
         if show_adv:
             rows.append([
-                {"text": mark(flex, "📅 기간 탐색"), "callback_data": f"trv:w:m2:{code}:F"},
-                {"text": mark(not flex, "📌 날짜 고정"), "callback_data": f"trv:w:m2:{code}:X"},
+                tg_btn(mark(flex, "📅 기간 탐색"), f"trv:w:m2:{code}:F"),
+                tg_btn(mark(not flex, "📌 날짜 고정"), f"trv:w:m2:{code}:X"),
             ])
             if flex:
                 rows.append([
-                    {"text": mark(draft.horizon_months == h, f"{h}개월"), "callback_data": f"trv:w:h:{code}:{h}"}
+                    tg_btn(mark(draft.horizon_months == h, f"{h}개월"), f"trv:w:h:{code}:{h}")
                     for h in WATCH_HORIZON_CHOICES
                 ])
                 rows.append([
-                    {"text": mark(draft.weekday_option == opt, WATCH_WEEKDAY_SHORT[opt]),
-                     "callback_data": f"trv:w:d:{code}:{c}"}
+                    tg_btn(mark(draft.weekday_option == opt, WATCH_WEEKDAY_SHORT[opt]), f"trv:w:d:{code}:{c}")
                     for c, opt in WATCH_WEEKDAY_CODES.items() if c != "O"
                 ])
                 if not getattr(getattr(self.catalog.get(code), "meta", None), "is_long_haul", False):
-                    rows.append([{
-                        "text": mark(draft.weekday_option == "OFFICE", "💼 연차 최소화 (1일 이하)"),
-                        "callback_data": f"trv:w:d:{code}:O",
-                    }])
+                    rows.append([tg_btn(mark(draft.weekday_option == "OFFICE", "💼 연차 최소화 (1일 이하)"), f"trv:w:d:{code}:O")])
             else:
-                rows.append([{"text": "🗓️ 여행 날짜 입력·변경", "callback_data": f"trv:w:f:{code}"}])
+                rows.append([tg_btn("🗓️ 여행 날짜 입력·변경", f"trv:w:f:{code}")])
             rows.append([
-                {"text": mark(draft.notify_mode == "DROP", "🔔 하락 시 알림"), "callback_data": f"trv:w:n:{code}:D"},
-                {"text": mark(draft.notify_mode == "DAILY", "📰 매일 아침"), "callback_data": f"trv:w:n:{code}:Y"},
+                tg_btn(mark(draft.notify_mode == "DROP", "🔔 하락 시 알림"), f"trv:w:n:{code}:D"),
+                tg_btn(mark(draft.notify_mode == "DAILY", "📰 매일 아침"), f"trv:w:n:{code}:Y"),
             ])
             rows.append([
-                {"text": mark(draft.time_window(d)[0] is not None, WATCH_TIME_DIR_LABELS[d]),
-                 "callback_data": f"trv:w:q:{code}:{d}"}
+                tg_btn(mark(draft.time_window(d)[0] is not None, WATCH_TIME_DIR_LABELS[d]), f"trv:w:q:{code}:{d}")
                 for d in WATCH_TIME_DIRECTIONS
             ])
             if active and int(watch.get("nudge_muted") or 0):
-                rows.append([{"text": "🔔 미도달 안내 다시 받기", "callback_data": f"trv:w:nu:{code}"}])
+                rows.append([tg_btn("🔔 미도달 안내 다시 받기", f"trv:w:nu:{code}")])
         # Compact 2-column save / input rows (mobile: fewer rows, same callbacks).
         save_row: list[dict[str, Any]] = []
         if "DEAL" in refs:
-            save_row.append({"text": f"💾 실속 {_man_label(refs['DEAL'])} 이하",
-                             "callback_data": f"trv:w:k:{code}:1"})
+            save_row.append(tg_btn(f"💾 실속 {_man_label(refs['DEAL'])} 이하", f"trv:w:k:{code}:1"))
         if "BASELINE" in refs:
-            save_row.append({"text": f"💾 평균 {_man_label(refs['BASELINE'])} 이하",
-                             "callback_data": f"trv:w:k:{code}:W"})
+            save_row.append(tg_btn(f"💾 평균 {_man_label(refs['BASELINE'])} 이하", f"trv:w:k:{code}:W"))
         if save_row:
             rows.append(save_row)
-        input_row = [{"text": "✍️ 목표가 직접 입력", "callback_data": f"trv:w:i:{code}"}]
+        input_row = [tg_btn("✍️ 목표가 직접 입력", f"trv:w:i:{code}")]
         if active:
-            input_row.append({"text": "🔕 알림 끄기", "callback_data": f"trv:w:x:{code}"})
+            input_row.append(tg_btn("🔕 알림 끄기", f"trv:w:x:{code}"))
         rows.append(input_row)
         if active:
             rows.append([self._watch_pause_button(watch, code)])
-        rows.append([{
-            "text": "🔼 세부 조건 접기" if show_adv else "⚙️ 세부 조건 (기간·날짜·매일알림)",
-            "callback_data": f"trv:w:a:{code}",
-        }])
+        rows.append([tg_btn("🔼 세부 조건 접기" if show_adv else "⚙️ 세부 조건 (기간·날짜·매일알림)", f"trv:w:a:{code}")])
         rows.append([
-            {"text": "📋 내 알림", "callback_data": "trv:w:l"},
-            {"text": "🌏 대상 바꾸기", "callback_data": "trv:w:g"},
+            tg_btn("📋 내 알림", "trv:w:l"),
+            tg_btn("🌏 대상 바꾸기", "trv:w:g"),
         ])
         return "\n".join(lines), {"inline_keyboard": rows}
 
@@ -3126,7 +3112,7 @@ class TravelInteractiveHandler:
             "• 오늘 이후 출발 · 1~30박 · 연도를 생략하면 가장 가까운 미래 날짜",
             "• 취소: /cancel",
         ]
-        return "\n".join(lines), {"inline_keyboard": [[{"text": "↩️ 돌아가기", "callback_data": f"trv:w:s:{code}"}]]}
+        return "\n".join(lines), {"inline_keyboard": tg_footer(back_callback=f"trv:w:s:{code}")}
 
     def build_watch_dates_error_card(self, code: str, raw: str, reason: str) -> str:
         shown = raw if len(raw) <= 30 else raw[:29] + "…"
@@ -3148,7 +3134,7 @@ class TravelInteractiveHandler:
             "• 허용 범위: 5만 ~ 500만 원\n"
             "• 취소: /cancel"
         )
-        return text, {"inline_keyboard": [[{"text": "↩️ 취소", "callback_data": f"trv:w:m:{code}"}]]}
+        return text, {"inline_keyboard": [[tg_btn(NAV_CANCEL, f"trv:w:m:{code}")]]}
 
     def build_watch_price_error_card(self, code: str, raw: str) -> str:
         shown = raw if len(raw) <= 20 else raw[:19] + "…"
@@ -3163,10 +3149,9 @@ class TravelInteractiveHandler:
         label = self.label_for(code)
         text = f"🗑️ 정말 <b>{html.escape(label)}</b> 알림을 삭제할까요?"
         return text, {
-            "inline_keyboard": [[
-                {"text": "✅ 네, 삭제", "callback_data": f"trv:w:X:{code}"},
-                {"text": "↩️ 취소/목록", "callback_data": "trv:w:l"},
-            ]]
+            "inline_keyboard": [
+                tg_confirm_row(f"trv:w:X:{code}", "trv:w:l", confirm_label=NAV_DELETE, cancel_label=NAV_CANCEL),
+            ]
         }
 
     def _is_watch_card(self, chat_id: str, message_id: int) -> bool:

@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
+from market_brief.channels.tg_ui_style import tg_btn, tg_url_btn
 from travel_brief.city_catalog import CityCatalog, get_watch_country_meta, is_country_watch_code
 from travel_brief.flight_engine import (
     FSC_CARRIERS,
@@ -1408,23 +1409,14 @@ def build_watch_alert_keyboard(dest_code: str, deal: FlightDeal, include_list: b
         deal.origin_code or "ICN", airport, deal.departure_date, deal.return_date
     )
     if url.startswith("https://") and airport:
-        rows.append([{"text": "✈️ 네이버 항공권 예약 ↗", "url": url}])
+        rows.append([tg_url_btn("✈️ 네이버 항공권 예약 ↗", url)])
     settings_cb = f"trv:w:s:{code}" if country else f"trv:w:m:{code}"
     if include_list:
-        rows.append([
-            {"text": "⚙️ 조건 변경", "callback_data": settings_cb},
-            {"text": "✅ 예약완료", "callback_data": f"trv:w:x:{code}"},
-        ])
-        rows.append([
-            {"text": "⏸️ 잠시 중지", "callback_data": f"trv:w:pw:{code}"},
-            {"text": "📋 내 알림", "callback_data": "trv:w:l"},
-        ])
+        rows.append([tg_btn("⚙️ 조건 변경", settings_cb), tg_btn("✅ 예약완료", f"trv:w:x:{code}")])
+        rows.append([tg_btn("⏸️ 잠시 중지", f"trv:w:pw:{code}"), tg_btn("📋 내 알림", "trv:w:l")])
     else:
-        rows.append([
-            {"text": "⚙️ 알림 설정", "callback_data": settings_cb},
-            {"text": "✅ 예약완료", "callback_data": f"trv:w:x:{code}"},
-        ])
-        rows.append([{"text": "⏸️ 잠시 중지", "callback_data": f"trv:w:pw:{code}"}])
+        rows.append([tg_btn("⚙️ 알림 설정", settings_cb), tg_btn("✅ 예약완료", f"trv:w:x:{code}")])
+        rows.append([tg_btn("⏸️ 잠시 중지", f"trv:w:pw:{code}")])
     return {"inline_keyboard": rows}
 
 
@@ -1466,11 +1458,11 @@ def build_watch_nudge_card(
     rows: list[list[dict[str, Any]]] = []
     raise_row: list[dict[str, Any]] = []
     if floor and int(floor) > target:
-        raise_row.append({"text": f"🪙 바닥 {_man(int(floor))}으로 올리기", "callback_data": f"trv:w:p:{code}:F"})
+        raise_row.append(tg_btn(f"🪙 바닥 {_man(int(floor))}으로 올리기", f"trv:w:p:{code}:F"))
     if deal_ref and int(deal_ref) > target:
-        raise_row.append({"text": f"🎯 실속 {_man(int(deal_ref))}으로 올리기", "callback_data": f"trv:w:k:{code}:1"})
+        raise_row.append(tg_btn(f"🎯 실속 {_man(int(deal_ref))}으로 올리기", f"trv:w:k:{code}:1"))
     if raise_row:
         rows.append(raise_row)
-    rows.append([{"text": "📰 매일 아침으로 전환", "callback_data": f"trv:w:ny:{code}"}])
-    rows.append([{"text": "🔕 이 안내 그만 받기", "callback_data": f"trv:w:nm:{code}"}])
+    rows.append([tg_btn("📰 매일 아침으로 전환", f"trv:w:ny:{code}")])
+    rows.append([tg_btn("🔕 이 안내 그만 받기", f"trv:w:nm:{code}")])
     return text, {"inline_keyboard": rows}

@@ -3,7 +3,16 @@ Handles /start, persistent reply keyboards, inline grade/region selection, /todo
 and natural language keyword matching for effortless mobile touch UX.
 """
 from __future__ import annotations
-from market_brief.channels.tg_ui_style import NAV_HOME, NAV_PORTAL, TG_DIVIDER
+from market_brief.channels.tg_ui_style import (
+    NAV_HOME,
+    NAV_PORTAL,
+    TG_DIVIDER,
+    tg_btn,
+    tg_fit_rows,
+    tg_footer,
+    tg_pager,
+    tg_url_btn,
+)
 import html
 import logging
 import time
@@ -109,13 +118,13 @@ def build_main_menu_inline_keyboard() -> dict[str, Any]:
     return {
         "inline_keyboard": [
             [
-                {"text": ESSENTIALS_MENU_TEXT, "callback_data": cb("adm:essentials")},
-                {"text": EVENTS_MENU_TEXT, "callback_data": cb("adm:menu")},
+                tg_btn(ESSENTIALS_MENU_TEXT, cb("adm:essentials")),
+                tg_btn(EVENTS_MENU_TEXT, cb("adm:menu")),
             ],
-            [{"text": KNOWLEDGE_MENU_TEXT, "callback_data": cb("adm:knowledge")}],
+            [tg_btn(KNOWLEDGE_MENU_TEXT, cb("adm:knowledge"))],
             [
-                {"text": "⚙️ 내 설정", "callback_data": cb("adm:settings")},
-                {"text": "❓ 도움말", "callback_data": cb("adm:help")},
+                tg_btn("⚙️ 내 설정", cb("adm:settings")),
+                tg_btn("❓ 도움말", cb("adm:help")),
             ],
         ]
     }
@@ -126,12 +135,12 @@ def build_essentials_keyboard() -> dict[str, Any]:
     return {
         "inline_keyboard": [
             [
-                {"text": "📚 학년 가이드", "callback_data": cb("adm:guide:menu")},
-                {"text": "🔄 학년 변경", "callback_data": cb("menu:grade")},
+                tg_btn("📚 학년 가이드", cb("adm:guide:menu")),
+                tg_btn("🔄 학년 변경", cb("menu:grade")),
             ],
             [
-                {"text": "📲 카톡 공유", "callback_data": cb("adm:sh:todo")},
-                {"text": NAV_HOME, "callback_data": cb("adm:main")},
+                tg_btn("📲 카톡 공유", cb("adm:sh:todo")),
+                tg_btn(NAV_HOME, cb("adm:main")),
             ],
         ]
     }
@@ -141,8 +150,8 @@ def build_knowledge_keyboard() -> dict[str, Any]:
     """Quick actions under the latest factcheck (adm:knowledge)."""
     return {
         "inline_keyboard": [
-            [{"text": GLOSSARY_MENU_TEXT, "callback_data": cb("adm:gl:menu")}],
-            [{"text": NAV_HOME, "callback_data": cb("adm:main")}],
+            [tg_btn(GLOSSARY_MENU_TEXT, cb("adm:gl:menu"))],
+            [tg_btn(NAV_HOME, cb("adm:main"))],
         ]
     }
 
@@ -150,15 +159,15 @@ def build_knowledge_keyboard() -> dict[str, Any]:
 def build_events_category_keyboard(include_back: bool = False) -> dict[str, Any]:
     """Build inline category buttons, optionally including a callback to the main menu."""
     rows = [
-            [{"text": f"{EventCategory.EXPO.icon} {EventCategory.EXPO.title}", "callback_data": cb("adm:cat:EXPO:0")}],
-            [{"text": f"{EventCategory.BRIEFING.icon} {EventCategory.BRIEFING.title}", "callback_data": cb("adm:cat:BRIEF:0")}],
-            [{"text": f"{EventCategory.SEMINAR.icon} {EventCategory.SEMINAR.title}", "callback_data": cb("adm:cat:SEMI:0")}],
-            [{"text": "⚡ 핫 행사 TOP 3", "callback_data": cb("adm:hot")}],
+            [tg_btn(f"{EventCategory.EXPO.icon} {EventCategory.EXPO.title}", cb("adm:cat:EXPO:0"))],
+            [tg_btn(f"{EventCategory.BRIEFING.icon} {EventCategory.BRIEFING.title}", cb("adm:cat:BRIEF:0"))],
+            [tg_btn(f"{EventCategory.SEMINAR.icon} {EventCategory.SEMINAR.title}", cb("adm:cat:SEMI:0"))],
+            [tg_btn("⚡ 핫 행사 TOP 3", cb("adm:hot"))],
     ]
-    rows.append(
-        [{"text": NAV_HOME, "callback_data": cb("adm:main")}]
+    rows.extend(
+        tg_footer(home_callback=cb("adm:main"))
         if include_back
-        else [{"text": NAV_PORTAL, "url": "https://t.me/KwMenu_bot?start=from_sub"}]
+        else tg_footer(portal_url="https://t.me/KwMenu_bot?start=from_sub")
     )
     return {
         "inline_keyboard": rows
@@ -179,19 +188,19 @@ def build_events_page_keyboard(
     for idx, ev in enumerate(events or [], page * EVENTS_PAGE_SIZE + 1):
         cal_url = build_google_calendar_url(ev)
         if cal_url:
-            rows.append([{"text": f"📅 {idx}번 구글 캘린더에 담기", "url": cal_url}])
+            rows.append([tg_url_btn(f"📅 {idx}번 구글 캘린더에 담기", cal_url)])
         if include_share:
             share_cb = f"adm:sh:ev:{ev.event_id}"
             if len(share_cb.encode("utf-8")) <= CALLBACK_MAX_BYTES:
-                rows.append([{"text": f"📲 {idx}번 카톡 공유", "callback_data": cb(share_cb)}])
-    nav_row = []
-    if page > 0:
-        nav_row.append({"text": "◀ 이전", "callback_data": cb(f"adm:cat:{code}:{page - 1}")})
-    if page < last_page:
-        nav_row.append({"text": "다음 ▶", "callback_data": cb(f"adm:cat:{code}:{page + 1}")})
+                rows.append([tg_btn(f"📲 {idx}번 카톡 공유", cb(share_cb))])
+    # Edge-only projection of the shared pager (prev/next only; current-page button dropped).
+    prefix = cb(f"adm:cat:{code}")
+    current = cb(f"{prefix}:{min(max(0, page), last_page)}")
+    nav_row = [b for b in tg_pager(prefix, page, last_page + 1) if b["callback_data"] != current]
     if nav_row:
         rows.append(nav_row)
-    rows.append([{"text": "🏛 카테고리 목록", "callback_data": cb("adm:menu")}])
+    # Label kept: tests/test_admission_multichild.py exact-asserts "🏛 카테고리 목록" (outside Phase 2 scope).
+    rows.append([tg_btn("🏛 카테고리 목록", cb("adm:menu"))])
     return {"inline_keyboard": rows}
 
 
@@ -245,22 +254,21 @@ def _with_home_markup(briefing: AdmissionBriefing) -> dict[str, Any]:
     """Keeps the briefing's booking button (if any) and appends the home button."""
     rows: list[list[dict[str, Any]]] = []
     if briefing.booking_url and _is_valid_url(briefing.booking_url):
-        rows.append([{"text": briefing.booking_button_text, "url": briefing.booking_url}])
-    rows.append([{"text": NAV_HOME, "callback_data": cb("adm:main")}])
+        rows.append([tg_url_btn(briefing.booking_button_text, briefing.booking_url)])
+    rows.extend(tg_footer(home_callback=cb("adm:main")))
     return {"inline_keyboard": rows}
 
 
 def build_glossary_menu_keyboard() -> dict[str, Any]:
     """15 terms as a 3-column grid (adm:gl:<CODE>) plus a back-to-categories row."""
     entries = list_glossary_entries()
-    rows: list[list[dict[str, Any]]] = [
-        [{"text": e.short_name, "callback_data": cb(f"adm:gl:{e.code}")} for e in entries[i:i + GLOSSARY_COLUMNS]]
-        for i in range(0, len(entries), GLOSSARY_COLUMNS)
-    ]
+    rows: list[list[dict[str, Any]]] = tg_fit_rows(
+        [tg_btn(e.short_name, cb(f"adm:gl:{e.code}")) for e in entries], cols=GLOSSARY_COLUMNS
+    )
     # Glossary lives under 📖 용어·팩트체크 (adm:knowledge), not the event categories.
     rows.append([
-        {"text": "📖 용어·팩트체크", "callback_data": cb("adm:knowledge")},
-        {"text": NAV_HOME, "callback_data": cb("adm:main")},
+        tg_btn("📖 용어·팩트체크", cb("adm:knowledge")),
+        tg_btn(NAV_HOME, cb("adm:main")),
     ])
     return {"inline_keyboard": rows}
 
@@ -268,12 +276,12 @@ def build_glossary_menu_keyboard() -> dict[str, Any]:
 def build_glossary_detail_keyboard(entry: GlossaryEntry) -> dict[str, Any]:
     return {
         "inline_keyboard": [
-            [{"text": "📲 카톡 공유용 요약", "callback_data": cb(f"adm:sh:gl:{entry.code}")}],
+            [tg_btn("📲 카톡 공유용 요약", cb(f"adm:sh:gl:{entry.code}"))],
             [
-                {"text": "📚 다른 용어", "callback_data": cb("adm:gl:menu")},
-                {"text": "📖 용어·팩트체크", "callback_data": cb("adm:knowledge")},
+                tg_btn("📚 다른 용어", cb("adm:gl:menu")),
+                tg_btn("📖 용어·팩트체크", cb("adm:knowledge")),
             ],
-            [{"text": NAV_HOME, "callback_data": cb("adm:main")}],
+            [tg_btn(NAV_HOME, cb("adm:main"))],
         ]
     }
 
@@ -307,43 +315,43 @@ def build_grade_inline_keyboard(include_back: bool = False) -> dict[str, Any]:
     """Builds inline keyboard markup for grade selection."""
     rows = [
         [
-            {"text": "📘 중등 / 예비고1", "callback_data": cb("grade:MIDDLE")},
+            tg_btn("📘 중등 / 예비고1", cb("grade:MIDDLE")),
         ],
         [
-            {"text": "📗 고1 ~ 고2", "callback_data": cb("grade:HIGH_1_2")},
+            tg_btn("📗 고1 ~ 고2", cb("grade:HIGH_1_2")),
         ],
         [
-            {"text": "📕 고3 / N수생", "callback_data": cb("grade:HIGH_3_N")},
+            tg_btn("📕 고3 / N수생", cb("grade:HIGH_3_N")),
         ],
         [
-            {"text": "🌐 전학년 공통 알림", "callback_data": cb("grade:ALL")},
+            tg_btn("🌐 전학년 공통 알림", cb("grade:ALL")),
         ],
     ]
     if include_back:
-        rows.append([{"text": "⚙️ 설정으로 돌아가기", "callback_data": cb("adm:settings")}])
+        rows.extend(tg_footer(back_callback=cb("adm:settings")))
     return {"inline_keyboard": rows}
 
 
 def build_stage_inline_keyboard(include_back: bool = False) -> dict[str, Any]:
     """First step of the additive stage -> exact grade picker."""
     rows = [
-        [{"text": "🌱 초등", "callback_data": cb("adm:stage:ELEMENTARY")}],
-        [{"text": "📘 중등", "callback_data": cb("adm:stage:MIDDLE")}],
-        [{"text": "📗 고등", "callback_data": cb("adm:stage:HIGH")}],
-        [{"text": "🎓 고등 이후 / N수", "callback_data": cb("adm:stage:POST_HIGH")}],
-        [{"text": "🌐 전 학년 공통", "callback_data": cb("adm:stage:ALL")}],
+        [tg_btn("🌱 초등", cb("adm:stage:ELEMENTARY"))],
+        [tg_btn("📘 중등", cb("adm:stage:MIDDLE"))],
+        [tg_btn("📗 고등", cb("adm:stage:HIGH"))],
+        [tg_btn("🎓 고등 이후 / N수", cb("adm:stage:POST_HIGH"))],
+        [tg_btn("🌐 전 학년 공통", cb("adm:stage:ALL"))],
         # The legacy choices remain visible and routable for existing subscribers.
         [
-            {"text": "기존 분류: 중등", "callback_data": cb("grade:MIDDLE")},
-            {"text": "고1~고2", "callback_data": cb("grade:HIGH_1_2")},
+            tg_btn("기존 분류: 중등", cb("grade:MIDDLE")),
+            tg_btn("고1~고2", cb("grade:HIGH_1_2")),
         ],
         [
-            {"text": "고3/N수", "callback_data": cb("grade:HIGH_3_N")},
-            {"text": "기존 분류: 전체", "callback_data": cb("grade:ALL")},
+            tg_btn("고3/N수", cb("grade:HIGH_3_N")),
+            tg_btn("기존 분류: 전체", cb("grade:ALL")),
         ],
     ]
     if include_back:
-        rows.append([{"text": "⚙️ 설정으로 돌아가기", "callback_data": cb("adm:settings")}])
+        rows.extend(tg_footer(back_callback=cb("adm:settings")))
     return {"inline_keyboard": rows}
 
 
@@ -357,15 +365,15 @@ def build_level_inline_keyboard(stage: EducationStage, include_back: bool = Fals
         EducationStage.POST_HIGH: [GradeLevel.N],
         EducationStage.ALL: [GradeLevel.ALL],
     }[stage]
-    rows = [[{"text": level.label, "callback_data": cb(f"adm:level:{level.value}")}] for level in levels]
+    rows = [[tg_btn(level.label, cb(f"adm:level:{level.value}"))] for level in levels]
     if include_back:
-        rows.append([{"text": "◀ 단계 다시 선택", "callback_data": cb("menu:grade")}])
+        rows.extend(tg_footer(back_callback=cb("menu:grade")))
     return {"inline_keyboard": rows}
 
 
 def build_guide_menu_keyboard(cards: Iterable[KnowledgeCard]) -> dict[str, Any]:
-    rows = [[{"text": card.headline[:40], "callback_data": cb(f"adm:guide:{card.content_id}")}] for card in cards]
-    rows.append([{"text": NAV_HOME, "callback_data": cb("adm:main")}])
+    rows = [[tg_btn(card.headline[:40], cb(f"adm:guide:{card.content_id}"))] for card in cards]
+    rows.append([tg_btn(NAV_HOME, cb("adm:main"))])
     return {"inline_keyboard": rows}
 
 
@@ -406,10 +414,10 @@ def build_child_add_keyboard(slot: int) -> dict[str, Any]:
     """Grade picker for a new child; slot (new child's index) guards against double-tap duplicates."""
     return {
         "inline_keyboard": [
-            [{"text": "📘 중등 / 예비고1", "callback_data": cb(f"adm:cadd:MIDDLE:{slot}")}],
-            [{"text": "📗 고1 ~ 고2", "callback_data": cb(f"adm:cadd:HIGH_1_2:{slot}")}],
-            [{"text": "📕 고3 / N수생", "callback_data": cb(f"adm:cadd:HIGH_3_N:{slot}")}],
-            [{"text": "⚙️ 설정으로 돌아가기", "callback_data": cb("adm:settings")}],
+            [tg_btn("📘 중등 / 예비고1", cb(f"adm:cadd:MIDDLE:{slot}"))],
+            [tg_btn("📗 고1 ~ 고2", cb(f"adm:cadd:HIGH_1_2:{slot}"))],
+            [tg_btn("📕 고3 / N수생", cb(f"adm:cadd:HIGH_3_N:{slot}"))],
+            *tg_footer(back_callback=cb("adm:settings")),
         ]
     }
 
@@ -418,23 +426,23 @@ def build_region_inline_keyboard(include_back: bool = False) -> dict[str, Any]:
     """Builds inline keyboard markup for region selection."""
     rows = [
         [
-            {"text": "🌐 온라인/유튜브 라이브만", "callback_data": cb("region:ONLINE")},
+            tg_btn("🌐 온라인/유튜브 라이브만", cb("region:ONLINE")),
         ],
         [
-            {"text": "📍 서울 (대치·목동·중계)", "callback_data": cb("region:SEOUL")},
+            tg_btn("📍 서울 (대치·목동·중계)", cb("region:SEOUL")),
         ],
         [
-            {"text": "📍 경기·인천 (분당·일산·평촌)", "callback_data": cb("region:GYEONGGI")},
+            tg_btn("📍 경기·인천 (분당·일산·평촌)", cb("region:GYEONGGI")),
         ],
         [
-            {"text": "📍 비수도권 / 지방 거점", "callback_data": cb("region:LOCAL")},
+            tg_btn("📍 비수도권 / 지방 거점", cb("region:LOCAL")),
         ],
         [
-            {"text": "🏢 전국 전체 (온·오프라인)", "callback_data": cb("region:ALL")},
+            tg_btn("🏢 전국 전체 (온·오프라인)", cb("region:ALL")),
         ],
     ]
     if include_back:
-        rows.append([{"text": "⚙️ 설정으로 돌아가기", "callback_data": cb("adm:settings")}])
+        rows.extend(tg_footer(back_callback=cb("adm:settings")))
     return {"inline_keyboard": rows}
 
 
@@ -630,24 +638,21 @@ class AdmissionInteractiveBot:
         ])
         rows: list[list[dict[str, Any]]] = [
             [
-                {"text": "🎓 학년 변경하기", "callback_data": cb("menu:grade")},
-                {"text": "📍 지역·온라인", "callback_data": cb("menu:region")},
+                tg_btn("🎓 학년 변경하기", cb("menu:grade")),
+                tg_btn("📍 지역·온라인", cb("menu:region")),
             ],
             [
-                {"text": "📋 주간 가이드", "callback_data": cb("adm:pref:weekly")},
-                {"text": "⏰ 행사 D-Day", "callback_data": cb("adm:pref:dday")},
+                tg_btn("📋 주간 가이드", cb("adm:pref:weekly")),
+                tg_btn("⏰ 행사 D-Day", cb("adm:pref:dday")),
             ],
-            [{"text": "🚨 정책·긴급 알림 켜기/끄기", "callback_data": cb("adm:pref:policy")}],
+            [tg_btn("🚨 정책·긴급 알림 켜기/끄기", cb("adm:pref:policy"))],
         ]
         children = profile.children if profile else []
         if len(children) >= 2:
             nxt_idx = (profile.active_child_index + 1) % len(children)
-            rows.append([{
-                "text": f"👦 {active.alias} ⇄ 👧 {children[nxt_idx].alias} 전환",
-                "callback_data": cb(f"adm:child:toggle:{nxt_idx}:{children[nxt_idx].grade.value}"),
-            }])
+            rows.append([tg_btn(f"👦 {active.alias} ⇄ 👧 {children[nxt_idx].alias} 전환", cb(f"adm:child:toggle:{nxt_idx}:{children[nxt_idx].grade.value}"))])
         if len(children) < MAX_CHILDREN:
-            rows.append([{"text": "➕ 자녀 추가하기", "callback_data": cb("adm:child:add")}])
+            rows.append([tg_btn("➕ 자녀 추가하기", cb("adm:child:add"))])
         markup = {"inline_keyboard": rows}
         text = "\n".join(lines)
         if message_id:
@@ -668,7 +673,7 @@ class AdmissionInteractiveBot:
             cards = ()
         if not cards:
             text = "📚 <b>학습 가이드</b>\n\n현재 자녀 설정에 맞는 가이드가 없습니다. 설정에서 학년을 확인해 주세요."
-            markup = {"inline_keyboard": [[{"text": "⚙️ 자녀·맞춤 설정", "callback_data": cb("adm:settings")}]]}
+            markup = {"inline_keyboard": [[tg_btn("⚙️ 자녀·맞춤 설정", cb("adm:settings"))]]}
         else:
             text = (
                 "📚 <b>학습 가이드</b>\n\n"
@@ -699,8 +704,8 @@ class AdmissionInteractiveBot:
         self._safe_edit_or_send(
             chat_id, message_id, format_guide_card_html(card),
             {"inline_keyboard": [
-                [{"text": "📚 다른 가이드 보기", "callback_data": cb("adm:guide:menu")}],
-                [{"text": NAV_HOME, "callback_data": cb("adm:main")}],
+                [tg_btn("📚 다른 가이드 보기", cb("adm:guide:menu"))],
+                [tg_btn(NAV_HOME, cb("adm:main"))],
             ]},
         )
 
@@ -782,8 +787,8 @@ class AdmissionInteractiveBot:
     def _cmd_todo(self, chat_id: str) -> None:
         """Sends the active child's grade-specific weekly action To-Do list."""
         share_markup = {"inline_keyboard": [
-            [{"text": "📲 카톡 공유", "callback_data": cb("adm:sh:todo")}],
-            [{"text": NAV_HOME, "callback_data": cb("adm:main")}],
+            [tg_btn("📲 카톡 공유", cb("adm:sh:todo"))],
+            [tg_btn(NAV_HOME, cb("adm:main"))],
         ]}
         self.channel.send(chat_id, self._active_todo_briefing(chat_id), reply_markup=share_markup)
 
@@ -844,8 +849,8 @@ class AdmissionInteractiveBot:
         welcome_markup = {
             "inline_keyboard": [
                 [
-                    {"text": "⚡ 핫 행사 TOP 3", "callback_data": cb("adm:hot")},
-                    {"text": "🎪 설명회·박람회", "callback_data": cb("adm:menu")},
+                    tg_btn("⚡ 핫 행사 TOP 3", cb("adm:hot")),
+                    tg_btn("🎪 설명회·박람회", cb("adm:menu")),
                 ]
             ]
         }
@@ -907,8 +912,8 @@ class AdmissionInteractiveBot:
                 "📭 현재 등록된 최신 설명회·티켓팅 정보가 없습니다.\n"
                 "공식 행사 정보가 수집되면 이 메뉴에서 바로 확인하실 수 있습니다.",
                 reply_markup={"inline_keyboard": [
-                    [{"text": "🎪 설명회·박람회 전체보기", "callback_data": cb("adm:menu")}],
-                    [{"text": NAV_HOME, "callback_data": cb("adm:main")}],
+                    [tg_btn("🎪 설명회·박람회 전체보기", cb("adm:menu"))],
+                    [tg_btn(NAV_HOME, cb("adm:main"))],
                 ]},
             )
 
@@ -1148,7 +1153,7 @@ class AdmissionInteractiveBot:
                     "👇 희망하시는 설명회 지역 또는 온라인 전용 여부를 선택해 주세요:"
                 )
                 markup = build_region_inline_keyboard()
-                markup["inline_keyboard"].append([{"text": "📋 변경된 학년 To-Do 바로보기", "callback_data": cb("adm:todo")}])
+                markup["inline_keyboard"].append([tg_btn("📋 변경된 학년 To-Do 바로보기", cb("adm:todo"))])
                 self._safe_edit_or_send(chat_id, message_id, next_step_text, markup)
             except (ValueError, IndexError):
                 self._cmd_grade(chat_id, message_id)
@@ -1166,7 +1171,7 @@ class AdmissionInteractiveBot:
                 )
                 markup = build_region_inline_keyboard()
                 markup["inline_keyboard"].append(
-                    [{"text": "📋 변경된 학년 To-Do 바로보기", "callback_data": cb("adm:todo")}]
+                    [tg_btn("📋 변경된 학년 To-Do 바로보기", cb("adm:todo"))]
                 )
                 if message_id:
                     self.channel.edit_message_text(
@@ -1196,10 +1201,10 @@ class AdmissionInteractiveBot:
                 )
                 region_done_markup = {
                     "inline_keyboard": [
-                        [{"text": "📋 직전 맞춤 브리핑", "callback_data": cb("adm:todo")}],
+                        [tg_btn("📋 직전 맞춤 브리핑", cb("adm:todo"))],
                         [
-                            {"text": "⚡ 핫 행사 TOP 3", "callback_data": cb("adm:hot")},
-                            {"text": "🎪 설명회·박람회", "callback_data": cb("adm:menu")},
+                            tg_btn("⚡ 핫 행사 TOP 3", cb("adm:hot")),
+                            tg_btn("🎪 설명회·박람회", cb("adm:menu")),
                         ],
                     ]
                 }
@@ -1284,13 +1289,13 @@ class AdmissionInteractiveBot:
                 self._safe_edit_or_send(
                     chat_id, message_id,
                     "✅ <b>확인 완료</b>\n\n이 맞춤 알림을 확인 목록에 기록했습니다.",
-                    {"inline_keyboard": [[{"text": NAV_HOME, "callback_data": cb("adm:main")}]]},
+                    {"inline_keyboard": [[tg_btn(NAV_HOME, cb("adm:main"))]]},
                 )
             else:
                 self._safe_edit_or_send(
                     chat_id, message_id,
                     "⚠️ 이 알림은 이미 처리되었거나 확인 권한이 없습니다.",
-                    {"inline_keyboard": [[{"text": NAV_HOME, "callback_data": cb("adm:main")}]]},
+                    {"inline_keyboard": [[tg_btn(NAV_HOME, cb("adm:main"))]]},
                 )
         elif data == "adm:guide:menu":
             self._cmd_guide_menu(chat_id, message_id)
