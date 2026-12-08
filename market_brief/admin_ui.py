@@ -5097,16 +5097,33 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       if (!box) return;
       const epoch = ++opsQueueEpoch;
       const quiet = { _retriedAuth: true };  // background panel: never pop the token modal
-      const [dm, ups, sch] = await Promise.allSettled([
+      const [dm, ups, sch, wdr] = await Promise.allSettled([
         req('/api/platform/delivery-monitor?hours=24', quiet),
         req('/api/platform/upgrade-requests?status=PENDING', quiet),
         req('/api/platform/schedules', quiet),
+        req('/api/platform/watchdog?limit=20', quiet),
       ]);
       if (epoch !== opsQueueEpoch) return;
       const cards = [];
       const errors = [];
       // chip state per check: 'ok' | 'bad' | 'unknown'
-      const chips = { delivery: 'unknown', upgrades: 'unknown', schedules: 'unknown' };
+      const chips = { delivery: 'unknown', upgrades: 'unknown', schedules: 'unknown', watchdog: 'unknown' };
+      if (wdr.status === 'fulfilled') {
+        const wd = wdr.value || {};
+        const openEvents = (Array.isArray(wd.events) ? wd.events : []).filter(ev => ev && ev.state === 'OPEN');
+        chips.watchdog = openEvents.length ? 'bad' : 'ok';
+        if (openEvents.length) {
+          const ev0 = openEvents[0] || {};
+          const evd = ev0.evidence || {};
+          const titles = [];
+          openEvents.forEach(ev => {
+            const t = (ev.evidence || {}).title || ev.dedupe_key || '';
+            if (t && !titles.includes(t)) titles.push(t);
+          });
+          const preview = `${titles.slice(0, 2).join(', ')}${titles.length > 2 ? ` 외 ${titles.length - 2}` : ''}`;
+          cards.push({ cls: '', title: '🐕 워치독 경보', sub: `미해소 ${openEvents.length}건 · ${evd.detail || ''}`, preview, code: ev0.dedupe_key || '', action: 'failures', btn: '경보 확인' });
+        }
+      } else errors.push('워치독');
       if (dm.status === 'fulfilled') {
         const d = dm.value || {};
         const bad = Number(d.failed_jobs || 0) + Number(d.partial_jobs || 0);
@@ -5154,7 +5171,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           cards.push({ cls: 'warn', title: '⏰ 실행 주기 이상', sub: plain.join(' · '), preview: '', code: flags.join(' · '), action: 'schedules', btn: '스케줄 점검' });
         }
       } else errors.push('실행 주기');
-      const chipHtml = [['delivery', '발송'], ['upgrades', '등업'], ['schedules', '스케줄']].map(([k, label]) => {
+      const chipHtml = [['delivery', '발송'], ['upgrades', '등업'], ['schedules', '스케줄'], ['watchdog', '워치독']].map(([k, label]) => {
         const st = chips[k];
         const icon = st === 'ok' ? '🟢' : (st === 'bad' ? '🔴' : '⚪');
         const word = st === 'ok' ? '정상' : (st === 'bad' ? '확인 필요' : '조회 실패');

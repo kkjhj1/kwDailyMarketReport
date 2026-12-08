@@ -39,6 +39,7 @@ from market_brief.market_data.naver_provider import fetch_naver_market_news
 from market_brief.multi_bot_manager import DynamicBotManager, MultiBotInteractionRouter, TelegramBotTransport
 from market_brief.pipeline import MarketBriefingPipeline, DEFAULT_SYMBOLS
 from market_brief.briefing_scheduler import InternalBriefingScheduler
+from market_brief.ops_watchdog import AdminTelegramNotifier, OpsWatchdog, OpsWatchdogRunner
 from market_brief.schedule_manager import (
     STATUS_HTTP as SCHEDULE_STATUS_HTTP,
     LinuxCrontabDriver,
@@ -542,10 +543,13 @@ def create_admin_app(
         if enable_bot_workers:
             await bot_manager.start()
             await briefing_scheduler.start()
+            if OpsWatchdogRunner.is_enabled():
+                await ops_watchdog_runner.start()
         try:
             yield
         finally:
             if enable_bot_workers:
+                await ops_watchdog_runner.stop()
                 await briefing_scheduler.stop()
                 await bot_manager.stop()
 
@@ -631,6 +635,28 @@ def create_admin_app(
         get_report_base_url=get_report_base_url,
     )
     app.state.briefing_scheduler = briefing_scheduler
+
+    def get_watchdog_bot_token() -> str:
+        """Admin alert token: TELEGRAM_BOT_TOKEN -> DB menu_bot -> DB brief_bot (single admin chat only)."""
+        token = ("" if env_path else os.environ.get("TELEGRAM_BOT_TOKEN", "")).strip()
+        if token:
+            return token
+        for bid in ("menu_bot", "brief_bot"):
+            bot = sub_engine.get_bot(bid)
+            if bot and bot.token and bot.token.strip():
+                return bot.token.strip()
+        return ""
+
+    ops_watchdog = OpsWatchdog(
+        db,
+        notifier=AdminTelegramNotifier(get_watchdog_bot_token),
+        calendar=briefing_scheduler.calendar,
+        scheduler_status_provider=(briefing_scheduler.get_status if enable_bot_workers else None),
+        worker_status_provider=(bot_manager.get_worker_statuses if enable_bot_workers else None),
+    )
+    ops_watchdog_runner = OpsWatchdogRunner(ops_watchdog)
+    app.state.ops_watchdog = ops_watchdog
+    app.state.ops_watchdog_runner = ops_watchdog_runner
 
     def get_github_repo() -> str:
         repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
@@ -1989,6 +2015,25 @@ def create_admin_app(
     def get_chungyak_watch_health_api(request: Request, limit: int = 20):
         verify_admin_token(request)
         return db.get_chungyak_watch_health(limit=max(1, min(int(limit), 100)))
+
+    # 🐕 Ops watchdog: incident ledger + last tick result (read-only; never triggers or retries a delivery).
+    @app.get("/api/platform/watchdog")
+    def get_ops_watchdog_api(request: Request, limit: int = 50):
+        verify_admin_token(request)
+        events = db.get_watchdog_events(limit=max(1, min(int(limit), 200)))
+        for ev in events:
+            try:
+                ev["evidence"] = json.loads(ev.pop("evidence_json") or "{}")
+            except (TypeError, ValueError):
+                ev["evidence"] = {}
+        open_events = [e for e in events if e.get("state") == "OPEN"]
+        return {
+            "status": "ALERT" if open_events else "OK",
+            "open_count": len(open_events),
+            "events": events,
+            "watchdog": ops_watchdog.get_status(),
+            "runner_enabled": bool(enable_bot_workers and OpsWatchdogRunner.is_enabled()),
+        }
 
     # 👵 SilverCare (sidecar silver_care.sqlite3; read-only aggregate, no chat ids). Missing DB -> zero counts.
     @app.get("/api/platform/silver/overview")

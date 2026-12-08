@@ -82,6 +82,12 @@ ADMIN_SYNC_REGISTRY: dict[str, dict[str, Any]] = {
         "db_reader": "MarketBriefDatabase.get_latest_schedule_journal",
         "description": "크론 스케줄 동기화 저널(PENDING/APPLIED/SYNC_FAILED) — 스케줄 화면 상태 표시",
     },
+    "ops_watchdog_events": {
+        "bot_id": "all",
+        "admin_api": ["GET /api/platform/watchdog"],
+        "db_reader": "MarketBriefDatabase.get_watchdog_events",
+        "description": "24/7 운영 워치독 경보 원장(정시 누락·실패/미확인·중복·과거자료·워커/스케줄러 장애, 6h 쿨다운·복구 1회) — 대시보드 > 운영 점검",
+    },
     # --- Regular broadcast delivery ledger ------------------------------------------------------------
     "delivery_batches": {
         "bot_id": "all",

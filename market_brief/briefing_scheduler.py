@@ -206,6 +206,7 @@ class InternalBriefingScheduler:
         self._has_crashed = False
         self._stop_event.clear()
         self._task = asyncio.create_task(self._main_loop(), name="oracle_briefing_scheduler")
+        self._task.add_done_callback(self._on_main_task_done)
         self._watch_task = asyncio.create_task(self._watch_loop(), name="oracle_market_watch_loop")
         logger.info(f"⏰ [BriefingScheduler] Started internal daemon (runner_id={self.runner_id})")
 
@@ -279,6 +280,27 @@ class InternalBriefingScheduler:
             logger.info(f"🔔 [MarketWatch] {self._last_watch_result}")
         return result
 
+    def _on_main_task_done(self, task: "asyncio.Task") -> None:
+        """Main loop exited while still marked running (unexpected exit / exception) -> crashed."""
+        if not self._running:
+            return
+        with self._lock:
+            self._has_crashed = True
+            if not task.cancelled() and task.exception() is not None:
+                self._last_error = f"main loop died: {task.exception()}"
+
+    def _task_alive(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def _last_tick_age_sec(self, now_kst: Optional[datetime] = None) -> Optional[float]:
+        if not self._last_tick_kst:
+            return None
+        try:
+            last = datetime.strptime(self._last_tick_kst, "%Y-%m-%d %H:%M:%S").replace(tzinfo=KST)
+        except ValueError:
+            return None
+        return max(0.0, ((now_kst or datetime.now(KST)) - last).total_seconds())
+
     def get_status(self) -> Dict[str, Any]:
         with self._lock:
             next_dt = self.calculate_next_trigger_kst()
@@ -286,6 +308,8 @@ class InternalBriefingScheduler:
                 "is_running": self._running,
                 "is_enabled": self.is_enabled(),
                 "has_crashed": self._has_crashed,
+                "task_alive": self._task_alive(),
+                "last_tick_age_sec": self._last_tick_age_sec(),
                 "runner_id": self.runner_id,
                 "poll_interval_sec": self.poll_interval,
                 "last_tick_kst": self._last_tick_kst,

@@ -462,6 +462,21 @@ class MarketBriefDatabase:
                    ON market_watch_deliveries (watch_id, status)"""
             )
 
+            # 10. Ops watchdog incident ledger (admin-only alert dedupe / 6h cooldown / recovery, additive).
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS ops_watchdog_events (
+                    dedupe_key TEXT PRIMARY KEY,
+                    state TEXT NOT NULL DEFAULT 'OPEN',
+                    fingerprint TEXT,
+                    first_seen_at TEXT,
+                    last_seen_at TEXT,
+                    last_notified_at TEXT,
+                    resolved_at TEXT,
+                    occurrence_count INTEGER NOT NULL DEFAULT 0,
+                    evidence_json TEXT
+                )"""
+            )
+
     @contextmanager
     def _immediate_tx(self):
         """`BEGIN IMMEDIATE` write transaction (cross-process safe write lock for check-then-write sequences)."""
@@ -1138,6 +1153,71 @@ class MarketBriefDatabase:
         with self._connect() as db:
             row = db.execute("SELECT * FROM bot_schedules_pending ORDER BY id DESC LIMIT 1").fetchone()
             return dict(row) if row else None
+
+    # ------------------------------------------------------------------
+    # Ops watchdog incident ledger (`ops_watchdog_events`)
+    # ------------------------------------------------------------------
+    def get_watchdog_events(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Open incidents first, then most recently seen. Read-only admin view."""
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT * FROM ops_watchdog_events
+                   ORDER BY CASE WHEN state = 'OPEN' THEN 0 ELSE 1 END, last_seen_at DESC
+                   LIMIT ?""",
+                (max(1, min(int(limit), 500)),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_open_watchdog_events(self) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM ops_watchdog_events WHERE state = 'OPEN'").fetchall()
+            return [dict(r) for r in rows]
+
+    def record_watchdog_event_seen(
+        self, dedupe_key: str, fingerprint: str, evidence_json: str, now_text: str
+    ) -> dict[str, Any]:
+        """Upsert a detected incident. A previously resolved key reopens with a fresh notify cycle."""
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM ops_watchdog_events WHERE dedupe_key = ?", (dedupe_key,)).fetchone()
+            if row is None:
+                db.execute(
+                    """INSERT INTO ops_watchdog_events (dedupe_key, state, fingerprint, first_seen_at, last_seen_at,
+                           last_notified_at, resolved_at, occurrence_count, evidence_json)
+                       VALUES (?, 'OPEN', ?, ?, ?, NULL, NULL, 1, ?)""",
+                    (dedupe_key, fingerprint, now_text, now_text, evidence_json),
+                )
+            elif row["state"] != "OPEN":
+                db.execute(
+                    """UPDATE ops_watchdog_events SET state = 'OPEN', fingerprint = ?, first_seen_at = ?,
+                           last_seen_at = ?, last_notified_at = NULL, resolved_at = NULL,
+                           occurrence_count = occurrence_count + 1, evidence_json = ?
+                       WHERE dedupe_key = ?""",
+                    (fingerprint, now_text, now_text, evidence_json, dedupe_key),
+                )
+            else:
+                db.execute(
+                    """UPDATE ops_watchdog_events SET fingerprint = ?, last_seen_at = ?, evidence_json = ?,
+                           occurrence_count = occurrence_count + CASE WHEN fingerprint IS ? THEN 0 ELSE 1 END
+                       WHERE dedupe_key = ?""",
+                    (fingerprint, now_text, evidence_json, fingerprint, dedupe_key),
+                )
+            out = db.execute("SELECT * FROM ops_watchdog_events WHERE dedupe_key = ?", (dedupe_key,)).fetchone()
+            return dict(out)
+
+    def mark_watchdog_event_notified(self, dedupe_key: str, now_text: str) -> None:
+        with self._connect() as db:
+            db.execute(
+                "UPDATE ops_watchdog_events SET last_notified_at = ? WHERE dedupe_key = ?", (now_text, dedupe_key)
+            )
+
+    def resolve_watchdog_event(self, dedupe_key: str, now_text: str, state: str = "RESOLVED") -> None:
+        if state not in ("RESOLVED", "EXPIRED"):
+            raise ValueError(f"invalid watchdog state: {state}")
+        with self._connect() as db:
+            db.execute(
+                "UPDATE ops_watchdog_events SET state = ?, resolved_at = ? WHERE dedupe_key = ? AND state = 'OPEN'",
+                (state, now_text, dedupe_key),
+            )
 
     def get_recent_jobs(
         self,
