@@ -69,7 +69,7 @@ foreach ($line in @($lines)) {
     if ($name -match '^\d{8}T\d{6}(_\d+)?$') { $snapshots += $name }
 }
 if ($snapshots.Count -eq 0) { Fail "No COMPLETE snapshot found in ${Target}:$RemoteDir" }
-$Latest = ($snapshots | Sort-Object)[-1]
+$Latest = @($snapshots | Sort-Object)[-1]
 Write-Host "[DR-PULL] latest COMPLETE snapshot: $Latest"
 
 $LocalDir = Join-Path $LocalBase $Latest
