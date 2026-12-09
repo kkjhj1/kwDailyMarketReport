@@ -84,15 +84,39 @@ def start_background_report_server(report_dir: Path, port: int, secret_key: str)
     return server
 
 
-def build_pipeline(bot_token: str, use_live_naver: bool, report_base_url: str) -> tuple[MarketBriefingPipeline, TelegramChannel]:
+def resolve_data_paths(db_path: str | Path | None = None) -> tuple[Path, Path, Path]:
+    """[DR] (alerts DB, quotes DB, reports dir). Unset DR env vars -> legacy ROOT paths.
+
+    alerts: ``--db-path`` > ``<DR_DATA_DIR>/alerts.sqlite3`` > ``ROOT/alerts.sqlite3``
+    quotes: ``QUOTES_DB_PATH`` > ``<DR_DATA_DIR>/quotes.sqlite3`` > ``ROOT/quotes.sqlite3``
+    reports: ``REPORTS_DIR`` > ``<DR_DATA_DIR>/reports`` > ``ROOT/reports``
+    """
+    from market_brief.web_report import resolve_reports_dir
+
+    raw_dir = os.environ.get("DR_DATA_DIR", "").strip()
+    data_dir = Path(raw_dir).expanduser() if raw_dir else ROOT
+    alerts = Path(db_path).expanduser() if db_path else data_dir / "alerts.sqlite3"
+    raw_quotes = os.environ.get("QUOTES_DB_PATH", "").strip()
+    if raw_quotes:
+        quotes = Path(raw_quotes).expanduser()
+        quotes = quotes if quotes.is_absolute() else data_dir / quotes
+    else:
+        quotes = data_dir / "quotes.sqlite3"
+    return alerts, quotes, resolve_reports_dir(ROOT)
+
+
+def build_pipeline(
+    bot_token: str, use_live_naver: bool, report_base_url: str, db_path: str | Path | None = None
+) -> tuple[MarketBriefingPipeline, TelegramChannel]:
     fixture_provider = FixtureProvider(str(ROOT / "fixtures/market_snapshot.json"))
     if use_live_naver:
         provider = CompositeMarketDataProvider(NaverFinanceProvider(), fixture_provider)
     else:
         provider = fixture_provider
 
-    alert_store = AlertStore(str(ROOT / "alerts.sqlite3"))
-    quote_store = QuoteStore(str(ROOT / "quotes.sqlite3"))
+    alerts_path, quotes_path, reports_dir = resolve_data_paths(db_path)
+    alert_store = AlertStore(str(alerts_path))
+    quote_store = QuoteStore(str(quotes_path))
     tg = TelegramChannel(bot_token, include_inline_button=True, use_html=True)
     gateway = DeliveryGateway(
         tg,
@@ -107,7 +131,7 @@ def build_pipeline(bot_token: str, use_live_naver: bool, report_base_url: str) -
         gateway=gateway,
         quote_store=quote_store,
         alert_store=alert_store,
-        report_dir=ROOT / "reports",
+        report_dir=reports_dir,
         base_report_url=report_base_url,
     )
     return pipeline, tg
@@ -203,7 +227,7 @@ def run_user_watch_tick(token: str, now: datetime, db_path: Path | None = None) 
     from market_brief.market_watch import MarketWatchEvaluator, TelegramWatchSender
     from market_brief.storage.db import MarketBriefDatabase
 
-    path = db_path or (ROOT / "alerts.sqlite3")
+    path = Path(db_path) if db_path else resolve_data_paths()[0]
     if not token or not _platform_db_has_watch_table(path):
         print("ℹ️ [MarketWatch] 플랫폼 DB에 사용자 타겟 감시 테이블이 없어 사용자 타겟 평가를 건너뜁니다.")
         return
@@ -313,7 +337,9 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8002, help="Port for built-in web server / admin console (default: 8002)")
     parser.add_argument("--report-url", default=resolve_default_report_url(), help="Base URL for detailed HTML reports (auto-detects GitHub Pages in Actions)")
     parser.add_argument("--demo", action="store_true", help="Token-free user volatility watch simulation on a temp DB (no network, no sends)")
+    parser.add_argument("--db-path", default=None, help="Platform SQLite path (default: <DR_DATA_DIR or repo>/alerts.sqlite3)")
     args = parser.parse_args()
+    alerts_db_path, _, runner_reports_dir = resolve_data_paths(args.db_path)
 
     if args.demo:
         return run_watch_demo()
@@ -381,7 +407,7 @@ def main() -> int:
         raw_news = json.loads((ROOT / "fixtures/market_news.json").read_text(encoding="utf-8"))
         news = [NewsItem(**item) for item in raw_news]
 
-    pipeline, tg_channel = build_pipeline(args.token, args.live_naver, args.report_url)
+    pipeline, tg_channel = build_pipeline(args.token, args.live_naver, args.report_url, db_path=alerts_db_path)
 
     # Handle --auto-schedule (used by GitHub Actions cron)
     now_kst = datetime.now(KST)
@@ -426,7 +452,7 @@ def main() -> int:
         else:
             print("ℹ️ 레거시 ±3% 전체 방송은 비활성화되어 있습니다 (LEGACY_URGENT_BROADCAST_ENABLED=false).")
         try:
-            run_user_watch_tick(args.token, now_kst)
+            run_user_watch_tick(args.token, now_kst, db_path=alerts_db_path)
         except Exception as exc:
             print(f"⚠️ [MarketWatch] 사용자 타겟 평가 경고: {exc}")
         return 0
@@ -465,7 +491,7 @@ def main() -> int:
         return 0
 
     if args.daemon:
-        start_background_report_server(ROOT / "reports", args.port, "market-brief-secret-2026")
+        start_background_report_server(runner_reports_dir, args.port, "market-brief-secret-2026")
         print(f"🌐 상세 웹 리포트 서버 구동 완료: http://localhost:{args.port}/reports/")
         print("⏰ 24시간 시황 브리핑 & ±3% 급변동 감시 데몬 시작...")
         cal = MarketCalendar()
@@ -491,7 +517,7 @@ def main() -> int:
             if last_watch_tick is None or (now - last_watch_tick).total_seconds() >= WATCH_TICK_INTERVAL_SEC:
                 last_watch_tick = now
                 try:
-                    run_user_watch_tick(args.token, now)
+                    run_user_watch_tick(args.token, now, db_path=alerts_db_path)
                 except Exception as exc:
                     print(f"[{now.isoformat()}] 사용자 타겟 감시 경고: {exc}")
             time.sleep(60)

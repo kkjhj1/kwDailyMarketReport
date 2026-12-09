@@ -4,6 +4,7 @@ Supports categorized bot discovery, instant keyword searching, and explicit subs
 """
 from __future__ import annotations
 from datetime import datetime
+import os
 import sqlite3
 from pathlib import Path
 from typing import Optional
@@ -11,7 +12,21 @@ from typing import Optional
 from portal_hub.models import BotCategory, BotServiceType, UserProfile, UserTier
 from market_brief.name_resolution import is_placeholder_name, resolve_telegram_display_name
 
-DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "alerts.sqlite3"
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def resolve_default_db_path() -> Path:
+    """Platform DB: ``ALERTS_DB_PATH`` > ``<DR_DATA_DIR>/alerts.sqlite3`` > ``<repo>/alerts.sqlite3`` (legacy default)."""
+    explicit = os.environ.get("ALERTS_DB_PATH", "").strip()
+    data_dir = os.environ.get("DR_DATA_DIR", "").strip()
+    base = Path(data_dir).expanduser() if data_dir else _REPO_ROOT
+    if explicit and explicit != ":memory:":
+        p = Path(explicit).expanduser()
+        return p if p.is_absolute() else base / p
+    return base / "alerts.sqlite3"
+
+
+DEFAULT_DB_PATH = resolve_default_db_path()
 
 
 class UpgradeRequestStatus(str):

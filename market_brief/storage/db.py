@@ -85,6 +85,25 @@ def _is_memory_path(db_path: str) -> bool:
     return p == ":memory:" or p.startswith("file::memory:")
 
 
+DR_DATA_DIR_ENV_VAR = "DR_DATA_DIR"
+
+
+def resolve_dr_data_path(db_path: str | os.PathLike[str]) -> str:
+    """[DR] Redirects a bare default DB filename (e.g. ``alerts.sqlite3``) into ``DR_DATA_DIR`` when set.
+
+    Unset ``DR_DATA_DIR`` -> returned unchanged (production default). Absolute paths, paths with a
+    directory component and in-memory URIs are never rewritten.
+    """
+    raw = str(db_path)
+    data_dir = os.environ.get(DR_DATA_DIR_ENV_VAR, "").strip()
+    if not data_dir or _is_memory_path(raw) or not raw.strip():
+        return raw
+    p = Path(raw)
+    if p.is_absolute() or p.name != raw or raw in (".", ".."):
+        return raw
+    return str(Path(data_dir).expanduser() / p.name)
+
+
 def _apply_file_pragmas(conn: sqlite3.Connection) -> None:
     """WAL + busy_timeout for file-backed SQLite so admin reads never block bot writers (best-effort)."""
     try:
@@ -120,7 +139,7 @@ class MarketBriefDatabase:
     """Thread-safe SQLite database manager supporting ACID transactions and atomic lease locks."""
 
     def __init__(self, db_path: str = "alerts.sqlite3", env_path: Path | None = None):
-        self.db_path = str(db_path)
+        self.db_path = resolve_dr_data_path(db_path)
         self.env_path = env_path
         self._memory_connection: sqlite3.Connection | None = None
         if self.db_path.strip() == ":memory:" or self.db_path.strip().startswith("file::memory:"):

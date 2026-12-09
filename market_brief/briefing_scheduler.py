@@ -31,6 +31,46 @@ from market_brief.subscription_engine import SubscriptionEngine
 logger = logging.getLogger("briefing_scheduler")
 KST = ZoneInfo("Asia/Seoul")
 
+# ---------------------------------------------------------------------------
+# [DR] Scheduler ownership (mutual exclusion between the internal daemon and external cron / DR supervisor)
+# ---------------------------------------------------------------------------
+DR_SCHEDULER_MODE_ENV_VAR = "DR_SCHEDULER_MODE"
+SCHEDULER_MODE_INTERNAL = "internal"
+SCHEDULER_MODE_EXTERNAL = "external"
+SCHEDULER_MODE_DISABLED = "disabled"
+VALID_SCHEDULER_MODES = (SCHEDULER_MODE_INTERNAL, SCHEDULER_MODE_EXTERNAL, SCHEDULER_MODE_DISABLED)
+
+
+def resolve_scheduler_mode(environ: Optional[Dict[str, str]] = None) -> str:
+    """Returns ``internal`` (default when unset/blank), ``external`` or ``disabled``.
+
+    Any other non-empty value raises ``ValueError`` (fail-closed: never guess who owns the schedule).
+    """
+    env = os.environ if environ is None else environ
+    raw = str(env.get(DR_SCHEDULER_MODE_ENV_VAR, "") or "").strip().lower()
+    if not raw:
+        return SCHEDULER_MODE_INTERNAL
+    if raw not in VALID_SCHEDULER_MODES:
+        raise ValueError(
+            f"Invalid {DR_SCHEDULER_MODE_ENV_VAR}={raw!r}: expected one of {', '.join(VALID_SCHEDULER_MODES)}"
+        )
+    return raw
+
+
+def internal_scheduler_allowed(environ: Optional[Dict[str, str]] = None) -> bool:
+    return resolve_scheduler_mode(environ) == SCHEDULER_MODE_INTERNAL
+
+
+def external_scheduler_allowed(environ: Optional[Dict[str, str]] = None) -> bool:
+    return resolve_scheduler_mode(environ) == SCHEDULER_MODE_EXTERNAL
+
+
+def resolve_data_dir(root_dir: Path, environ: Optional[Dict[str, str]] = None) -> Path:
+    """[DR] Mutable data base dir: ``DR_DATA_DIR`` when set, otherwise ``root_dir`` (legacy)."""
+    env = os.environ if environ is None else environ
+    raw = str(env.get("DR_DATA_DIR", "") or "").strip()
+    return Path(raw).expanduser() if raw else Path(root_dir)
+
 
 class MarketBriefingDeliverer:
     """Production deliverer: fetches live quotes, renders reports, and dispatches via Telegram."""
@@ -64,7 +104,7 @@ class MarketBriefingDeliverer:
         from market_brief.report_engine import BriefingBuilder, collect_briefing_extras
         from market_brief.channels.telegram import TelegramChannel
         from market_brief.channels.telegram_limiter import SafeTelegramDispatcher, TelegramRateLimiter
-        from market_brief.web_report import HTMLReportRenderer, generate_signed_report_url
+        from market_brief.web_report import HTMLReportRenderer, generate_signed_report_url, resolve_reports_dir
 
         # 1. Quotes
         fixture_p = FixtureProvider(str(self.root_dir / "fixtures/market_snapshot.json"))
@@ -96,7 +136,7 @@ class MarketBriefingDeliverer:
         )
 
         # 4. Render HTML Report
-        report_dir = self.root_dir / "reports"
+        report_dir = resolve_reports_dir(self.root_dir)  # [DR] REPORTS_DIR / DR_DATA_DIR aware
         report_dir.mkdir(parents=True, exist_ok=True)
         report_path = report_dir / f"{report_id}.html"
         renderer = HTMLReportRenderer()
@@ -170,7 +210,8 @@ class InternalBriefingScheduler:
             root_dir, get_report_base_url, calendar=self.calendar
         )
         self.poll_interval = poll_interval
-        self.alert_store = AlertStore(root_dir / "alerts.sqlite3")
+        self.data_dir = resolve_data_dir(root_dir)  # [DR] DR_DATA_DIR isolation (== root_dir when unset)
+        self.alert_store = AlertStore(self.data_dir / "alerts.sqlite3")
 
         self.runner_id = f"oracle_scheduler_{os.getpid()}_{uuid.uuid4().hex[:8]}"
         self._running = False
@@ -444,6 +485,7 @@ class InternalBriefingScheduler:
         from market_brief.channels.telegram import TelegramChannel
         from market_brief.gateway import DeliveryGateway
         from market_brief.market_data import CompositeMarketDataProvider, FixtureProvider, NaverFinanceProvider, QuoteStore
+        from market_brief.web_report import resolve_reports_dir
 
         provider = CompositeMarketDataProvider(
             NaverFinanceProvider(), FixtureProvider(str(self.root_dir / "fixtures/market_snapshot.json"))
@@ -460,10 +502,10 @@ class InternalBriefingScheduler:
         return MarketBriefingPipeline(
             provider=provider,
             gateway=gateway,
-            quote_store=QuoteStore(str(self.root_dir / "quotes.sqlite3")),
+            quote_store=QuoteStore(str(self.data_dir / "quotes.sqlite3")),
             alert_store=self.alert_store,
             calendar=self.calendar,
-            report_dir=self.root_dir / "reports",
+            report_dir=resolve_reports_dir(self.root_dir),
             base_report_url=self.get_report_base_url(),
         )
 

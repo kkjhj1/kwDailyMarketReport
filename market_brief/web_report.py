@@ -33,6 +33,20 @@ def resolve_latest_brief_report_url(
     return f"{trimmed}/reports/latest.html"
 
 
+def resolve_reports_dir(root_dir: Path | str) -> Path:
+    """[DR] Report output/serving dir: ``REPORTS_DIR`` > ``<DR_DATA_DIR>/reports`` > ``<root_dir>/reports``.
+
+    With neither env var set this is exactly the legacy ``<root>/reports`` (production default).
+    """
+    explicit = os.environ.get("REPORTS_DIR", "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    data_dir = os.environ.get("DR_DATA_DIR", "").strip()
+    if data_dir:
+        return Path(data_dir).expanduser() / "reports"
+    return Path(root_dir) / "reports"
+
+
 def verify_signed_report_token(report_id: str, sig: str, secret_key: str) -> bool:
     expected = hmac.new(secret_key.encode("utf-8"), report_id.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
     return hmac.compare_digest(expected, sig or "")

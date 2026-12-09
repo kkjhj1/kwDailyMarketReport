@@ -48,6 +48,19 @@ WEEKDAY_LABELS_KO = ("일", "월", "화", "수", "목", "금", "토")  # cron 0=
 WEEKDAYS_MON_FRI = [1, 2, 3, 4, 5]
 URGENT_INTERNAL_CLOSE_MIN = 15 * 60 + 30
 
+# [DR] Structured TaskSpec execution metadata
+DELIVERY_MODES = ("collect", "regular", "urgent", "manual")
+INTERNAL_MANAGED_BOT_IDS = frozenset({"brief_bot"})
+MANUAL_ONLY = "MANUAL_ONLY"
+ON_TIME_WINDOW_MIN = 15
+_DB_ALERTS = "ALERTS_DB_PATH=alerts.sqlite3"
+_DB_QUOTES = "QUOTES_DB_PATH=quotes.sqlite3"
+_DB_ADMISSION = "ADMISSION_DB_PATH=alerts.sqlite3"
+_DB_CHUNGYAK = "CHUNGYAK_DB_PATH=chungyak_brief.sqlite3"
+_DB_KIDS = "KIDS_DB_PATH=kids_compass.sqlite3"
+_DB_SILVER = "SILVER_DB_PATH=silver_care.sqlite3"
+_DB_YOLO = "YOLO_DB_PATH=yolo_brief.sqlite3"
+
 
 # =========================================================================
 # Task Catalog (strict allowlist)
@@ -73,6 +86,23 @@ class TaskSpec:
     reject_hours: frozenset[int] = frozenset()
     warn_hours: frozenset[int] = frozenset()
     internal_scheduler_note: str = ""
+    # [DR] Structured execution spec (zero shell parsing). ``argv`` / ``dry_run_argv`` are
+    # ``(<runner>.py, *args)`` relative to the repo root and are run with ``sys.executable``.
+    argv: tuple[str, ...] = ()
+    dry_run_argv: tuple[str, ...] = ()
+    # Non-sending prerequisite steps run before ``argv``/``dry_run_argv`` (e.g. collect before dispatch).
+    pre_argv: tuple[tuple[str, ...], ...] = ()
+    # ``ENV_VAR=<db filename>`` pairs resolved inside ``DR_DATA_DIR`` for the child process.
+    db_bindings: tuple[str, ...] = ()
+    # Explicit on-time start window ``(start_min, end_min)`` (KST minutes since midnight, half-open).
+    kst_window: tuple[int, int] | None = None
+    # collect (no Telegram) | regular (scheduled send) | urgent (intraday watch) | manual (never auto-run)
+    delivery_mode: str = "regular"
+
+    @property
+    def internal_managed(self) -> bool:
+        """Tasks also owned by the in-process ``InternalBriefingScheduler`` (brief_bot)."""
+        return self.bot_id in INTERNAL_MANAGED_BOT_IDS
 
     def to_public(self) -> dict[str, Any]:
         return {
@@ -112,6 +142,9 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         warn_daily_runs=6,
         reject_hours=frozenset({23, 0, 1, 2, 3, 4, 5, 6}),
         warn_hours=frozenset({22}),
+        argv=("travel_bot_runner.py", "--check-watches", "--live-naver"),
+        dry_run_argv=("travel_bot_runner.py", "--check-watches", "--dry-run"),
+        db_bindings=(_DB_ALERTS,),
     ),
     "travel_weekly": TaskSpec(
         task_id="travel_weekly",
@@ -122,6 +155,9 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         default_times=("12:00",),
         days_mode="CUSTOM",
         weekdays=(2, 4),
+        argv=("travel_bot_runner.py", "--live-naver", "--send-brief"),
+        dry_run_argv=("travel_bot_runner.py", "--send-brief", "--dry-run"),
+        db_bindings=(_DB_ALERTS,),
     ),
     "admission_collect": TaskSpec(
         task_id="admission_collect",
@@ -131,6 +167,10 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         priority=3,
         default_times=("08:30",),
         days_mode="DAILY",
+        argv=("admission_bot_runner.py", "--collect"),
+        dry_run_argv=("admission_bot_runner.py", "--collect"),
+        db_bindings=(_DB_ADMISSION, _DB_ALERTS),
+        delivery_mode="collect",
     ),
     "admission_weekly": TaskSpec(
         task_id="admission_weekly",
@@ -141,6 +181,10 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         default_times=("20:00",),
         days_mode="CUSTOM",
         weekdays=(0,),
+        pre_argv=(("admission_bot_runner.py", "--collect"),),
+        argv=("admission_bot_runner.py", "--dispatch-personalized", "--stream", "weekly", "--confirm-live"),
+        dry_run_argv=("admission_bot_runner.py", "--dispatch-personalized", "--stream", "weekly", "--dry-run"),
+        db_bindings=(_DB_ADMISSION, _DB_ALERTS),
     ),
     "admission_policy": TaskSpec(
         task_id="admission_policy",
@@ -150,6 +194,10 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         priority=4,
         default_times=("12:00",),
         days_mode="DAILY",
+        pre_argv=(("admission_bot_runner.py", "--collect"),),
+        argv=("admission_bot_runner.py", "--dispatch-personalized", "--stream", "policy", "--confirm-live"),
+        dry_run_argv=("admission_bot_runner.py", "--dispatch-personalized", "--stream", "policy", "--dry-run"),
+        db_bindings=(_DB_ADMISSION, _DB_ALERTS),
     ),
     "kids_milestone": TaskSpec(
         task_id="kids_milestone",
@@ -160,6 +208,9 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         default_times=("09:30",),
         days_mode="CUSTOM",
         weekdays=(2,),
+        argv=("kids_bot_runner.py", "--dispatch-milestone", "--confirm-live"),
+        dry_run_argv=("kids_bot_runner.py", "--dispatch-milestone", "--dry-run"),
+        db_bindings=(_DB_KIDS, _DB_ALERTS),
     ),
     "kids_weekend": TaskSpec(
         task_id="kids_weekend",
@@ -170,6 +221,9 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         default_times=("17:00",),
         days_mode="CUSTOM",
         weekdays=(4,),
+        argv=("kids_bot_runner.py", "--dispatch-weekend", "--confirm-live"),
+        dry_run_argv=("kids_bot_runner.py", "--dispatch-weekend", "--dry-run"),
+        db_bindings=(_DB_KIDS, _DB_ALERTS),
     ),
     "kids_dday": TaskSpec(
         task_id="kids_dday",
@@ -180,6 +234,9 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         default_times=("09:00",),
         days_mode="CUSTOM",
         weekdays=(1,),
+        argv=("kids_bot_runner.py", "--dispatch-dday", "--confirm-live"),
+        dry_run_argv=("kids_bot_runner.py", "--dispatch-dday", "--dry-run"),
+        db_bindings=(_DB_KIDS, _DB_ALERTS),
     ),
     "kids_collect": TaskSpec(
         task_id="kids_collect",
@@ -189,6 +246,10 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         priority=8,
         default_times=("06:30",),
         days_mode="DAILY",
+        argv=("kids_bot_runner.py", "--collect-openapi"),
+        dry_run_argv=("kids_bot_runner.py", "--collect-openapi"),
+        db_bindings=(_DB_KIDS, _DB_ALERTS),
+        delivery_mode="collect",
     ),
     "kids_dday_daily": TaskSpec(
         task_id="kids_dday_daily",
@@ -198,6 +259,9 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         priority=9,
         default_times=("08:30",),
         days_mode="DAILY",
+        argv=("kids_bot_runner.py", "--dispatch-dday-daily", "--confirm-live"),
+        dry_run_argv=("kids_bot_runner.py", "--dispatch-dday-daily", "--dry-run"),
+        db_bindings=(_DB_KIDS, _DB_ALERTS),
     ),
     "chungyak_collect": TaskSpec(
         task_id="chungyak_collect",
@@ -207,6 +271,10 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         priority=8,
         default_times=("07:50",),
         days_mode="DAILY",
+        argv=("chungyak_bot_runner.py", "--collect"),
+        dry_run_argv=("chungyak_bot_runner.py", "--collect"),
+        db_bindings=(_DB_CHUNGYAK, _DB_ALERTS),
+        delivery_mode="collect",
     ),
     "chungyak_dispatch": TaskSpec(
         task_id="chungyak_dispatch",
@@ -216,6 +284,10 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         priority=9,
         default_times=("08:05",),
         days_mode="DAILY",
+        argv=("chungyak_bot_runner.py", "--dispatch", "--confirm-live", "--trigger", "CRON_TICK"),
+        dry_run_argv=("chungyak_bot_runner.py", "--dispatch", "--dry-run", "--trigger", "CRON_TICK"),
+        db_bindings=(_DB_CHUNGYAK, _DB_ALERTS),
+        kst_window=(8 * 60, 8 * 60 + 15),
     ),
     "silver_weekly": TaskSpec(
         task_id="silver_weekly",
@@ -226,6 +298,9 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         default_times=("18:00",),
         days_mode="CUSTOM",
         weekdays=(5,),
+        argv=("silver_bot_runner.py", "--dispatch-weekly"),
+        dry_run_argv=("silver_bot_runner.py", "--dispatch-weekly", "--dry-run"),
+        db_bindings=(_DB_SILVER, _DB_ALERTS),
     ),
     "yolo_weekly": TaskSpec(
         task_id="yolo_weekly",
@@ -236,6 +311,9 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         default_times=("12:00",),
         days_mode="CUSTOM",
         weekdays=(5,),
+        argv=("yolo_bot_runner.py", "--dispatch-weekly"),
+        dry_run_argv=("yolo_bot_runner.py", "--dispatch-weekly", "--dry-run"),
+        db_bindings=(_DB_YOLO, _DB_ALERTS),
     ),
     "market_auto": TaskSpec(
         task_id="market_auto",
@@ -249,6 +327,9 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         days_mode="WEEKDAYS",
         weekdays=tuple(WEEKDAYS_MON_FRI),
         internal_scheduler_note="내부 데몬: 평일 07:50~08:05 모닝 / 15:40~15:55 마감 시작 윈도우",
+        argv=("telegram_bot_runner.py", "--auto-schedule", "--live-naver"),
+        dry_run_argv=("telegram_bot_runner.py", "--demo"),
+        db_bindings=(_DB_ALERTS, _DB_QUOTES),
     ),
     "market_check_urgent": TaskSpec(
         task_id="market_check_urgent",
@@ -262,6 +343,11 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         weekdays=tuple(WEEKDAYS_MON_FRI),
         raw_cron_expr="7,22,37,52 9-15 * * 1-5",
         internal_scheduler_note="내부 데몬: 평일 09:00~15:30 15분 주기 감시",
+        argv=("telegram_bot_runner.py", "--check-urgent", "--live-naver"),
+        dry_run_argv=("telegram_bot_runner.py", "--demo"),
+        db_bindings=(_DB_ALERTS, _DB_QUOTES),
+        kst_window=(9 * 60, 15 * 60 + 30),
+        delivery_mode="urgent",
     ),
     "silver_collect": TaskSpec(
         task_id="silver_collect",
@@ -272,6 +358,10 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         default_times=("06:10",),
         days_mode="DAILY",
         max_daily_runs=4,
+        argv=("silver_bot_runner.py", "--collect-gov24"),
+        dry_run_argv=("silver_bot_runner.py", "--collect-gov24"),
+        db_bindings=(_DB_SILVER, _DB_ALERTS),
+        delivery_mode="collect",
     ),
     "silver_smart_dispatch": TaskSpec(
         task_id="silver_smart_dispatch",
@@ -283,6 +373,10 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         default_times=("07:55",),
         days_mode="DAILY",
         max_daily_runs=1,
+        argv=("silver_bot_runner.py", "--dispatch-smart", "--confirm-live"),
+        dry_run_argv=("silver_bot_runner.py", "--dispatch-smart", "--dry-run"),
+        db_bindings=(_DB_SILVER, _DB_ALERTS),
+        kst_window=(7 * 60 + 50, 8 * 60 + 5),
     ),
     "chungyak_watch_collect": TaskSpec(
         task_id="chungyak_watch_collect",
@@ -293,6 +387,10 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         default_times=("07:35",),
         days_mode="DAILY",
         max_daily_runs=4,
+        argv=("chungyak_bot_runner.py", "--watch-collect", "--trigger", "CRON_TICK"),
+        dry_run_argv=("chungyak_bot_runner.py", "--watch-collect", "--trigger", "CRON_TICK"),
+        db_bindings=(_DB_CHUNGYAK, _DB_ALERTS),
+        delivery_mode="collect",
     ),
     "chungyak_watch_dispatch": TaskSpec(
         task_id="chungyak_watch_dispatch",
@@ -304,8 +402,97 @@ TASK_CATALOG: dict[str, TaskSpec] = {
         default_times=("08:05",),
         days_mode="DAILY",
         max_daily_runs=1,
+        argv=("chungyak_bot_runner.py", "--watch-dispatch", "--confirm-live", "--trigger", "CRON_TICK"),
+        dry_run_argv=("chungyak_bot_runner.py", "--watch-dispatch", "--dry-run", "--trigger", "CRON_TICK"),
+        db_bindings=(_DB_CHUNGYAK, _DB_ALERTS),
+        kst_window=(8 * 60, 8 * 60 + 15),
+    ),
+    # --- run_cron.sh manual cases (MANUAL_ONLY: never shown as editable, never auto-run by DR loop) ---
+    "market_morning": TaskSpec(
+        task_id="market_morning",
+        bot_id="brief_bot",
+        label="시황 모닝 브리핑 수동 발송",
+        description="run_cron.sh 수동 작업: 모닝 브리핑을 즉시 발송합니다 (정기 실행은 market_auto/내부 데몬).",
+        editable=False,
+        control_mode=MANUAL_ONLY,
+        priority=90,
+        days_mode="WEEKDAYS",
+        weekdays=tuple(WEEKDAYS_MON_FRI),
+        argv=("telegram_bot_runner.py", "--send-now", "morning", "--live-naver"),
+        dry_run_argv=("telegram_bot_runner.py", "--demo"),
+        db_bindings=(_DB_ALERTS, _DB_QUOTES),
+        kst_window=(7 * 60 + 50, 8 * 60 + 5),
+        delivery_mode="manual",
+    ),
+    "market_closing": TaskSpec(
+        task_id="market_closing",
+        bot_id="brief_bot",
+        label="시황 마감 브리핑 수동 발송",
+        description="run_cron.sh 수동 작업: 마감 브리핑을 즉시 발송합니다 (정기 실행은 market_auto/내부 데몬).",
+        editable=False,
+        control_mode=MANUAL_ONLY,
+        priority=91,
+        days_mode="WEEKDAYS",
+        weekdays=tuple(WEEKDAYS_MON_FRI),
+        argv=("telegram_bot_runner.py", "--send-now", "closing", "--live-naver"),
+        dry_run_argv=("telegram_bot_runner.py", "--demo"),
+        db_bindings=(_DB_ALERTS, _DB_QUOTES),
+        kst_window=(15 * 60 + 40, 15 * 60 + 55),
+        delivery_mode="manual",
+    ),
+    "admission_dday": TaskSpec(
+        task_id="admission_dday",
+        bot_id="admission_bot",
+        label="입시 D-Day 맞춤 알림 수동 발송",
+        description="run_cron.sh 수동 작업: 입시 D-Day 맞춤 스트림을 발송합니다.",
+        editable=False,
+        control_mode=MANUAL_ONLY,
+        priority=92,
+        argv=("admission_bot_runner.py", "--dispatch-personalized", "--stream", "dday", "--confirm-live"),
+        dry_run_argv=("admission_bot_runner.py", "--dispatch-personalized", "--stream", "dday", "--dry-run"),
+        db_bindings=(_DB_ADMISSION, _DB_ALERTS),
+        delivery_mode="manual",
     ),
 }
+
+
+def validate_task_catalog(catalog: dict[str, TaskSpec] | None = None) -> list[str]:
+    """[DR] Static safety contract for structured TaskSpecs. Returns a list of violations (empty == OK)."""
+    errors: list[str] = []
+    for task_id, spec in (TASK_CATALOG if catalog is None else catalog).items():
+        if spec.task_id != task_id:
+            errors.append(f"{task_id}: task_id mismatch ({spec.task_id})")
+        if spec.delivery_mode not in DELIVERY_MODES:
+            errors.append(f"{task_id}: invalid delivery_mode {spec.delivery_mode!r}")
+        if not spec.argv or not spec.dry_run_argv:
+            errors.append(f"{task_id}: argv/dry_run_argv missing")
+            continue
+        for argv in (spec.argv, spec.dry_run_argv, *spec.pre_argv):
+            if not argv or not re.fullmatch(r"[A-Za-z0-9_]+\.py", argv[0]):
+                errors.append(f"{task_id}: argv[0] must be a repo-root runner script: {argv[:1]}")
+            if any(any(ch in _UNSAFE_PATH_CHARS for ch in a) for a in argv):
+                errors.append(f"{task_id}: unsafe characters in argv {argv}")
+        if "--confirm-live" in spec.dry_run_argv or any("--confirm-live" in a for a in spec.pre_argv):
+            errors.append(f"{task_id}: dry_run_argv/pre_argv must never contain --confirm-live")
+        if spec.delivery_mode != "collect" and not ({"--dry-run", "--demo"} & set(spec.dry_run_argv)):
+            errors.append(f"{task_id}: sending task dry_run_argv needs --dry-run or --demo")
+        for binding in spec.db_bindings:
+            env, _, fname = binding.partition("=")
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]*", env) or not re.fullmatch(r"[A-Za-z0-9_.]+\.sqlite3", fname):
+                errors.append(f"{task_id}: bad db_binding {binding!r}")
+        if spec.kst_window is not None:
+            lo, hi = spec.kst_window
+            if not (0 <= lo < hi <= 24 * 60):
+                errors.append(f"{task_id}: bad kst_window {spec.kst_window}")
+    return errors
+
+
+def task_kst_windows(spec: TaskSpec) -> list[tuple[int, int]]:
+    """[DR] On-time start windows (KST minutes, half-open). Explicit ``kst_window`` wins; otherwise every
+    ``default_times`` slot opens a ``ON_TIME_WINDOW_MIN`` window. ``[]`` == no automatic slot."""
+    if spec.kst_window is not None:
+        return [spec.kst_window]
+    return [(_minutes(t), _minutes(t) + ON_TIME_WINDOW_MIN) for t in spec.default_times]
 
 
 def command_for(task_id: str, app_dir: str) -> str:
@@ -1032,6 +1219,7 @@ class ScheduleManager:
         tasks = [
             self._task_view(task_id, configs[task_id], live, now)
             for task_id in sorted(TASK_CATALOG, key=lambda t: TASK_CATALOG[t].priority)
+            if TASK_CATALOG[task_id].control_mode != MANUAL_ONLY  # DR/manual-only: not an admin schedule
         ]
         return {
             "driver_available": crontab_status == "OK",

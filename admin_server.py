@@ -38,7 +38,12 @@ from market_brief.market_data import CompositeMarketDataProvider, FixtureProvide
 from market_brief.market_data.naver_provider import fetch_naver_market_news
 from market_brief.multi_bot_manager import DynamicBotManager, MultiBotInteractionRouter, TelegramBotTransport
 from market_brief.pipeline import MarketBriefingPipeline, DEFAULT_SYMBOLS
-from market_brief.briefing_scheduler import InternalBriefingScheduler
+from market_brief.briefing_scheduler import (
+    SCHEDULER_MODE_INTERNAL,
+    InternalBriefingScheduler,
+    resolve_scheduler_mode,
+)
+from market_brief.web_report import resolve_reports_dir
 from market_brief.ops_watchdog import AdminTelegramNotifier, OpsWatchdog, OpsWatchdogRunner
 from market_brief.schedule_manager import (
     STATUS_HTTP as SCHEDULE_STATUS_HTTP,
@@ -46,7 +51,7 @@ from market_brief.schedule_manager import (
     ScheduleManager,
     UnavailableCrontabDriver,
 )
-from market_brief.storage.db import DEFAULT_THRESHOLDS, MarketBriefDatabase
+from market_brief.storage.db import DEFAULT_THRESHOLDS, MarketBriefDatabase, resolve_dr_data_path
 from market_brief.storage.models import JobFinalStatus, Recipient
 from market_brief.bot_visibility import is_public_bot_id, is_wip_bot_id
 from market_brief.name_resolution import is_placeholder_name, resolve_telegram_display_name
@@ -525,6 +530,10 @@ def create_admin_app(
     crontab_driver: Any | None = None,
 ) -> FastAPI:
     env_file = env_path or (ROOT / ".env")
+    # [DR] Fail-closed scheduler ownership: invalid DR_SCHEDULER_MODE raises before anything starts.
+    scheduler_mode = resolve_scheduler_mode()
+    run_internal_scheduler = enable_bot_workers and scheduler_mode == SCHEDULER_MODE_INTERNAL
+    db_path = resolve_dr_data_path(db_path)  # [DR] bare default -> DR_DATA_DIR (unchanged when unset)
     db = MarketBriefDatabase(db_path=db_path, env_path=env_file)
     if crontab_driver is None:
         # [VERIFY-02] Real OS crontab only on the Linux service host, never under pytest / Windows dev.
@@ -542,7 +551,10 @@ def create_admin_app(
     async def lifespan(_app: FastAPI):
         if enable_bot_workers:
             await bot_manager.start()
-            await briefing_scheduler.start()
+            if run_internal_scheduler and briefing_scheduler is not None:
+                await briefing_scheduler.start()
+            else:
+                print(f"⏸️ [DR_SCHEDULER_MODE={scheduler_mode}] 내부 브리핑 스케줄러를 시작하지 않습니다.")
             if OpsWatchdogRunner.is_enabled():
                 await ops_watchdog_runner.start()
         try:
@@ -550,7 +562,8 @@ def create_admin_app(
         finally:
             if enable_bot_workers:
                 await ops_watchdog_runner.stop()
-                await briefing_scheduler.stop()
+                if briefing_scheduler is not None:
+                    await briefing_scheduler.stop()
                 await bot_manager.stop()
 
     app = FastAPI(title="Multi-Bot Subscription & Market Brief Admin Console", version="2.0.0", lifespan=lifespan)
@@ -584,7 +597,7 @@ def create_admin_app(
         allow_headers=["*"],
     )
 
-    reports_dir = ROOT / "reports"
+    reports_dir = resolve_reports_dir(ROOT)  # [DR] REPORTS_DIR > DR_DATA_DIR/reports > ROOT/reports
     reports_dir.mkdir(parents=True, exist_ok=True)
     app.mount("/reports", StaticFiles(directory=str(reports_dir)), name="reports")
 
@@ -627,14 +640,30 @@ def create_admin_app(
                     configured = line.split("=", 1)[1].strip().strip('"').strip("'")
         return configured or "http://161.33.196.211:8002"
 
-    briefing_scheduler = InternalBriefingScheduler(
-        db=db,
-        sub_engine=sub_engine,
-        root_dir=ROOT,
-        get_bot_token=get_bot_token,
-        get_report_base_url=get_report_base_url,
-    )
+    # [DR] external/disabled: the internal daemon is never created, so it can never start or send.
+    briefing_scheduler: InternalBriefingScheduler | None = None
+    if scheduler_mode == SCHEDULER_MODE_INTERNAL:
+        briefing_scheduler = InternalBriefingScheduler(
+            db=db,
+            sub_engine=sub_engine,
+            root_dir=ROOT,
+            get_bot_token=get_bot_token,
+            get_report_base_url=get_report_base_url,
+        )
     app.state.briefing_scheduler = briefing_scheduler
+    app.state.scheduler_mode = scheduler_mode
+
+    def _scheduler_status() -> dict[str, Any]:
+        if run_internal_scheduler and briefing_scheduler is not None:
+            return briefing_scheduler.get_status()
+        return {"is_running": False, "scheduler_mode": scheduler_mode}
+
+    if briefing_scheduler is not None:
+        scheduler_calendar = briefing_scheduler.calendar
+    else:
+        from market_brief.calendar_manager import MarketCalendar
+
+        scheduler_calendar = MarketCalendar()
 
     def get_watchdog_bot_token() -> str:
         """Admin alert token: TELEGRAM_BOT_TOKEN -> DB menu_bot -> DB brief_bot (single admin chat only)."""
@@ -650,8 +679,8 @@ def create_admin_app(
     ops_watchdog = OpsWatchdog(
         db,
         notifier=AdminTelegramNotifier(get_watchdog_bot_token),
-        calendar=briefing_scheduler.calendar,
-        scheduler_status_provider=(briefing_scheduler.get_status if enable_bot_workers else None),
+        calendar=scheduler_calendar,
+        scheduler_status_provider=(briefing_scheduler.get_status if run_internal_scheduler and briefing_scheduler else None),
         worker_status_provider=(bot_manager.get_worker_statuses if enable_bot_workers else None),
     )
     ops_watchdog_runner = OpsWatchdogRunner(ops_watchdog)
@@ -1431,7 +1460,7 @@ def create_admin_app(
             "active_recipients_count": len(active_recipients),
             "report_base_url": get_report_base_url(),
             "github_connected": bool(get_github_token()),
-            "briefing_scheduler": briefing_scheduler.get_status() if enable_bot_workers else {"is_running": False},
+            "briefing_scheduler": _scheduler_status() if enable_bot_workers else {"is_running": False},
             "active_market_watches_count": watch_stats["active_market_watches_count"],
             "recent_market_watch_deliveries_24h": watch_stats["recent_market_watch_deliveries_24h"],
         }
@@ -1800,7 +1829,7 @@ def create_admin_app(
             news=news,
         )
 
-        report_dir = ROOT / "reports"
+        report_dir = reports_dir
         report_dir.mkdir(parents=True, exist_ok=True)
         report_path = report_dir / f"{report_id}.html"
         renderer = HTMLReportRenderer()
@@ -2444,7 +2473,7 @@ def create_admin_app(
         Returns 200 OK if active workers are running, or 503 if bot workers have crashed."""
         worker_statuses = bot_manager.get_worker_statuses() if enable_bot_workers else {}
         failed_workers = [bid for bid, st in worker_statuses.items() if not st.get("worker_running")]
-        sched_status = briefing_scheduler.get_status() if enable_bot_workers else {"is_running": False}
+        sched_status = _scheduler_status() if enable_bot_workers else {"is_running": False}
         sched_crashed = bool(enable_bot_workers and sched_status.get("has_crashed"))
         status_code = 503 if (failed_workers or sched_crashed) and enable_bot_workers else 200
         return JSONResponse(
@@ -2538,7 +2567,7 @@ def _sync_latest_brief_report_on_startup() -> None:
     try:
         from market_brief.web_report import sync_latest_brief_report
 
-        synced = sync_latest_brief_report(ROOT / "reports")
+        synced = sync_latest_brief_report(resolve_reports_dir(ROOT))
         if synced is not None:
             print(f"🔄 [REPORT SYNC] latest.html refreshed from newest briefing report: {synced}")
     except Exception as exc:  # never block server startup

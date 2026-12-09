@@ -12,6 +12,26 @@ fi
 TASK="$1"
 LOG_FILE="$APP_DIR/logs/${TASK}_$(date +\%Y\%m\%d).log"
 
+# [DR] DR_SCHEDULER_MODE mutual exclusion (unset = legacy dual-path behaviour, unchanged).
+#   internal -> brief_bot tasks belong to the in-process daemon: refuse them here.
+#   external -> OS cron / DR supervisor owns every task.
+#   disabled -> nothing runs.   any other value -> fail-closed.
+DR_MODE="$(printf '%s' "${DR_SCHEDULER_MODE:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+if [ -n "$DR_MODE" ] && [ "$DR_MODE" != "internal" ] && [ "$DR_MODE" != "external" ] && [ "$DR_MODE" != "disabled" ]; then
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ABORT $TASK: invalid DR_SCHEDULER_MODE='$DR_SCHEDULER_MODE' (fail-closed)" >> "$LOG_FILE"
+    exit 2
+fi
+if [ "$DR_MODE" = "disabled" ]; then
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] SKIP $TASK: DR_SCHEDULER_MODE=disabled" >> "$LOG_FILE"
+    exit 0
+fi
+if [ "$DR_MODE" = "internal" ]; then
+    if [ "$TASK" = "market_auto" ] || [ "$TASK" = "market_morning" ] || [ "$TASK" = "market_closing" ] || [ "$TASK" = "market_check_urgent" ]; then
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] SKIP $TASK: DR_SCHEDULER_MODE=internal (internal daemon owns it)" >> "$LOG_FILE"
+        exit 0
+    fi
+fi
+
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] Starting task: $TASK" >> "$LOG_FILE"
 
 case "$TASK" in

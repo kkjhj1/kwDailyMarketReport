@@ -1069,6 +1069,18 @@ def main():
 
     args = parser.parse_args()
 
+    # [DR] DR_DATA_DIR isolation: default DB / report output resolve inside the DR stage (unset -> legacy).
+    dr_data_dir = os.environ.get("DR_DATA_DIR", "").strip()
+    if not args.db_path and dr_data_dir:
+        args.db_path = str(Path(dr_data_dir).expanduser() / "alerts.sqlite3")
+    brief_kwargs: dict = {}
+    if args.db_path:
+        brief_kwargs["db_path"] = args.db_path
+    if dr_data_dir and not args.demo:
+        from market_brief.web_report import resolve_reports_dir
+
+        brief_kwargs["output_dir"] = resolve_reports_dir(BASE_DIR) / "travel"
+
     recipients_list = [r.strip() for r in args.recipients.split(",") if r.strip()] if args.recipients else None
 
     if args.check_info:
@@ -1086,6 +1098,7 @@ def main():
             demo=args.demo,
             recipients_override=recipients_list,
             live_naver=args.live_naver,
+            **brief_kwargs,
         )
         print("Scheduler running. Press Ctrl+C to stop.")
         while True:
@@ -1098,6 +1111,7 @@ def main():
             demo=args.demo,
             recipients_override=recipients_list,
             live_naver=args.live_naver,
+            **brief_kwargs,
         )
 
 

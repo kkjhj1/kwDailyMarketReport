@@ -2210,6 +2210,42 @@ class MultiBotInteractionRouter:
         }
 
 
+DR_BOT_ALLOWLIST_ENV_VAR = "DR_BOT_ALLOWLIST"
+
+
+def parse_dr_bot_allowlist(raw: str | None) -> tuple[str, ...] | None:
+    """[DR] ``None`` -> start every active bot (unset / blank / ``*``); else ordered, de-duplicated bot_ids."""
+    text = str(raw or "").strip()
+    if not text or text == "*":
+        return None
+    out: list[str] = []
+    for part in text.split(","):
+        bid = part.strip()
+        if bid and bid not in out:
+            out.append(bid)
+    if not out or "*" in out:
+        return None
+    return tuple(out)
+
+
+def apply_dr_bot_allowlist(
+    desired: dict[str, str],
+    bots: list[dict[str, Any]],
+    raw_allowlist: str | None,
+) -> dict[str, str]:
+    """Filters ``desired`` (active bot_id -> token) by ``DR_BOT_ALLOWLIST``. Unknown/inactive ids are logged only."""
+    allow = parse_dr_bot_allowlist(raw_allowlist)
+    if allow is None:
+        return desired
+    known = {str(b.get("bot_id")) for b in bots}
+    for bid in allow:
+        if bid not in known:
+            logger.warning("[DR_BOT_ALLOWLIST] unknown bot_id ignored: %s", bid)
+        elif bid not in desired:
+            logger.warning("[DR_BOT_ALLOWLIST] inactive (or token-less) bot_id not started: %s", bid)
+    return {bid: tok for bid, tok in desired.items() if bid in allow}
+
+
 class DynamicBotManager:
     """Centralized Hot-Reloadable Asyncio Polling Manager for Menu & Info Bots."""
 
@@ -3514,6 +3550,8 @@ class DynamicBotManager:
             for b in bots
             if b["is_active"] and b.get("token") and b["token"].strip()
         }
+        # [DR] Optional allowlist (unset / "*" -> every active row, so newly added bots auto-start).
+        desired = apply_dr_bot_allowlist(desired, bots, os.environ.get(DR_BOT_ALLOWLIST_ENV_VAR, ""))
 
         # Stop removed, deactivated, or token-changed workers
         for bid in list(self._tasks.keys()):
