@@ -1,8 +1,10 @@
 """Deterministic metric builder + MCP/AI narrative engine with numeric hallucination guard."""
 from dataclasses import dataclass
 from decimal import Decimal
+import os
 import re
-from datetime import date
+import sys
+from datetime import date, datetime
 from typing import Callable
 from market_brief.core import AssetSummary, Briefing, InvestorTrend, LeadingSector
 from market_brief.market_data.models import Quote
@@ -110,6 +112,36 @@ def verify_numeric_fidelity(narrative: str, quotes: list[Quote]) -> bool:
         if m not in allowed_numbers:
             return False
     return True
+
+
+def brief_live_enabled() -> bool:
+    """SSOT for brief_bot interactive/preview live mode.
+
+    - In production: defaults to ON (`BRIEF_LIVE_ON_START` != `"0"`).
+    - Under pytest / unittest / TESTING=1: defaults to OFF unless `BRIEF_LIVE_ON_START=1` is explicitly set.
+    """
+    raw = os.environ.get("BRIEF_LIVE_ON_START")
+    if raw is not None:
+        return raw.strip() != "0"
+    if os.environ.get("PYTEST_CURRENT_TEST") is not None:
+        return False
+    if os.environ.get("TESTING", "").strip().lower() in {"1", "true", "yes"}:
+        return False
+    if "unittest" in sys.modules:
+        return False
+    return True
+
+
+def format_brief_as_of_label(quotes: list[Quote], now_kst: datetime) -> str:
+    """As-of label; when the latest quote trade date predates today (weekend/holiday), shows both dates."""
+    latest_trade_date = max(
+        (q.trade_date for q in quotes if getattr(q, "trade_date", None)),
+        default=None,
+    )
+    now_label = now_kst.strftime("%Y-%m-%d %H:%M")
+    if latest_trade_date is not None and latest_trade_date < now_kst.date():
+        return f"조회 {now_label} KST · 시세 기준일 {latest_trade_date.isoformat()}"
+    return f"{now_label} KST"
 
 
 def collect_briefing_extras(

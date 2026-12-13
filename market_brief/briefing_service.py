@@ -182,10 +182,14 @@ _BRIEFING_CACHE: Dict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]] = {}
 
 def _briefing_cache_key(bot_id: str, preset: Optional[str], db=None) -> Tuple[Any, ...]:
     """(bot_id, preset, live_mode, db identity): a live/fixture flip or another DB never shares a snapshot."""
-    live_mode = os.environ.get("PYTEST_CURRENT_TEST") is None and (
-        (bot_id == "brief_bot" and os.environ.get("BRIEF_LIVE_ON_START", "0") == "1")
-        or (bot_id == "travel_bot" and os.environ.get("TRAVEL_LIVE_NAVER", "1").strip() != "0")
-    )
+    if bot_id == "brief_bot":
+        from market_brief.report_engine import brief_live_enabled
+
+        live_mode = brief_live_enabled()
+    else:
+        live_mode = os.environ.get("PYTEST_CURRENT_TEST") is None and (
+            bot_id == "travel_bot" and os.environ.get("TRAVEL_LIVE_NAVER", "1").strip() != "0"
+        )
     db_key = str(getattr(getattr(db, "db", db), "db_path", "") or id(db) if db is not None else "")
     return (bot_id, (preset or "").strip(), bool(live_mode), db_key)
 
@@ -240,36 +244,51 @@ def _generate_bot_briefing_uncached(bot_id: str, preset: Optional[str] = None, d
 
         report_url = resolve_latest_brief_report_url(_get_env_val("REPORT_BASE_URL", "http://161.33.196.211:8002"))
         try:
-            from market_brief.market_data import CompositeMarketDataProvider, FixtureProvider, NaverFinanceProvider
-            from market_brief.market_data.naver_provider import NewsItem, fetch_naver_market_news
+            from market_brief import market_data as _md
+            from market_brief.market_data import naver_provider as _np
+            from market_brief.market_data.naver_provider import NewsItem
+            from market_brief.calendar_manager import MarketCalendar
             from market_brief.pipeline import DEFAULT_SYMBOLS
-            from market_brief.report_engine import BriefingBuilder
+            from market_brief import report_engine as _re
+            from market_brief.report_engine import BriefingBuilder, format_brief_as_of_label
             from market_brief.channels.telegram import format_telegram_html
 
-            fixture_prov = FixtureProvider(str(ROOT_DIR / "fixtures/market_snapshot.json"))
-            prov = CompositeMarketDataProvider(NaverFinanceProvider(), fixture_prov)
-            quotes = prov.fetch(DEFAULT_SYMBOLS)
-
+            use_live = _re.brief_live_enabled()
+            kind = preset_id if preset_id in ("morning", "closing", "urgent") else ("closing" if now_kst.hour >= 15 else "morning")
             news: List[NewsItem] = []
-            try:
-                news = fetch_naver_market_news(5)
-            except Exception as e:
-                logger.debug(f"Live naver news fetch skipped: {e}")
-            if not news:
+            extras: Dict[str, Any] = {}
+            if use_live:
+                # [DATA-01] live only: no silent FixtureProvider / fixtures/market_news.json fallback.
+                quotes = _md.NaverFinanceProvider().fetch(DEFAULT_SYMBOLS)
+                if not quotes:
+                    raise RuntimeError("실시간 시세를 불러오지 못했습니다.")
+                try:
+                    news = list(_np.fetch_naver_market_news(5) or [])
+                except Exception as e:
+                    logger.debug(f"Live naver news fetch skipped: {e}")
+                    news = []
+                try:
+                    extras = _re.collect_briefing_extras(kind, now_kst.date(), MarketCalendar())
+                except Exception as e:
+                    logger.debug(f"Live briefing extras skipped: {e}")
+                    extras = {}
+            else:
+                quotes = _md.FixtureProvider(str(ROOT_DIR / "fixtures/market_snapshot.json")).fetch(DEFAULT_SYMBOLS)
                 try:
                     raw_news = json.loads((ROOT_DIR / "fixtures/market_news.json").read_text(encoding="utf-8"))
                     news = [NewsItem(**item) for item in raw_news]
                 except Exception:
                     news = []
 
-            as_of_label = f"{now_kst.strftime('%Y-%m-%d %H:%M')} KST"
+            as_of_label = format_brief_as_of_label(quotes, now_kst)
             builder = BriefingBuilder()
             briefing = builder.build(
                 quotes,
-                kind=preset_id if preset_id in ("morning", "closing", "urgent") else "morning",
+                kind=kind,
                 as_of_label=as_of_label,
                 report_url=report_url,
                 news=news,
+                **extras,
             )
             content_html = format_telegram_html(briefing)
             kind_kr = {"morning": "모닝 시황", "closing": "마감 시황", "urgent": "긴급 변동성"}.get(briefing.kind, briefing.kind.upper())

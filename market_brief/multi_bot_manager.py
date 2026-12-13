@@ -1351,10 +1351,12 @@ class MultiBotInteractionRouter:
     @staticmethod
     def _briefing_live_mode(bot_id: str) -> bool:
         """Live/fixture data mode for the cache key (a mode flip never serves the other mode's snapshot)."""
+        if bot_id == "brief_bot":
+            from market_brief.report_engine import brief_live_enabled
+
+            return brief_live_enabled()
         if os.environ.get("PYTEST_CURRENT_TEST") is not None:
             return False
-        if bot_id == "brief_bot":
-            return os.environ.get("BRIEF_LIVE_ON_START", "0") == "1"
         if bot_id == "travel_bot":
             return os.environ.get("TRAVEL_LIVE_NAVER", "1").strip() != "0"
         return False
@@ -1419,37 +1421,52 @@ class MultiBotInteractionRouter:
             try:
                 from pathlib import Path
                 from zoneinfo import ZoneInfo
-                from market_brief.market_data import CompositeMarketDataProvider, FixtureProvider, NaverFinanceProvider
+                from market_brief import market_data as _md
+                from market_brief.market_data import naver_provider as _np
                 from market_brief.market_data.naver_provider import NewsItem
+                from market_brief.calendar_manager import MarketCalendar
                 from market_brief.pipeline import DEFAULT_SYMBOLS
-                from market_brief.report_engine import BriefingBuilder
+                from market_brief import report_engine as _re
+                from market_brief.report_engine import BriefingBuilder, format_brief_as_of_label
                 from market_brief.channels.telegram import format_telegram_html
 
                 root_dir = Path(__file__).resolve().parent.parent
-                fixture_prov = FixtureProvider(str(root_dir / "fixtures/market_snapshot.json"))
-                use_live = (
-                    os.environ.get("PYTEST_CURRENT_TEST") is None
-                    and os.environ.get("BRIEF_LIVE_ON_START", "0") == "1"
-                )
-                prov = CompositeMarketDataProvider(NaverFinanceProvider(), fixture_prov) if use_live else fixture_prov
-                quotes = prov.fetch(DEFAULT_SYMBOLS)
-
-                news: list[NewsItem] = []
-                try:
-                    raw_news = json.loads((root_dir / "fixtures/market_news.json").read_text(encoding="utf-8"))
-                    news = [NewsItem(**item) for item in raw_news[:5]]
-                except Exception:
-                    news = []
-
+                use_live = self._briefing_live_mode("brief_bot")
                 now_kst = datetime.now(ZoneInfo("Asia/Seoul"))
                 kind = "closing" if now_kst.hour >= 15 else "morning"
-                as_of_label = f"{now_kst.strftime('%Y-%m-%d %H:%M')} KST"
+                news: list[NewsItem] = []
+                extras: dict[str, Any] = {}
+                if use_live:
+                    # [DATA-01] live only: no silent FixtureProvider / fixtures/market_news.json fallback.
+                    quotes = _md.NaverFinanceProvider().fetch(DEFAULT_SYMBOLS)
+                    if not quotes:
+                        raise RuntimeError("실시간 시세를 불러오지 못했습니다.")
+                    try:
+                        news = list(_np.fetch_naver_market_news(5) or [])
+                    except Exception as news_exc:
+                        logger.debug("brief_bot live news fetch skipped: %s", news_exc)
+                        news = []
+                    try:
+                        extras = _re.collect_briefing_extras(kind, now_kst.date(), MarketCalendar())
+                    except Exception as extras_exc:
+                        logger.debug("brief_bot live extras skipped: %s", extras_exc)
+                        extras = {}
+                else:
+                    quotes = _md.FixtureProvider(str(root_dir / "fixtures/market_snapshot.json")).fetch(DEFAULT_SYMBOLS)
+                    try:
+                        raw_news = json.loads((root_dir / "fixtures/market_news.json").read_text(encoding="utf-8"))
+                        news = [NewsItem(**item) for item in raw_news[:5]]
+                    except Exception:
+                        news = []
+
+                as_of_label = format_brief_as_of_label(quotes, now_kst)
                 briefing = BriefingBuilder().build(
                     quotes,
                     kind=kind,
                     as_of_label=as_of_label,
                     report_url=report_url,
                     news=news,
+                    **extras,
                 )
                 body_html = format_telegram_html(briefing)
                 header_banner = "📢 <b>[직전 발송 최신 시황 브리핑]</b>\n──────────────\n"

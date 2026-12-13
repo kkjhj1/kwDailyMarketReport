@@ -549,5 +549,156 @@ class ContentAndCalendarTests(unittest.TestCase):
         self.assertLessEqual(len(rendered), 3500)
 
 
+def _live_quote(symbol="KOSPI", value="2701.23", prev="2690.00", trade=date(2026, 12, 11)):
+    from market_brief.market_data.models import Quote
+
+    return Quote(
+        symbol=symbol,
+        asset_class="KR_EQUITY",
+        market="KR",
+        session="REGULAR",
+        trade_date=trade,
+        as_of=datetime(trade.year, trade.month, trade.day, 15, 30, tzinfo=ZoneInfo("Asia/Seoul")),
+        value=Decimal(value),
+        previous_close=Decimal(prev),
+        unit="INDEX",
+        source="NAVER:TEST",
+        is_final=True,
+    )
+
+
+_EMPTY_EXTRAS = {"investor_trend": None, "leading_sectors": [], "economic_events": [], "session_notice": ""}
+
+
+class BriefLiveModeTests(unittest.TestCase):
+    """[DATA-01] brief_bot live views: SSOT live switch, no silent fixture fallback, accurate as-of label."""
+
+    def setUp(self):
+        from market_brief.briefing_service import clear_briefing_cache
+
+        clear_briefing_cache()
+
+    def _live_patches(self, provider_fetch):
+        from unittest.mock import MagicMock, patch
+
+        provider = MagicMock()
+        provider.return_value.fetch.side_effect = provider_fetch
+        return (
+            patch.dict("os.environ", {"BRIEF_LIVE_ON_START": "1"}),
+            patch("market_brief.market_data.NaverFinanceProvider", provider),
+            patch("market_brief.market_data.naver_provider.fetch_naver_market_news", MagicMock(return_value=[])),
+            patch("market_brief.report_engine.collect_briefing_extras", MagicMock(return_value=dict(_EMPTY_EXTRAS))),
+        )
+
+    def _router_and_bot(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from market_brief.multi_bot_manager import MultiBotInteractionRouter
+
+        router = MultiBotInteractionRouter(MagicMock())
+        bot = SimpleNamespace(bot_id="brief_bot", icon_emoji="📊", name="시황", description="d")
+        return router, bot
+
+    def test_brief_live_enabled_ssot(self):
+        import os
+        import sys
+        from unittest.mock import patch
+
+        from market_brief.report_engine import brief_live_enabled
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("BRIEF_LIVE_ON_START", None)
+            # Running under unittest/pytest -> offline by default.
+            self.assertFalse(brief_live_enabled())
+            os.environ["BRIEF_LIVE_ON_START"] = "1"
+            self.assertTrue(brief_live_enabled())
+            os.environ["BRIEF_LIVE_ON_START"] = "0"
+            self.assertFalse(brief_live_enabled())
+
+        with patch.dict(os.environ, {"TESTING": "1"}, clear=False):
+            os.environ.pop("BRIEF_LIVE_ON_START", None)
+            self.assertFalse(brief_live_enabled())
+
+        # Clean production environment -> live by default.
+        with patch.dict(os.environ, {}, clear=False), patch.dict(sys.modules, {}, clear=False):
+            for key in ("BRIEF_LIVE_ON_START", "PYTEST_CURRENT_TEST", "TESTING"):
+                os.environ.pop(key, None)
+            sys.modules.pop("unittest", None)
+            self.assertTrue(brief_live_enabled())
+        self.assertIn("unittest", sys.modules)
+
+    def test_format_brief_as_of_label_same_day_vs_prior_trade_date(self):
+        from market_brief.report_engine import format_brief_as_of_label
+
+        kst = ZoneInfo("Asia/Seoul")
+        same_day = datetime(2026, 12, 11, 10, 5, tzinfo=kst)
+        self.assertEqual(format_brief_as_of_label([_live_quote()], same_day), "2026-12-11 10:05 KST")
+        weekend = datetime(2026, 12, 13, 9, 30, tzinfo=kst)
+        self.assertEqual(
+            format_brief_as_of_label([_live_quote(), _live_quote("KOSDAQ", trade=date(2026, 12, 10))], weekend),
+            "조회 2026-12-13 09:30 KST · 시세 기준일 2026-12-11",
+        )
+        self.assertEqual(format_brief_as_of_label([], weekend), "2026-12-13 09:30 KST")
+
+    def test_live_service_and_router_use_naver_not_fixture(self):
+        from contextlib import ExitStack
+
+        from market_brief.briefing_service import generate_bot_briefing
+
+        with ExitStack() as stack:
+            for p in self._live_patches(lambda symbols: [_live_quote()]):
+                stack.enter_context(p)
+            result = generate_bot_briefing("brief_bot", preset="morning")
+            router, bot = self._router_and_bot()
+            routed = router._build_target_briefing(bot, refresh=True)
+
+        for blob in (result["title"] + result["content_html"], routed["html"]):
+            self.assertNotIn("3025.50", blob)
+            self.assertNotIn("3,025.50", blob)
+            self.assertNotIn("10/13", blob)
+            self.assertRegex(blob, r"2,?701\.23")
+        self.assertIn("시세 기준일 2026-12-11", result["title"])
+        self.assertLessEqual(telegram_visible_len(routed["html"]), 1800)
+        self.assertLessEqual(len(routed["html"]), 3500)
+
+    def test_live_empty_or_failing_provider_never_shows_fixture(self):
+        from contextlib import ExitStack
+
+        from market_brief.briefing_service import generate_bot_briefing
+
+        def _raise(symbols):
+            raise ConnectionError("naver down")
+
+        for fetch in (lambda symbols: [], _raise):
+            with self.subTest(fetch=fetch), ExitStack() as stack:
+                for p in self._live_patches(fetch):
+                    stack.enter_context(p)
+                result = generate_bot_briefing("brief_bot", preset="closing")
+                router, bot = self._router_and_bot()
+                routed = router._build_target_briefing(bot, refresh=True)
+
+            for blob in (result["title"] + result["content_html"], routed["html"]):
+                self.assertNotIn("3025.50", blob)
+                self.assertNotIn("3,025.50", blob)
+                self.assertNotIn("10/13", blob)
+            self.assertIn("데이터 수집 중 오류", result["content_html"])
+            self.assertLessEqual(telegram_visible_len(routed["html"]), 1800)
+            self.assertLessEqual(len(routed["html"]), 3500)
+
+    def test_offline_default_uses_fixture_without_network(self):
+        import os
+        from unittest.mock import MagicMock, patch
+
+        from market_brief.briefing_service import generate_bot_briefing
+
+        naver = MagicMock(side_effect=AssertionError("network provider must not be used offline"))
+        with patch.dict(os.environ, {}, clear=False), patch("market_brief.market_data.NaverFinanceProvider", naver):
+            os.environ.pop("BRIEF_LIVE_ON_START", None)
+            result = generate_bot_briefing("brief_bot", preset="morning")
+        naver.assert_not_called()
+        self.assertNotIn("데이터 수집 중 오류", result["content_html"])
+
+
 if __name__ == "__main__":
     unittest.main()
