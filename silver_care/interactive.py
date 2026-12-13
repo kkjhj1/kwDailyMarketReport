@@ -120,7 +120,7 @@ def _short(title: str, limit: int = 18) -> str:
 def build_main_menu_keyboard(
     parents: list[ParentProfile] = (), weekly_on: bool = False, ref_year: Optional[int] = None
 ) -> dict[str, Any]:
-    """[BOT-STD-02] 4-row Home: 연령대 1-클릭 2행 + [⚙️ 설정 | ❓ 도움말] + 통합 메뉴봇.
+    """[BOT-STD-02] 4-row Home: 연령대 1-클릭 2행 + [⚙️ 설정 | ❓ 도움말] + 통합 구독.
 
     ``SC:bm``(찜한 혜택)·``SC:wk``(주간 알림)는 설정 화면(``SC:set``)에서 계속 노출된다.
     ``parents``·``weekly_on``은 하위호환용 시그니처로 유지한다.

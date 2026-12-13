@@ -19,7 +19,7 @@ PUBLIC_BOT_IDS: frozenset[str] = frozenset(
 WIP_BOT_IDS: frozenset[str] = frozenset({"yolo_bot"})
 
 BOT_WIP_CODE = "BOT_WIP"
-BOT_WIP_MESSAGE = "🚧 현재 서비스 준비 중인 봇입니다."
+BOT_WIP_MESSAGE = "🚧 현재 서비스 준비 중입니다."
 
 
 def normalize_bot_id(bot_id: str) -> str:

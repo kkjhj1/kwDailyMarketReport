@@ -1159,7 +1159,7 @@ BRIEF_PORTAL_DEFAULT_HANDLE = "KwMenu_bot"
 
 
 def _brief_portal_row(menu_uname: str = "") -> list[list[dict[str, Any]]]:
-    """Standard `[🧭 통합 메뉴봇]` URL row (`NAV_PORTAL`, `?start=from_sub`); falls back to @KwMenu_bot."""
+    """Standard `[🧭 통합 구독]` URL row (`NAV_PORTAL`, `?start=from_sub`); falls back to @KwMenu_bot."""
     handle = (menu_uname or "").lstrip("@").strip() or BRIEF_PORTAL_DEFAULT_HANDLE
     return [[{"text": NAV_PORTAL, "url": f"https://t.me/{handle}?start=from_sub"}]]
 
@@ -1196,7 +1196,7 @@ def render_brief_home(
         return {"html": "\n".join(lines), "inline_keyboard": kb, "toast": "", "code": "BRIEF_HOME_GUEST"}
     lines = [
         f"✅ <b>[{label}] 구독 유지 중</b>",
-        "이미 정상적으로 구독 중인 정보봇입니다.",
+        "이미 정상적으로 구독 중인 서비스입니다.",
         TG_DIVIDER,
     ]
     if tier_line:
@@ -1264,7 +1264,7 @@ def render_brief_help(*, subscribed: bool, menu_uname: str = "") -> dict[str, An
         "⚙️ <code>/settings</code> — 정기·장중 알림 설정",
         "👋 <code>/stop</code> — 구독 해지",
         TG_DIVIDER,
-        "💬 <i>문의·등급 변경은 메뉴봇 고객센터에서 도와드립니다.</i>",
+        "💬 <i>문의·등급 변경은 구독 메뉴 고객센터에서 도와드립니다.</i>",
     ]
     kb: list[list[dict[str, Any]]] = []
     if not subscribed:

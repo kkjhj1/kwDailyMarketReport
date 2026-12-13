@@ -112,7 +112,7 @@ class BotServiceType(str, Enum):
             BotServiceType.TRAVEL: "✈️ 트래블 패스파인더",
             BotServiceType.SILVER: "👵 실버케어 부모님 복지",
             BotServiceType.KIDS: "🍼 키즈 나침반 (체험 & 응급육아)",
-            BotServiceType.YOLO: "🏄 욜로봇 (1인 라이프 큐레이션)",
+            BotServiceType.YOLO: "🏄 욜로 구독 (1인 라이프 큐레이션)",
             BotServiceType.CHUNGYAK: "🏠 아파트 청약 알림",
         }
         return titles.get(self, self.value)

@@ -63,7 +63,7 @@ class MultiBotSubscriptionPlatformTests(unittest.TestCase):
         # 2. Try entering travel_bot (/start) while subscribed to brief_bot -> BLOCKED!
         r2 = self.router.handle_interaction("travel_bot", uid, full_name="김화이트", text="/start")
         self.assertEqual(r2["result_code"], "QUOTA_EXCEEDED")
-        self.assertIn("구독 가능 봇 개수 초과", r2["reply_html"])
+        self.assertIn("구독 가능 서비스 개수 초과", r2["reply_html"])
         # Offers one-click swap inline button
         swap_callbacks = [
             btn["callback_data"]
@@ -302,7 +302,7 @@ class MultiBotSubscriptionPlatformTests(unittest.TestCase):
         self.assertIn("모닝", r_gen.json()["title"])
 
 
-LOCKED_ALERT = "🔒 현재 구독 중인 봇이 아닙니다. 메뉴봇에서 구독 후 이용해 주세요."
+LOCKED_ALERT = "🔒 현재 구독 중인 서비스가 아닙니다. 구독 메뉴에서 신청 후 이용해 주세요."
 DOMAIN_DISPATCHERS = (
     "_dispatch_travel_bot_update",
     "_dispatch_admission_bot_update",
@@ -398,7 +398,7 @@ class SubscriptionAccessGateTests(unittest.TestCase):
             self.assertTrue(self.calls[0][1].get("show_alert"))
         sends = [b for m, b in self.calls if m == "sendMessage"]
         self.assertEqual(len(sends), 1, methods)
-        self.assertIn("구독 중인 봇이 아닙니다", sends[0]["text"])
+        self.assertIn("구독 중인 서비스가 아닙니다", sends[0]["text"])
         kb = json.dumps(sends[0].get("reply_markup", {}), ensure_ascii=False)
         self.assertIn("https://t.me/KwMenu_bot", kb)
         self.assertIn(f"info:sub:{bot_id}", kb)
@@ -508,13 +508,13 @@ class SubscriptionAccessGateTests(unittest.TestCase):
         out = self.router.handle_interaction("brief_bot", uid, callback_data="gate:c:bf_rep")
         self.assertEqual(out["result_code"], "GATE_CANCEL")
         self.assertEqual(out.get("access"), "LOCKED")
-        self.assertIn("구독 중인 봇이 아닙니다", out["reply_html"])
+        self.assertIn("구독 중인 서비스가 아닙니다", out["reply_html"])
 
         mgr = self._manager_with_tripwires()
         self._run(mgr, "brief_bot", self._cb(uid, "gate:c:bf_rep"))
         edits = [b for m, b in self.calls if m == "editMessageText"]
         self.assertEqual(len(edits), 1)
-        self.assertIn("구독 중인 봇이 아닙니다", edits[0]["text"])
+        self.assertIn("구독 중인 서비스가 아닙니다", edits[0]["text"])
 
     def test_router_plain_text_and_preview_never_auto_subscribe(self):
         uid = "60007"

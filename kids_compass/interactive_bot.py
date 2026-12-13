@@ -129,7 +129,7 @@ QUICK_WEIGHTS_4_5M: tuple[int, ...] = (6, 7, 8, 9)
 AGE_FOR_6M_PLUS = 6   # quick-weight path assumes the youngest age allowed for all three products
 AGE_FOR_4_5M = 5      # NSAID blocked, acetaminophen calculated
 DDAY_WINDOW_DAYS = 14
-DISPATCH_WEATHER_SUMMARY = "날씨 미연동 · 비 오면 봇에서 ☔ 실내 추천을 눌러 주세요"
+DISPATCH_WEATHER_SUMMARY = "날씨 미연동 · 비 오면 키즈 구독에서 ☔ 실내 추천을 눌러 주세요"
 EXP_MODES = ("walk", "all")  # walk = 현장직행 (no booking needed), all = 예약 포함 전체
 PREG_MAX_DAYS_AHEAD = 300    # ~42주
 PREG_MAX_DAYS_OVERDUE = 14
@@ -266,7 +266,7 @@ PORTAL_MENU_URL = "https://t.me/KwMenu_bot?start=from_sub"
 
 
 def build_home_keyboard(children: Optional[list] = None, has_profile: bool = False) -> dict[str, Any]:
-    """Home = 핵심 6버튼(응급·나들이·설정·도움말) + 통합 메뉴봇.
+    """Home = 핵심 6버튼(응급·나들이·설정·도움말) + 통합 구독.
 
     미등록자는 등록 CTA, 다자녀는 아이 스위처가 맨 위에 붙는다. 보조 기능(집콕놀이·먹거리·임신·제보)은
     ``k:set`` 설정·더보기 화면으로 이동했다 (``k:hub:med`` 는 숨은 라우트로 계속 동작).
@@ -283,7 +283,7 @@ def build_home_keyboard(children: Optional[list] = None, has_profile: bool = Fal
         [tg_btn("🌡 열나요", cb("fvr")), tg_btn("🌙 달빛병원", cb("hsp"))],
         [tg_btn("🎈 주말 체험", cb("exp")), tg_btn("⏰ 예약 D-Day", cb("dday"))],
         [tg_btn("⚙️ 설정·더보기", cb("set")), tg_btn("❓ 도움말", cb("help"))],
-        [_url_btn("🧭 통합 메뉴봇", PORTAL_MENU_URL)],
+        [_url_btn("🧭 통합 구독", PORTAL_MENU_URL)],
     ]
     return _kb(rows)
 
@@ -1211,7 +1211,7 @@ class KidsCompassInteractiveBot:
             self.db.clear_onboarding_state(chat_id)
             self.channel.send_message(
                 chat_id,
-                "🙏 의견을 보내 주셔서 고마워요! 더 편하고 정확한 봇을 만드는 데 반영할게요.",
+                "🙏 의견을 보내 주셔서 고마워요! 더 편하고 정확한 서비스를 만드는 데 반영할게요.",
                 build_home_keyboard(self.db.list_children(chat_id), self.db.get_pregnancy(chat_id) is not None),
             )
         elif step == ST_FOOD_SEARCH:
@@ -1771,7 +1771,7 @@ class KidsCompassInteractiveBot:
         self._safe_edit_or_send(
             chat_id,
             mid,
-            "💬 <b>의견·오류 제보</b>\n봇 이용 중 불편한 점, 잘못된 정보, 추가 희망 기능을 편하게 입력해 주세요!\n(취소: /cancel)",
+            "💬 <b>의견·오류 제보</b>\n서비스 이용 중 불편한 점, 잘못된 정보, 추가 희망 기능을 편하게 입력해 주세요!\n(취소: /cancel)",
             _kb([[tg_btn(NAV_CANCEL, cb("inq", "x"))]]),
         )
 

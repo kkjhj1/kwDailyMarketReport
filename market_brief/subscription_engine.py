@@ -1259,7 +1259,7 @@ class SubscriptionEngine:
                 f"• 이용 가능 슬롯: <b>{max_slots}개</b>\n"
                 f"• 적용 일시: <code>{now_kst_str()}</code>\n"
                 f"━━━━━━━━━━━━━━━━━━━━\n"
-                f"지금 바로 원하는 정보봇을 추가로 구독해 보세요!"
+                f"지금 바로 원하는 서비스를 추가로 구독해 보세요!"
             )
             markup = {
                 "inline_keyboard": [
@@ -1528,7 +1528,7 @@ class SubscriptionEngine:
             # 2. Validate Target Bot
             bot = conn.execute("SELECT * FROM bots WHERE bot_id = ?", (bid,)).fetchone()
             if not bot:
-                return {"success": False, "code": "BOT_NOT_FOUND", "message": f"존재하지 않는 봇입니다 ({bid})."}
+                return {"success": False, "code": "BOT_NOT_FOUND", "message": f"존재하지 않는 서비스입니다 ({bid})."}
             if not bot["is_active"] and not bypass_quota:
                 return {
                     "success": False,
@@ -1547,7 +1547,7 @@ class SubscriptionEngine:
                 return {
                     "success": True,
                     "code": "MENU_PORTAL",
-                    "message": "통합 메뉴봇 포털에 접속하셨습니다.",
+                    "message": "통합 구독 포털에 접속하셨습니다.",
                     "tier": policy.to_dict(),
                     "used_slots": len(active_subs),
                     "active_subscriptions": active_subs,
@@ -1598,9 +1598,9 @@ class SubscriptionEngine:
                     "success": False,
                     "code": "QUOTA_EXCEEDED",
                     "message": (
-                        f"현재 회원님은 [{policy.name}] 등급으로 최대 {policy.max_bots}개의 봇만 사용할 수 있습니다. "
+                        f"현재 회원님은 [{policy.name}] 등급으로 최대 {policy.max_bots}개의 서비스만 사용할 수 있습니다. "
                         f"(현재 구독 중: {active_names}) "
-                        f"[{bot['icon_emoji']} {bot['name']}]을 이용하시려면 기존 봇을 먼저 탈퇴(해지)하거나 등급을 업그레이드해 주세요."
+                        f"[{bot['icon_emoji']} {bot['name']}]을 이용하시려면 기존 구독을 먼저 해지하거나 등급을 업그레이드해 주세요."
                     ),
                     "bot": {"bot_id": bot["bot_id"], "name": bot["name"], "icon_emoji": bot["icon_emoji"]},
                     "tier": policy.to_dict(),
@@ -1682,7 +1682,7 @@ class SubscriptionEngine:
         old_bid = str(cancel_bot_id).strip()
         new_bid = str(new_bot_id).strip()
         if old_bid == new_bid:
-            return {"success": False, "code": "SAME_BOT", "message": "동일한 봇으로는 교체할 수 없습니다."}
+            return {"success": False, "code": "SAME_BOT", "message": "동일한 서비스로는 변경할 수 없습니다."}
 
         now_str = now_kst_str()
         with self._exclusive_tx() as conn:
@@ -1696,7 +1696,7 @@ class SubscriptionEngine:
             old_bot = conn.execute("SELECT * FROM bots WHERE bot_id = ?", (old_bid,)).fetchone()
             new_bot = conn.execute("SELECT * FROM bots WHERE bot_id = ?", (new_bid,)).fetchone()
             if not old_bot or not new_bot or new_bot["bot_type"] != BotType.INFO.value:
-                return {"success": False, "code": "INVALID_BOT", "message": "유효하지 않은 정보봇입니다."}
+                return {"success": False, "code": "INVALID_BOT", "message": "유효하지 않은 서비스입니다."}
             if not new_bot["is_active"]:
                 return {"success": False, "code": "BOT_INACTIVE", "message": f"[{new_bot['name']}]은 현재 비활성 상태입니다."}
 
@@ -1725,7 +1725,7 @@ class SubscriptionEngine:
             if (not policy.is_unlimited) and len(remaining_active) >= policy.max_bots:
                 # Rollback entire swap if user is still over quota (e.g., admin downgraded 3->1)
                 raise ValueError(
-                    f"등급 한도({policy.name}: 최대 {policy.max_bots}개)를 여전히 초과하여 교체할 수 없습니다. 메뉴봇에서 추가 해지해 주세요."
+                    f"등급 한도({policy.name}: 최대 {policy.max_bots}개)를 여전히 초과하여 교체할 수 없습니다. 구독 메뉴에서 추가 해지해 주세요."
                 )
 
             # 3. Activate new bot
@@ -1791,7 +1791,7 @@ class SubscriptionEngine:
             user = conn.execute("SELECT * FROM users WHERE telegram_user_id = ?", (uid,)).fetchone()
             bot = conn.execute("SELECT * FROM bots WHERE bot_id = ?", (bid,)).fetchone()
             if not bot:
-                return {"success": False, "code": "BOT_NOT_FOUND", "message": "봇을 찾을 수 없습니다."}
+                return {"success": False, "code": "BOT_NOT_FOUND", "message": "서비스를 찾을 수 없습니다."}
 
             sub = conn.execute(
                 "SELECT * FROM subscriptions WHERE telegram_user_id = ? AND bot_id = ?",

@@ -600,7 +600,7 @@ class InteractiveTests(unittest.TestCase):
                 self.assertEqual(self.bot.handle_update({"message": {"chat": {"id": "u2"}, "text": text}}), expect)
         msgs = sends(self.channel)
         self.assertEqual(len(msgs), 5)
-        self.assertIn("청약 알림봇", msgs[0]["text"])  # /start = Role Hub
+        self.assertIn("청약 알림 구독", msgs[0]["text"])  # /start = Role Hub
         self.assertIn("맞춤알림", msgs[1]["text"])
         self.assertIn("정기알림", msgs[2]["text"])
         self.assertIn("진행중 공고", msgs[3]["text"])
@@ -1075,7 +1075,7 @@ class UxFlowTests(unittest.TestCase):
         text, kb = self.bot.render_home(profile)  # Role Hub
         self.assertEqual(self.datas(kb), ["cy:regular", "cy:custom", "cy:list", "cy:cal:0:a", "cy:set", "cy:help"])
         self.assertEqual(len(kb["inline_keyboard"]), 4)
-        self.assertEqual(kb["inline_keyboard"][-1], [{"text": "🧭 통합 메뉴봇", "url": "https://t.me/KwMenu_bot?start=from_sub"}])
+        self.assertEqual(kb["inline_keyboard"][-1], [{"text": "🧭 통합 구독", "url": "https://t.me/KwMenu_bot?start=from_sub"}])
         self.assertTrue(within_limits(text))
         ctext, ckb = self.bot.render_custom(profile)
         self.assertEqual(self.datas(ckb), ["cy:wiz:1", "cy:pre:menu", "cy:adv", "cy:list", "cy:set", "cy:home"])

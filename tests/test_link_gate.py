@@ -42,6 +42,13 @@ class TestLinkGateSystem(unittest.TestCase):
             self.assertTrue(target.dest_url.startswith(("https://", "http://")), f"{tok} url must start with http(s)://")
             self.assertTrue(len(target.target_name) > 0, f"{tok} must have target_name")
 
+    def test_admission_presets_avoid_dead_report_url(self):
+        """adm_rep/adm_bk must not point at the 404 admission_latest.html fallback."""
+        for tok in ("adm_rep", "adm_bk"):
+            target = self.registry.get_target(tok)
+            self.assertNotIn("admission_latest.html", target.dest_url)
+            self.assertEqual(target.dest_url, "https://www.adiga.kr")
+
     def test_build_gate_button_64_bytes(self):
         """Verifies that gate button callback_data is well under 64 bytes ([TG-04])."""
         btn = build_gate_button("bf_rep", "📊 웹 리포트 상세 분석 보기")

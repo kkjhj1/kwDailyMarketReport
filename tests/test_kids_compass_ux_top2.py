@@ -125,7 +125,7 @@ def test_child_weight_edit_and_fever_quick_weight_persist():
 def test_guide_bot_return_button_escapes_url_and_dynamic_content():
     item = {"title": "<script>alert(1)</script>", "summary": "A & B", "detail": {}}
     linked = render_guide_html(item, "https://t.me/kids_compass")
-    assert '<a href="https://t.me/kids_compass">🤖 키즈 나침반 봇으로 돌아가기</a>' in linked
+    assert '<a href="https://t.me/kids_compass">🤖 키즈 나침반 구독으로 돌아가기</a>' in linked
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in linked
     assert "<script>" not in linked
 

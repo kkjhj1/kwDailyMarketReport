@@ -1,4 +1,4 @@
-"""Interactive state-machine & callback router for YOLO Bot (욜로봇).
+"""Interactive state-machine & callback router for YOLO Bot (욜로 구독).
 Enforces:
 - [TG-04] Immediate `answer_callback` BEFORE any DB or weather lookups.
 - Strict callback_data allowlist validation (<= 64 bytes).

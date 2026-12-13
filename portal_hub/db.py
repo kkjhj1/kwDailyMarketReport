@@ -136,13 +136,13 @@ class PortalDatabase:
                 );
                 INSERT OR IGNORE INTO tier_policies (tier_code, name, max_bots, badge_color, description, sort_order)
                 VALUES
-                    ('WHITE', '화이트 (기본)', 1, '#94a3b8', '기본 1개 봇 무료 구독', 1),
-                    ('GREEN', '그린 (스탠다드)', 3, '#10b981', '최대 3개 봇 동시 구독', 2),
-                    ('RED', '레드 (프리미엄)', 5, '#ef4444', '최대 5개 봇 동시 구독', 3),
-                    ('BLACK', '블랙 (VIP)', 999999, '#0f172a', '모든 봇 무제한 이용', 4);
+                    ('WHITE', '화이트 (기본)', 1, '#94a3b8', '기본 1개 서비스 무료 구독', 1),
+                    ('GREEN', '그린 (스탠다드)', 3, '#10b981', '최대 3개 서비스 동시 구독', 2),
+                    ('RED', '레드 (프리미엄)', 5, '#ef4444', '최대 5개 서비스 동시 구독', 3),
+                    ('BLACK', '블랙 (VIP)', 999999, '#0f172a', '모든 서비스 무제한 이용', 4);
                 INSERT OR IGNORE INTO bots (bot_id, bot_type, name, category, icon_emoji, is_active, sort_order)
                 VALUES
-                    ('menu_bot', 'MENU', '통합 안내 메뉴봇', '가입·포털', '🧭', 1, 0),
+                    ('menu_bot', 'MENU', '통합 구독 안내', '가입·포털', '🧭', 1, 0),
                     ('brief_bot', 'INFO', '시황', '금융·시황', '📈', 1, 1),
                     ('travel_bot', 'INFO', '여행', '여행·라이프', '✈️', 1, 2),
                     ('admission_bot', 'INFO', '입시', '교육·입시', '🎓', 1, 3),
@@ -439,7 +439,7 @@ class PortalDatabase:
     ) -> tuple[bool, str]:
         """Cancels old_bot and activates new_bot in a single transaction (slot count unchanged)."""
         if old_bot_type == new_bot_type:
-            return False, "동일한 봇으로 교체할 수 없습니다."
+            return False, "동일한 서비스로 변경할 수 없습니다."
 
         uid_str = str(user_id).strip()
         old_bid = old_bot_type.value

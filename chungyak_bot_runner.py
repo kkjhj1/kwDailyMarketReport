@@ -376,7 +376,7 @@ def _gate_provider(alerts_db: Path):
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Chungyak Bot (아파트 청약 알림봇) Runner")
+    parser = argparse.ArgumentParser(description="Chungyak Bot (아파트 청약 알림 서비스) Runner")
     parser.add_argument("--demo", action="store_true", help="Token-free :memory: console demo ([TG-06])")
     parser.add_argument("--seed-sample", action="store_true", help="Seed sample notices (is_sample=1)")
     parser.add_argument("--collect", action="store_true", help="Collect 청약홈 OpenAPI notices (+LH, +실거래가)")

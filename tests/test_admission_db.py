@@ -244,3 +244,16 @@ def test_additive_migration_on_legacy_events_table():
         legacy.unlink(missing_ok=True)
     except PermissionError:
         pass
+
+
+def test_list_all_events_include_expired_flag():
+    db = AdmissionDatabase(db_path=":memory:")
+    db.save_event(_ev("past", EventCategory.EXPO, "2026-11-06 10:00", event_type=BriefingType.TICKETING_ALERT))
+    db.save_event(_ev("future", EventCategory.EXPO, "2026-12-13 10:00", event_type=BriefingType.TICKETING_ALERT))
+    db.save_event(_ev("exp_passed", EventCategory.EXPO, "2099-01-01 10:00", expires_at=datetime(2026, 11, 1)))
+
+    # Default stays backward compatible: everything returned
+    assert {e.event_id for e in db.list_all_events()} == {"past", "future", "exp_passed"}
+    # Opt-in filter drops expired rows
+    active = db.list_all_events(include_expired=False, now=_NOW)
+    assert {e.event_id for e in active} == {"future"}

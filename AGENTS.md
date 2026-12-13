@@ -1,4 +1,4 @@
-# PROJECT CONSTITUTION: Multi-Bot Intelligence Platform (v3.1 Slim)
+# PROJECT CONSTITUTION: Multi-Bot Intelligence Platform (v3.2 Slim)
 
 ## 1. 개요 & 운영 인프라
 - 프로젝트: `kwDailyMarketReport` / `market_brief_starter` (Multi-Bot Platform v2.0)
@@ -16,6 +16,7 @@
 - `data-delivery-integrity.md`: [PROD-LIVE] 실발송 사전 승인, 15분 정시 윈도우, 재기동 보상 발송 금지, Dual-DB SSOT, 긴급변동 감시 일원화
 - `web-report-ui.md`: 360px 무오버플로우, 44px 터치 타깃
 - `admin-sync.md`: [ADMIN-SYNC] 봇 DB 테이블·발송 채널·스케줄 잡 변경 시 관리자 콘솔 동기화 및 레지스트리 등록
+- `bot-standard.md`: [BOT-STD] 봇 디렉터리·메뉴 IA·UI/버튼·CLI·통신/API 키·검증 게이트 공통 표준
 - 해당 영역 작업 시 반드시 전문을 읽고 준수한다.
 
 ## 4. 절대 금지선
@@ -26,10 +27,10 @@
 - 공공데이터포털(`data.go.kr`) OpenAPI 키는 신규 `.env` 변수 추가를 금지하고 공통 상수 `DATA_GO_KR_SERVICE_KEY` 1개만 기본 사용(필요 시 코드상 개별 오버라이드 fallback만 허용)
 
 ## 5. 멀티 AI 2단계 파이프라인
-- 라우팅: `L0`(문구·주석·문서) Gemini 단독 / `L1-M`(의미 변화 없는 소규모 기계 수정, `[META-03-L1]` 준수) / `L1-B`(버그·동작·테스트 의미 변경) Gemini→Claude 직행 / `L2·L3`(로직·템플릿·UI·DB·대규모 리팩토링) 아래 2단계. **`run_cron.sh`, 스케줄러, Telegram 발송, DB, 관리자 콘솔, 배포 경로를 건드리는 작업은 줄 수와 무관하게 L2 이상으로 승격한다.**
-- Phase 1 (비파괴): Gemini 요구정리 → `scratch/handoff_to_gpt.md` → GPT 감사(read-only, 승인 대기 없이 자동) → `scratch/gpt_architecture.md` → Gemini 확정 계획서 보고. 감사 산출물 없는 계획 제안·승인 요청 금지(`AUDIT_INCOMPLETE`)
-- Phase 2 (파괴, [AUTH-01]): 사용자의 명확한 착수 승인("개발 진행해" 등, 단순 맞장구 제외) 후 Claude가 Single-Writer Lease로 구현. Gemini 파일 수정 금지, 대화형 작업 중 Claude 실패 시 임의 대체 금지(`IMPLEMENTATION_FAILED`/`BLOCKED` 보고; 무인 파이프라인 예외는 제6장 적용)
-- 최종 판결: 착수 전 `git rev-parse HEAD`·`git status --short`로 기준점 고정, 반환 후 Gemini가 `git diff` Fresh Read로 시행령·불변조건 준수 판정. L3 배포·운영 DB 마이그레이션은 감사 누락/테스트 실패 시 중단(Fail-Closed)
+- 라우팅: `L0`(문구·주석·문서) 구사원 단독 / `L1-M`(의미 변화 없는 소규모 기계 수정, `[META-03-L1]` 준수) / `L1-B`(단순 국소는 오과장 직행; 원인 불명·실패 Triage·복합 버그는 지대리 사전 분석 후 오과장 구현) / `L2·L3`(로직·템플릿·UI·DB·대규모 리팩토링) 아래 2단계. **`run_cron.sh`, 스케줄러, Telegram 발송, DB, 관리자 콘솔, 배포 경로를 건드리는 작업은 줄 수와 무관하게 L2 이상으로 승격한다.**
+- Phase 1 (비파괴): 구사원 요구정리 → `scratch/handoff_to_gpt.md` → 지대리(`GPT`) 감사·영향 분석(`Preflight`: 영향 심볼·`allowed_paths`·좁은 pytest·Admin/Telegram 체크 포함, read-only, 승인 대기 없이 자동) → `scratch/gpt_architecture.md` → 구사원 확정 계획서 보고. 감사 산출물 없는 계획 제안·승인 요청 금지(`AUDIT_INCOMPLETE`)
+- Phase 2 (파괴, [AUTH-01]): 사용자의 명확한 착수 승인("개발 진행해" 등, 단순 맞장구 제외) 후 오과장(`Claude`)이 Single-Writer Lease로 구현. 구사원 파일 수정 금지, 대화형 작업 중 오과장 실패 시 임의 대체 금지(`IMPLEMENTATION_FAILED`/`BLOCKED` 보고; 실패 로그 Triage는 지대리 전담, 무인 파이프라인 예외는 제6장 적용)
+- 최종 판결: 착수 전 `git rev-parse HEAD`·`git status --short`로 기준점 고정, 구현 반환 후 지대리(`GPT`)가 1차 기술 검증(`git diff --check`·`py_compile`·좁은 pytest·실패 Triage)을 수행하고 구사원(`Gemini`)이 `git diff` Fresh Read로 헌법·불변조건·시행령 준수 최종 판정. L3 배포·운영 DB 마이그레이션은 감사 누락/테스트 실패 시 중단(Fail-Closed)
 - **[PROJECT-L1] 정밀 Handoff 및 L1-M 처리**:
   - 기본 구현 명령은 `claude -p --no-session-persistence`를 유지하며, 전체 소스 복사 없이 1~2KB로 압축 전달한다.
   - Claude Handoff 필수 항목: 정확한 파일 경로, 함수·클래스·심볼명, 수정 전 코드의 짧은 anchor, `allowed_paths`, 금지 파일 및 금지 행위, 기대 diff, 단일 파일/단일 테스트의 좁은 실행 명령, 완료 기준과 실패 시 중단 조건 (줄 번호는 참고값이며 Writer는 심볼·anchor를 반드시 재확인).

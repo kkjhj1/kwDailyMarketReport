@@ -1988,7 +1988,7 @@ def test_menu_cards_layout_and_callbacks_fit(handler, mem_db):
     assert [b["callback_data"] for b in rows[2]] == ["trv:m:more", "trv:m:help"]
     assert [b["text"] for b in rows[2]] == ["⚙️ 설정·더보기", "❓ 도움말"]
     assert rows[3] == [{"text": "🌐 웹 리포트", "url": handler.report_url},
-                       {"text": "🧭 통합 메뉴봇", "url": "https://t.me/KwMenu_bot?start=from_sub"}]
+                       {"text": "🧭 통합 구독", "url": "https://t.me/KwMenu_bot?start=from_sub"}]
     assert "trv:m:popular" not in all_callbacks(hub)  # moved to ⚙️ 설정·더보기
     assert "정기발송:" not in handler.build_menu_hub_card()[0]  # no chat -> no personal status line
 

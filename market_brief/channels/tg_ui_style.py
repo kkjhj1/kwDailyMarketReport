@@ -53,7 +53,7 @@ TG_BULLET = "•"
 # Standard navigation button labels.
 NAV_HOME = "🏠 홈"
 NAV_BACK = "◀ 이전"
-NAV_PORTAL = "🧭 통합 메뉴봇"
+NAV_PORTAL = "🧭 통합 구독"
 # Canonical action labels (each <= 16u so any two fit one 360px row).
 NAV_LIST = "📋 목록"
 NAV_CANCEL = "✖ 취소"

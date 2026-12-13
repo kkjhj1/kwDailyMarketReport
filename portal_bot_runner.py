@@ -97,7 +97,8 @@ MENU_SUBS_COMMANDS = {
 MENU_CAT_COMMANDS = {
     "/category", "/categories", "/cats", "/cat", "카테고리", "카테고리 둘러보기", "카테고리둘러보기",
     "📂 카테고리 둘러보기", "둘러보기", "분야별", "카탈로그", "봇 둘러보기", "봇둘러보기", "📂 봇 둘러보기",
-    "전체 봇", "전체봇", "전체정보봇", "정보봇목록", "봇목록"
+    "전체 봇", "전체봇", "전체정보봇", "정보봇목록", "봇목록",
+    "구독 둘러보기", "구독둘러보기", "📂 구독 둘러보기", "전체 구독", "전체구독", "구독목록",
 }
 MENU_TIER_COMMANDS = {
     "/tiers", "/tier", "/upgrade", "등급", "내 등급", "내등급", "내 등급 & 혜택", "💎 내 등급 & 혜택",
@@ -189,6 +190,7 @@ def match_menu_action(text: str) -> Optional[str]:
             "category", "/category", "categories", "/categories", "cats", "/cats", "cat", "/cat",
             "카테고리", "카테고리둘러보기", "봇둘러보기", "둘러보기", "분야별",
             "카탈로그", "전체봇", "전체정보봇", "정보봇목록", "봇목록",
+            "구독둘러보기", "전체구독", "구독목록",
         }
     ):
         return "CAT"
@@ -460,7 +462,7 @@ def run_polling(token: str) -> None:
                         client.send_message(chat_id, reply_text, reply_markup=markup)
 
         except KeyboardInterrupt:
-            logger.info("🛑 봇이 종료되었습니다.")
+            logger.info("🛑 통합 구독 안내가 종료되었습니다.")
             break
         except Exception as e:
             logger.error("Polling loop error: %s", e)

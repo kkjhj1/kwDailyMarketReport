@@ -15,7 +15,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
   <meta name="theme-color" content="#0f172a" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>텔레그램 봇 구독 서비스 관리자</title>
+  <title>텔레그램 구독 서비스 관리자</title>
   <style>
     :root {
       --bg: #f8fafc;
@@ -2092,14 +2092,14 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       <div class="header-logo">🤖</div>
       <div style="min-width:0; overflow:hidden;">
         <div class="header-title">
-          <span class="desktop-only">텔레그램 봇 구독 서비스 통합 관리자</span>
-          <span class="mobile-only">봇 구독 관리자</span>
+          <span class="desktop-only">텔레그램 구독 서비스 통합 관리자</span>
+          <span class="mobile-only">구독 서비스 관리자</span>
         </div>
         <div class="header-sub">Daily Market Brief &amp; Multi-Bot Tier Platform v2.0</div>
       </div>
     </div>
     <div class="header-actions">
-      <button type="button" id="headerMiniHealth" class="header-health-chip is-unknown" data-health-action="toggle" aria-controls="botHealthStrip" aria-expanded="false" title="봇 가동 상태 보기">⚪ 확인 중</button>
+      <button type="button" id="headerMiniHealth" class="header-health-chip is-unknown" data-health-action="toggle" aria-controls="botHealthStrip" aria-expanded="false" title="서비스 가동 상태 보기">⚪ 확인 중</button>
       <button class="btn btn-sm btn-ghost" id="btnAdminToken" style="display:none;" aria-hidden="true" data-ui-action="token-open" title="관리자 API 인증키 설정" aria-label="관리자 API 인증키 설정">
         <span>🔑</span> <span class="btn-text" id="adminTokenBtnLabel">인증키</span>
       </button>
@@ -2119,13 +2119,13 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <div id="schedulerTimer" style="display:none;" aria-hidden="true"></div>
   </div>
 
-  <!-- 4 Core Tabs (운영 · 회원 · 봇·발송 · 이력·감사) -->
+  <!-- 4 Core Tabs (운영 · 회원 · 서비스·발송 · 이력·감사) -->
   <nav class="tab-bar" aria-label="관리자 메인 탭">
     <button type="button" class="tab-btn active" data-tab="dashboard">📊 운영</button>
     <button type="button" class="tab-btn" data-tab="users">
       👥 회원<span id="userPendingBadge" class="tab-badge" style="display:none;"></span>
     </button>
-    <button type="button" class="tab-btn" data-tab="bots">🤖 봇·발송</button>
+    <button type="button" class="tab-btn" data-tab="bots">🤖 서비스·발송</button>
     <button type="button" class="tab-btn" data-tab="history">📜 이력·감사</button>
   </nav>
 
@@ -2142,7 +2142,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     </button>
     <button type="button" class="bnav-btn" data-bnav="bots">
       <span class="bnav-icon">🤖</span>
-      <span class="bnav-label">봇·발송</span>
+      <span class="bnav-label">서비스·발송</span>
     </button>
     <button type="button" class="bnav-btn" data-bnav="history">
       <span class="bnav-icon">📜</span>
@@ -2172,7 +2172,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         <div class="card">
           <div class="card-header" style="margin-bottom:12px;">
             <div>
-              <h2 class="card-title">👥 회원 등급 및 봇 구독 현황</h2>
+              <h2 class="card-title">👥 회원 등급 및 구독 현황</h2>
               <span style="display:none;" aria-hidden="true">유저 실명 (별칭) / ID</span>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -2217,7 +2217,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           <div class="card-header" style="margin-bottom:12px;">
             <div>
               <h2 class="card-title">⭐ 회원 등급 업그레이드 심사 관리</h2>
-              <p class="card-desc" style="font-size:12.5px; color:var(--text-muted); margin:4px 0 0 0;">봇에서 접수된 회원의 등급 상향 신청을 심사하여 승인 또는 반려합니다.</p>
+              <p class="card-desc" style="font-size:12.5px; color:var(--text-muted); margin:4px 0 0 0;">구독에서 접수된 회원의 등급 상향 신청을 심사하여 승인 또는 반려합니다.</p>
             </div>
           </div>
 
@@ -2231,36 +2231,36 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     <!-- TAB 2: BOTS & DIRECT BROADCAST HUB                                  -->
     <!-- =================================================================== -->
     <section id="pane-bots" class="tab-pane">
-      <!-- Bot Subtabs (44px): 봇 현황 & 발송 | 자동 실행 주기 | 콘텐츠 카탈로그 + 시뮬레이터 -->
-      <div class="bot-subtabs" role="tablist" aria-label="봇·발송 하위 메뉴">
-        <button type="button" class="bot-subtab-btn active" data-bot-subtab="status" aria-selected="true">📡 봇 현황 &amp; 발송</button>
+      <!-- Bot Subtabs (44px): 서비스 현황 & 발송 | 자동 실행 주기 | 콘텐츠 카탈로그 + 시뮬레이터 -->
+      <div class="bot-subtabs" role="tablist" aria-label="서비스·발송 하위 메뉴">
+        <button type="button" class="bot-subtab-btn active" data-bot-subtab="status" aria-selected="true">📡 서비스 현황 &amp; 발송</button>
         <button type="button" class="bot-subtab-btn" data-bot-subtab="schedules" aria-selected="false">⏰ 자동 실행 주기</button>
         <button type="button" class="bot-subtab-btn" data-bot-subtab="kids" aria-selected="false">👶 콘텐츠 카탈로그</button>
         <button type="button" class="btn btn-sm bot-sim-btn" data-bot-action="open-sim">🧪 시뮬레이터</button>
       </div>
 
       <div id="botSubPaneStatus" class="bot-subpane" data-bot-subpane="status">
-      <!-- 📡 7대 봇 실시간 통합 상황판 (Master Status Strip) -->
+      <!-- 📡 7대 서비스 실시간 통합 상황판 (Master Status Strip) -->
       <div class="card" style="margin-bottom:16px;">
         <div class="card-header" style="margin-bottom:0; padding-bottom:6px;">
           <div>
-            <h2 class="card-title">📡 7대 봇 실시간 통합 상황판 &amp; 원클릭 즉시 발송 센터</h2>
+            <h2 class="card-title">📡 7대 서비스 실시간 통합 상황판 &amp; 원클릭 즉시 발송 센터</h2>
           </div>
-          <button type="button" class="btn btn-sm btn-primary" data-ui-action="new-bot">➕ 새 정보봇 추가</button>
+          <button type="button" class="btn btn-sm btn-primary" data-ui-action="new-bot">➕ 새 정보 서비스 추가</button>
         </div>
-        <div class="bot-vis-filter" role="group" aria-label="봇 공개 상태 필터">
+        <div class="bot-vis-filter" role="group" aria-label="서비스 공개 상태 필터">
           <button type="button" class="bot-vis-chip active" data-bot-vis-filter="ALL" aria-pressed="true">전체</button>
           <button type="button" class="bot-vis-chip" data-bot-vis-filter="PUBLIC" aria-pressed="false">🟢 공개</button>
           <button type="button" class="bot-vis-chip" data-bot-vis-filter="WIP" aria-pressed="false">🚧 준비중</button>
         </div>
         <div id="botMasterStrip" class="bot-master-strip">
-          <div style="grid-column: 1 / -1; text-align:center; padding:20px; color:var(--text-muted);">봇 상태를 불러오는 중...</div>
+          <div style="grid-column: 1 / -1; text-align:center; padding:20px; color:var(--text-muted);">서비스 상태를 불러오는 중...</div>
         </div>
       </div>
 
-      <!-- 🔍 선택 봇 전용 상세 제어 센터 (Detail Inspector) -->
+      <!-- 🔍 선택 서비스 전용 상세 제어 센터 (Detail Inspector) -->
       <div id="botDetailInspector" class="bot-detail-inspector">
-        <div style="text-align:center; padding:32px; color:var(--text-muted);">봇을 선택해주세요.</div>
+        <div style="text-align:center; padding:32px; color:var(--text-muted);">서비스를 선택해주세요.</div>
       </div>
       </div>
 
@@ -2373,7 +2373,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             <span class="kpi-compact-val" id="kpiSubs">0건</span>
           </div>
           <div class="kpi-compact-item">
-            <span class="kpi-compact-label">🤖 운영 중 정보봇</span>
+            <span class="kpi-compact-label">🤖 운영 중 정보 서비스</span>
             <span class="kpi-compact-val" id="kpiBots">0개</span>
             <span id="kpiBotsSub" style="display:none;" aria-hidden="true"></span>
           </div>
@@ -2387,7 +2387,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           <div id="tierDistList"></div>
         </div>
         <div class="card" style="margin-bottom:0;">
-          <h3 class="card-title" style="margin-bottom:12px;">📡 정보봇별 구독자 순위</h3>
+          <h3 class="card-title" style="margin-bottom:12px;">📡 서비스별 구독자 순위</h3>
           <div id="botRankList"></div>
         </div>
       </div>
@@ -2449,7 +2449,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
 
         <div class="hist-subtabs">
-          <button class="hist-subtab-btn active" data-subpane="dispatch" data-ui-action="history-subpane" type="button">📨 봇 발송 이력</button>
+          <button class="hist-subtab-btn active" data-subpane="dispatch" data-ui-action="history-subpane" type="button">📨 서비스 발송 이력</button>
           <button class="hist-subtab-btn" data-subpane="audit" data-ui-action="history-subpane" type="button">👥 플랫폼 감사 이력</button>
           <button class="hist-subtab-btn" data-subpane="custom-dispatch" data-ui-action="history-subpane" type="button">🎯 맞춤 발송 이력</button>
         </div>
@@ -2461,8 +2461,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             <button type="button" class="btn btn-sm hist-touch" data-ui-action="load-dispatch-history">🔃 새로고침</button>
           </div>
           <div class="dm-filter-row">
-            <select id="dispatchBotFilter" class="form-select" aria-label="봇별 필터">
-              <option value="">전체 봇</option>
+            <select id="dispatchBotFilter" class="form-select" aria-label="서비스별 필터">
+              <option value="">전체 서비스</option>
               <option value="brief_bot">📈 시황</option>
               <option value="travel_bot">✈️ 여행</option>
               <option value="admission_bot">🎓 입시</option>
@@ -2470,7 +2470,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <option value="kids_bot">👶 자녀</option>
               <option value="yolo_bot">🏄 욜로</option>
               <option value="chungyak_bot">🏠 청약</option>
-              <option value="menu_bot">🧭 메뉴봇</option>
+              <option value="menu_bot">🧭 통합 구독</option>
             </select>
             <select id="dispatchStatusFilter" class="form-select" aria-label="상태 필터">
               <option value="">전체</option>
@@ -2482,7 +2482,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <thead>
                 <tr>
                   <th>발송 일시</th>
-                  <th>발송 봇 / 토픽</th>
+                  <th>발송 서비스 / 토픽</th>
                   <th>유형</th>
                   <th>성공률 (성공/전체)</th>
                   <th>상태</th>
@@ -2505,12 +2505,12 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
             <select id="auditActionSel" class="form-select" data-ui-change="load-audit-logs">
               <option value="">전체 구분</option>
               <option value="USER_UPDATED">USER_UPDATED (정보 수정)</option>
-              <option value="INDIVIDUAL_DISPATCH">INDIVIDUAL_DISPATCH (개별 봇 발송)</option>
+              <option value="INDIVIDUAL_DISPATCH">INDIVIDUAL_DISPATCH (개별 서비스 발송)</option>
               <option value="BATCH_UPGRADE_APPROVED">BATCH_UPGRADE_APPROVED (일괄 등급 승인)</option>
               <option value="TIER_CHANGE">TIER_CHANGE (등급 변경)</option>
               <option value="SUBSCRIBE">SUBSCRIBE (구독)</option>
               <option value="UNSUBSCRIBE">UNSUBSCRIBE (구독 해지)</option>
-              <option value="SWAP">SWAP (봇 교체)</option>
+              <option value="SWAP">SWAP (서비스 교체)</option>
               <option value="UPGRADE_REQUESTED">UPGRADE_REQUESTED (등급 신청)</option>
               <option value="QUOTA_REJECTED">QUOTA_REJECTED (한도 초과)</option>
               <option value="TIER_EXPIRED">TIER_EXPIRED (등급 만료)</option>
@@ -2558,17 +2558,17 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <button class="btn btn-sm hist-touch" id="watchPanelRefreshBtn" type="button">🔃 새로고침</button>
             </div>
             <div class="watch-stats" id="watchStats"></div>
-            <div class="watch-section-label">📈 시황봇 · ✈️ 여행봇 활성 감시</div>
+            <div class="watch-section-label">📈 시황 · ✈️ 여행 활성 감시</div>
             <div id="watchList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
-            <div class="watch-section-label">✈️ 여행봇 2-Track 선호 (정기 / 특가)</div>
+            <div class="watch-section-label">✈️ 여행 2-Track 선호 (정기 / 특가)</div>
             <div id="watchPrefsList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
             <div class="watch-section-label">🛂 여행 공공정보 캐시·발송 원장</div>
             <div id="travelInfoList" class="hist-card-list"><div class="hist-meta">구형 DB에서는 표시할 데이터가 없습니다.</div></div>
           </div>
 
           <div class="hist-filter-bar">
-            <select id="customDispatchBotSel" class="form-select hist-touch" aria-label="봇 필터">
-              <option value="all">전체 봇</option>
+            <select id="customDispatchBotSel" class="form-select hist-touch" aria-label="서비스 필터">
+              <option value="all">전체 서비스</option>
               <option value="brief_bot">📈 시황 브리핑</option>
               <option value="travel_bot">✈️ 여행 특가</option>
             </select>
@@ -2586,7 +2586,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <thead>
                 <tr>
                   <th>발송 일시</th>
-                  <th>봇 / 유형</th>
+                  <th>서비스 / 유형</th>
                   <th>수신자</th>
                   <th>대상</th>
                   <th>관측값</th>
@@ -2650,13 +2650,13 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
   <!-- FLOATING SIMULATOR BUTTON & MODAL                                     -->
   <!-- ===================================================================== -->
   <button type="button" class="float-sim-btn" data-ui-action="open-sim">
-    🧪 봇 대화 &amp; 쿼터 시뮬레이터
+    🧪 구독 대화 &amp; 쿼터 시뮬레이터
   </button>
 
   <div class="modal-backdrop" id="simModal">
     <div class="modal-box" style="max-width:540px;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-        <h3 style="margin:0; font-size:16px;">🧪 텔레그램 봇 대화 &amp; 등급 검증 시뮬레이터</h3>
+        <h3 style="margin:0; font-size:16px;">🧪 텔레그램 구독 대화 &amp; 등급 검증 시뮬레이터</h3>
         <button type="button" class="btn btn-sm" data-ui-action="close-modal" data-modal-id="simModal">닫기 ✕</button>
       </div>
 
@@ -2666,7 +2666,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           <select id="simUserSel" class="form-select"></select>
         </div>
         <div>
-          <label class="form-label">대화 상대 봇</label>
+          <label class="form-label">대화 상대 서비스</label>
           <select id="simBotSel" class="form-select"></select>
         </div>
       </div>
@@ -2679,7 +2679,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
 
       <div class="sim-chat-box" id="simChatBox">
         <div style="text-align:center; color:#64748b; font-size:12px; padding:40px 10px;">
-          위에서 유저와 봇을 선택하고 <b>[/start]</b>를 누르면<br/>등급 한도 검증 및 원클릭 교체(Swap) 동작을 확인할 수 있습니다.
+          위에서 유저와 서비스를 선택하고 <b>[/start]</b>를 누르면<br/>등급 한도 검증 및 원클릭 교체(Swap) 동작을 확인할 수 있습니다.
         </div>
       </div>
     </div>
@@ -2779,17 +2779,17 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
   <!-- ===================================================================== -->
   <div class="modal-backdrop" id="botModal">
     <div class="modal-box">
-      <h3 style="margin:0 0 16px; font-size:17px;" id="botModalTitle">⚙️ 봇 설정</h3>
+      <h3 style="margin:0 0 16px; font-size:17px;" id="botModalTitle">⚙️ 서비스 설정</h3>
       <div class="form-grid-2col">
         <div class="form-group">
-          <label class="form-label">봇 고유 ID</label>
+          <label class="form-label">서비스 고유 ID</label>
           <input type="text" id="bmId" class="form-input" />
         </div>
         <div class="form-group">
-          <label class="form-label">봇 역할</label>
+          <label class="form-label">서비스 역할</label>
           <select id="bmType" class="form-select">
-            <option value="INFO">정보봇 (유저 구독 콘텐츠 봇)</option>
-            <option value="MENU">메뉴봇 (가입 포털 봇)</option>
+            <option value="INFO">정보 서비스 (유저 구독 콘텐츠)</option>
+            <option value="MENU">통합 구독 안내 (가입 포털)</option>
           </select>
         </div>
       </div>
@@ -2799,7 +2799,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           <input type="text" id="bmEmoji" class="form-input" value="🤖" />
         </div>
         <div class="form-group">
-          <label class="form-label">봇 이름</label>
+          <label class="form-label">서비스 이름</label>
           <input type="text" id="bmName" class="form-input" />
         </div>
         <div class="form-group form-bot-category">
@@ -2817,12 +2817,12 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         <div id="bmTokenHint" style="font-size:11.5px; color:var(--text-muted); margin-top:3px;"></div>
       </div>
       <div class="form-group">
-        <label class="form-label">봇 소개 설명문 (메뉴봇에서 유저에게 노출)</label>
+        <label class="form-label">서비스 소개 설명문 (통합 구독 안내에서 유저에게 노출)</label>
         <textarea id="bmDesc" class="form-textarea" rows="3"></textarea>
       </div>
       <div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px;">
         <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; font-weight:700;">
-          <input type="checkbox" id="bmActive" checked /> 봇 활성화
+          <input type="checkbox" id="bmActive" checked /> 서비스 활성화
         </label>
         <div style="display:flex; gap:8px;">
           <button type="button" class="btn" data-ui-action="close-modal" data-modal-id="botModal">취소</button>
@@ -2885,11 +2885,11 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
   <!-- ===================================================================== -->
   <div class="modal-backdrop" id="addSubModal">
     <div class="modal-box" style="max-width:400px;">
-      <h3 style="margin:0 0 10px; font-size:16px;">➕ 봇 구독 추가</h3>
+      <h3 style="margin:0 0 10px; font-size:16px;">➕ 구독 추가</h3>
       <div id="addSubLabel" style="font-size:13px; color:var(--text-muted); margin-bottom:12px;"></div>
       <input type="hidden" id="asUserId" />
       <div class="form-group">
-        <label class="form-label">구독할 정보봇</label>
+        <label class="form-label">구독할 정보 서비스</label>
         <select id="asBotSel" class="form-select"></select>
       </div>
       <div style="display:flex; justify-content:flex-end; gap:8px;">
@@ -2918,8 +2918,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         </div>
         <div id="jdBlockedPanel" hidden style="margin-top:8px;">
           <div class="bf-chip-grid">
-            <label class="bf-chip"><input type="radio" name="jdBlockedAction" value="UNSUBSCRIBE_BOT" data-jd-blocked-action checked /> 이 봇 구독 해지</label>
-            <label class="bf-chip"><input type="radio" name="jdBlockedAction" value="BLOCK_USER" data-jd-blocked-action /> 전체 차단 (모든 봇)</label>
+            <label class="bf-chip"><input type="radio" name="jdBlockedAction" value="UNSUBSCRIBE_BOT" data-jd-blocked-action checked /> 이 서비스 구독 해지</label>
+            <label class="bf-chip"><input type="radio" name="jdBlockedAction" value="BLOCK_USER" data-jd-blocked-action /> 전체 차단 (모든 서비스)</label>
           </div>
           <div class="jd-btn-grid">
             <button type="button" class="btn btn-dark" data-jd-action="blocked-apply">선택한 조치 실행 (텔레그램 발송 없음)</button>
@@ -3080,7 +3080,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     const MAIN_TABS = ['dashboard', 'users', 'bots', 'history'];
 
     function switchTab(tab) {
-      // Legacy alias: 키즈 카탈로그 is now a sub-pane of 🤖 봇·발송
+      // Legacy alias: 키즈 카탈로그 is now a sub-pane of 🤖 서비스·발송
       if (tab === 'kids') {
         const loading = switchTab('bots');
         switchBotSubTab('kids');
@@ -3448,23 +3448,23 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
 
       const hasData = userBotContextHasData(userId, ctx);
       const sections = [
-        ['brief_bot', section('brief_bot', '📈 시황봇 감시', briefRows + unavailable(brief))],
-        ['travel_bot', section('travel_bot', '✈️ 여행봇 감시·2-Track', travelRows + `<div style="margin-top:6px; color:var(--text-muted);">정기 브리핑: <b>${travel.prefs?.weekly_enabled === false ? 'OFF' : 'ON'}</b> · 특가 감시: <b>${travel.prefs?.drop_paused ? 'PAUSE' : 'ON'}</b></div>` + unavailable(travel))],
-        ['kids_bot', section('kids_bot', '👶 자녀봇 설정', `<div>지역: <b>${botContextValue(profile.default_region)}</b></div><div>알림: 주말 ${profile.alert_weekend_brief === 0 ? 'OFF' : 'ON'} · D-day ${profile.alert_dday_reserve === 0 ? 'OFF' : 'ON'}</div><div>자녀: ${children}</div><div>임신: ${pregnancy}</div><div>활성 복약 타이머: <b>${botContextValue(kids.active_dose_timers, '0')}건</b></div>${unavailable(kids)}`)],
-        ['admission_bot', section('admission_bot', '🎓 입시봇 설정', admissionRows + unavailable(ctx.admission_bot))],
-        ['yolo_bot', section('yolo_bot', '🏄 욜로봇 프로필', yolo.archetype ? `<div>아키타입: <b>${botContextValue(yolo.archetype)}</b></div><div>상태: ${botContextValue(yolo.profile_state)}</div>` : '<div>프로필 설정이 없습니다.</div>' + unavailable(ctx.yolo_bot))],
-        ['silver_bot', section('silver_bot', '👵 실버봇 부모 프로필', parents + unavailable(ctx.silver_bot))],
-        ['chungyak_bot', section('chungyak_bot', '🏠 청약봇 설정', cyProfileHtml + cySubHtml + unavailable(ctx.chungyak_bot))],
+        ['brief_bot', section('brief_bot', '📈 시황 감시', briefRows + unavailable(brief))],
+        ['travel_bot', section('travel_bot', '✈️ 여행 감시·2-Track', travelRows + `<div style="margin-top:6px; color:var(--text-muted);">정기 브리핑: <b>${travel.prefs?.weekly_enabled === false ? 'OFF' : 'ON'}</b> · 특가 감시: <b>${travel.prefs?.drop_paused ? 'PAUSE' : 'ON'}</b></div>` + unavailable(travel))],
+        ['kids_bot', section('kids_bot', '👶 자녀 설정', `<div>지역: <b>${botContextValue(profile.default_region)}</b></div><div>알림: 주말 ${profile.alert_weekend_brief === 0 ? 'OFF' : 'ON'} · D-day ${profile.alert_dday_reserve === 0 ? 'OFF' : 'ON'}</div><div>자녀: ${children}</div><div>임신: ${pregnancy}</div><div>활성 복약 타이머: <b>${botContextValue(kids.active_dose_timers, '0')}건</b></div>${unavailable(kids)}`)],
+        ['admission_bot', section('admission_bot', '🎓 입시 설정', admissionRows + unavailable(ctx.admission_bot))],
+        ['yolo_bot', section('yolo_bot', '🏄 욜로 프로필', yolo.archetype ? `<div>아키타입: <b>${botContextValue(yolo.archetype)}</b></div><div>상태: ${botContextValue(yolo.profile_state)}</div>` : '<div>프로필 설정이 없습니다.</div>' + unavailable(ctx.yolo_bot))],
+        ['silver_bot', section('silver_bot', '👵 실버케어 부모 프로필', parents + unavailable(ctx.silver_bot))],
+        ['chungyak_bot', section('chungyak_bot', '🏠 청약 설정', cyProfileHtml + cySubHtml + unavailable(ctx.chungyak_bot))],
       ];
       const filled = sections.filter(([botId]) => hasData[botId]).map(([, html]) => html);
       const empty = sections.filter(([botId]) => !hasData[botId]).map(([, html]) => html);
       const emptyCount = empty.length;
       card.innerHTML = `
-        <div class="drawer-card-title">🤖 봇별 맞춤 설정 &amp; 감시 현황</div>
+        <div class="drawer-card-title">🤖 서비스별 맞춤 설정 &amp; 감시 현황</div>
         ${filled.length
           ? `<div class="drawer-grid" style="margin-bottom:0;">${filled.join('')}</div>`
-          : '<div style="font-size:12px; color:var(--text-muted);">구독 중이거나 설정이 저장된 봇이 없습니다.</div>'}
-        ${emptyCount ? `<details class="ctx-empty-wrap"><summary>미구독·빈 봇 설정 (${emptyCount}개) 보기</summary>
+          : '<div style="font-size:12px; color:var(--text-muted);">구독 중이거나 설정이 저장된 서비스가 없습니다.</div>'}
+        ${emptyCount ? `<details class="ctx-empty-wrap"><summary>미구독·빈 서비스 설정 (${emptyCount}개) 보기</summary>
           <div class="drawer-grid" style="margin-bottom:0;">${empty.join('')}</div>
         </details>` : ''}`;
     }
@@ -3505,7 +3505,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         renderUserBotContext(userId, S.userBotContexts[userId]);
         return;
       }
-      card.innerHTML = '<div class="drawer-card-title">🤖 봇별 맞춤 설정 &amp; 감시 현황</div><div style="font-size:12px; color:var(--text-muted);">불러오는 중...</div>';
+      card.innerHTML = '<div class="drawer-card-title">🤖 서비스별 맞춤 설정 &amp; 감시 현황</div><div style="font-size:12px; color:var(--text-muted);">불러오는 중...</div>';
       const requestEpoch = epoch ?? (S.userBotContextEpochs[userId] || 0);
       try {
         const result = await req(`/api/platform/users/${encodeURIComponent(userId)}/bot-context`);
@@ -3517,7 +3517,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         }
       } catch (e) {
         if (S.userBotContextEpochs[userId] !== requestEpoch) return;
-        card.innerHTML = `<div class="drawer-card-title">🤖 봇별 맞춤 설정 &amp; 감시 현황</div><div style="font-size:12px; color:var(--danger);">컨텍스트 로드 실패: ${esc(e.message)}</div>`;
+        card.innerHTML = `<div class="drawer-card-title">🤖 서비스별 맞춤 설정 &amp; 감시 현황</div><div style="font-size:12px; color:var(--danger);">컨텍스트 로드 실패: ${esc(e.message)}</div>`;
       }
     }
 
@@ -3622,7 +3622,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
                 </div>
                 <div class="user-row-right">
                   ${tierBadge(u.tier)}
-                  <span class="pill" style="background:#f1f5f9; color:#475569; font-size:11px; font-weight:700; border:1px solid #cbd5e1; padding:2px 6px;">봇 ${slotShort}</span>
+                  <span class="pill" style="background:#f1f5f9; color:#475569; font-size:11px; font-weight:700; border:1px solid #cbd5e1; padding:2px 6px;">구독 ${slotShort}</span>
                   ${pendingBadge}
                   <span class="user-accordion-arrow">▼</span>
                 </div>
@@ -3659,21 +3659,21 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
                   </div>
                 </div>
 
-                <!-- 구독 중인 봇 목록 -->
+                <!-- 구독 중인 서비스 목록 -->
                 <div class="drawer-card" style="margin-bottom:10px;">
                   <div class="drawer-card-title" style="justify-content:space-between;">
-                    <span>🤖 구독 중인 정보봇 (${slotShort} 슬롯)</span>
-                    <button class="btn btn-sm btn-primary" style="padding:2px 8px; font-size:11.5px;" type="button" data-ui-action="add-sub" data-uid="${esc(u.telegram_user_id)}">+ 봇 추가</button>
+                    <span>🤖 구독 중인 정보 서비스 (${slotShort} 슬롯)</span>
+                    <button class="btn btn-sm btn-primary" style="padding:2px 8px; font-size:11.5px;" type="button" data-ui-action="add-sub" data-uid="${esc(u.telegram_user_id)}">+ 구독 추가</button>
                   </div>
                   <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:6px;">
-                    ${botChips || '<span style="color:var(--text-muted); font-size:12px;">구독 중인 봇이 없습니다.</span>'}
+                    ${botChips || '<span style="color:var(--text-muted); font-size:12px;">구독 중인 서비스가 없습니다.</span>'}
                     ${suspChips}
                   </div>
                 </div>
 
-                <!-- 봇별 맞춤 설정 및 감시 현황 (drawer open 시 lazy-load) -->
+                <!-- 서비스별 맞춤 설정 및 감시 현황 (drawer open 시 lazy-load) -->
                 <div class="drawer-card user-bot-ctx-box" data-ctx-uid="${esc(u.telegram_user_id)}">
-                  <div class="drawer-card-title">🤖 봇별 맞춤 설정 &amp; 감시 현황</div>
+                  <div class="drawer-card-title">🤖 서비스별 맞춤 설정 &amp; 감시 현황</div>
                   <div style="font-size:12px; color:var(--text-muted);">드로어를 열면 사용자별 설정을 불러옵니다.</div>
                 </div>
 
@@ -3723,7 +3723,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         pendingHtml = `
           <div style="background:var(--surface-sub); border:1px dashed var(--border); border-radius:10px; padding:12px 18px; display:flex; justify-content:space-between; align-items:center; font-size:12.5px; color:var(--text-muted); flex-wrap:wrap; gap:8px;">
             <span>✅ <b>대기 중인 등급 업그레이드 신청이 없습니다.</b></span>
-            <span style="font-size:11.5px;">봇에서 신청이 접수되면 이곳에 1-클릭 승인 카드가 즉시 나타납니다.</span>
+            <span style="font-size:11.5px;">구독에서 신청이 접수되면 이곳에 1-클릭 승인 카드가 즉시 나타납니다.</span>
           </div>
         `;
       } else {
@@ -3891,7 +3891,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const limits = { WHITE: 1, GREEN: 3, RED: 5, BLACK: 999999 };
       let mode = 'GRACE';
       if (u && u.used_slots > limits[newTier]) {
-        const keep = confirm(`⚠️ [${u.full_name}]님은 현재 ${u.used_slots}개 봇을 구독 중입니다.\n새 등급 한도(${limits[newTier]}개)를 초과하여 최근 ${limits[newTier]}개만 남기고 나머지를 자동 탈퇴 처리할까요?`);
+        const keep = confirm(`⚠️ [${u.full_name}]님은 현재 ${u.used_slots}개 서비스를 구독 중입니다.\n새 등급 한도(${limits[newTier]}개)를 초과하여 최근 ${limits[newTier]}개만 남기고 나머지를 자동 탈퇴 처리할까요?`);
         mode = keep ? 'KEEP_RECENT' : 'GRACE';
       }
       try {
@@ -3943,13 +3943,13 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         });
         if (!res.success && res.code === 'QUOTA_EXCEEDED') {
           const first = (res.active_subscriptions || [])[0];
-          if (first && confirm(`🚫 ${res.message}\n\n기존 [${first.bot_name}]을 탈퇴하고 선택한 봇으로 즉시 교체(Swap)하시겠습니까?`)) {
+          if (first && confirm(`🚫 ${res.message}\n\n기존 [${first.bot_name}]을 탈퇴하고 선택한 서비스로 즉시 교체(Swap)하시겠습니까?`)) {
             await req('/api/platform/subscriptions/swap', {
               method: 'POST',
               body: { telegram_user_id: uid, cancel_bot_id: first.bot_id, new_bot_id: bid }
             });
             closeModal('addSubModal');
-            toast('🔄 봇 교체 완료!');
+            toast('🔄 구독 교체 완료!');
             loadUsers();
             return;
           }
@@ -4082,7 +4082,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       if (!container) return;
 
       if (!S.bots || S.bots.length === 0) {
-        container.innerHTML = '<div style="grid-column: 1 / -1; text-align:center; padding:20px; color:var(--text-muted);">등록된 봇이 없습니다.</div>';
+        container.innerHTML = '<div style="grid-column: 1 / -1; text-align:center; padding:20px; color:var(--text-muted);">등록된 서비스가 없습니다.</div>';
         return;
       }
 
@@ -4111,7 +4111,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         el.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
       if (!shownItems.length) {
-        container.innerHTML = '<div style="grid-column: 1 / -1; text-align:center; padding:12px; color:var(--text-muted);">조건에 맞는 봇이 없습니다.</div>';
+        container.innerHTML = '<div style="grid-column: 1 / -1; text-align:center; padding:12px; color:var(--text-muted);">조건에 맞는 서비스가 없습니다.</div>';
         return;
       }
 
@@ -4169,7 +4169,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
 
       const bot = S.bots.find(b => b.bot_id === botId);
       if (!bot) {
-        inspector.innerHTML = `<div style="text-align:center; padding:24px; color:var(--text-muted);">선택된 봇 정보를 찾을 수 없습니다 (${esc(botId)}).</div>`;
+        inspector.innerHTML = `<div style="text-align:center; padding:24px; color:var(--text-muted);">선택된 서비스 정보를 찾을 수 없습니다 (${esc(botId)}).</div>`;
         return;
       }
 
@@ -4201,7 +4201,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               🧪 시뮬레이터
             </button>
             <button type="button" class="btn btn-sm" data-ui-action="edit-bot" data-bot-id="${esc(bot.bot_id)}">
-              ⚙️ 봇 설정
+              ⚙️ 서비스 설정
             </button>
             ${bot.bot_id === 'chungyak_bot' ? `<a class="btn btn-sm" href="/chungyak/calendar" target="_blank" rel="noopener noreferrer" style="min-height:44px; display:inline-flex; align-items:center;">📅 청약 캘린더</a>` : ''}
           </div>
@@ -4299,7 +4299,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           await selectBot(S.selectedBotId);
         }
       } catch (e) {
-        toast('봇 목록 로드 실패: ' + e.message);
+        toast('서비스 목록 로드 실패: ' + e.message);
       }
       loadSchedules();
     }
@@ -4388,7 +4388,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const shownEditable = SCH.showAllTasks ? editable : editable.filter(t => t.task_id === sel);
       const showReadonly = readonly.length && (SCH.showAllTasks || sel === 'ReadOnlyDualPath');
       const selTask = editable.find(t => t.task_id === sel);
-      const selLabel = selTask ? selTask.label : (sel === 'ReadOnlyDualPath' ? '시황봇 (읽기 전용)' : '-');
+      const selLabel = selTask ? selTask.label : (sel === 'ReadOnlyDualPath' ? '시황 (읽기 전용)' : '-');
       const toggleBar = validIds.length > 1 ? `<div class="sched-toggle-bar" style="grid-column: 1 / -1;">
           <span class="sched-toggle-note">${SCH.showAllTasks ? `전체 ${validIds.length}개 태스크 표시 중` : `✏️ 선택: ${esc(selLabel)} · 위 요약표에서 다른 작업을 누르세요`}</span>
           <button type="button" class="btn btn-sm" data-sched-toggle-all="1" aria-pressed="${SCH.showAllTasks ? 'true' : 'false'}">${SCH.showAllTasks ? '🎯 선택만 보기' : '📂 전체 태스크 펼치기'}</button>
@@ -4452,7 +4452,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       });
       box.innerHTML = `
         <table class="sched-summary-table" aria-label="자동 실행 주기 요약">
-          <thead><tr><th>작업명</th><th>봇</th><th>활성</th><th>다음 실행</th><th>상태</th></tr></thead>
+          <thead><tr><th>작업명</th><th>서비스</th><th>활성</th><th>다음 실행</th><th>상태</th></tr></thead>
           <tbody>${rows.map(r => `
             <tr class="sched-summary-row${r.focusId === SCH.selectedTaskId ? ' sched-selected' : ''}" data-sched-focus="${esc(r.focusId)}" tabindex="0">
               <td>${esc(r.t.label)}</td><td>${esc(r.t.bot_id || '-')}</td><td>${esc(r.enabled)}</td>
@@ -4523,8 +4523,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         </div>`;
       }).join('');
       return `<div class="sched-task sched-readonly" id="schedReadOnlyDualPath">
-        <div class="sched-task-head"><div class="sched-task-title">📈 시황봇 (읽기 전용 · 이중 경로)</div><span class="sched-badge">READ_ONLY_DUAL_PATH</span></div>
-        <div class="card-desc">시황봇은 내부 데몬(multibot.service)과 OS cron fallback이 함께 동작합니다. 이 화면에서는 OS cron만 단독으로 끄거나 시간을 변경할 수 없습니다.</div>
+        <div class="sched-task-head"><div class="sched-task-title">📈 시황 (읽기 전용 · 이중 경로)</div><span class="sched-badge">READ_ONLY_DUAL_PATH</span></div>
+        <div class="card-desc">시황 서비스는 내부 데몬(multibot.service)과 OS cron fallback이 함께 동작합니다. 이 화면에서는 OS cron만 단독으로 끄거나 시간을 변경할 수 없습니다.</div>
         ${rows}
       </div>`;
     }
@@ -4865,7 +4865,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           bot = S.bots.find(b => b.bot_id === botId);
         } catch (e) { /* handled below */ }
       }
-      if (!bot) { if (opts && opts.sourceJobId) toast('재발송 대상 봇을 찾을 수 없습니다: ' + botId); return; }
+      if (!bot) { if (opts && opts.sourceJobId) toast('재발송 대상 서비스를 찾을 수 없습니다: ' + botId); return; }
       document.getElementById('bfBotId').value = botId;
       document.getElementById('bfModalTitle').textContent = `🚀 [${bot.name}] 정규 브리핑 생성 & 발송 센터`;
       document.getElementById('bfSubCountText').textContent = bot.active_subscribers || 0;
@@ -5022,7 +5022,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     }
 
     function openNewBotModal() {
-      document.getElementById('botModalTitle').textContent = '➕ 새 정보봇 추가';
+      document.getElementById('botModalTitle').textContent = '➕ 새 정보 서비스 추가';
       document.getElementById('bmId').value = '';
       document.getElementById('bmId').disabled = false;
       document.getElementById('bmType').value = 'INFO';
@@ -5068,13 +5068,13 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         is_active: document.getElementById('bmActive').checked,
       };
       if (!payload.bot_id || !payload.name) {
-        alert('봇 ID와 이름은 필수입니다.');
+        alert('서비스 ID와 이름은 필수입니다.');
         return;
       }
       try {
         await req('/api/platform/bots', { method: 'POST', body: payload });
         closeModal('botModal');
-        toast('✅ 봇 정보가 저장되었습니다.');
+        toast('✅ 서비스 정보가 저장되었습니다.');
         loadBots();
       } catch (e) {
         alert(e.message);
@@ -5234,7 +5234,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         document.getElementById('kpiBots').textContent = `${infoBotsCount}개`;
         const kpiBotsSubEl = document.getElementById('kpiBotsSub');
         if (kpiBotsSubEl) {
-          kpiBotsSubEl.textContent = `정보봇 ${infoBotsCount}개 (포털 메뉴봇 1개 별도)`;
+          kpiBotsSubEl.textContent = `정보 서비스 ${infoBotsCount}개 (통합 구독 안내 1개 별도)`;
         }
 
         // Tier Bars: Slim Badge + Gauge + Pct (Verbose Description Removed)
@@ -5360,7 +5360,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         const val = (v !== null && typeof v === 'object') ? JSON.stringify(v) : String(v);
         parts.push(`<div class="hist-diff-line"><span class="hist-meta">${esc(k)}:</span> ${esc(val.length > 120 ? val.slice(0, 120) + '…' : val)}</div>`);
       });
-      if (log.bot_name) parts.unshift(`<div class="hist-diff-line"><b>봇:</b> ${esc(log.bot_name)}</div>`);
+      if (log.bot_name) parts.unshift(`<div class="hist-diff-line"><b>서비스:</b> ${esc(log.bot_name)}</div>`);
       return parts.join('') || '<span class="hist-meta">-</span>';
     }
 
@@ -5467,7 +5467,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           return `
             <tr>
               <td data-label="발송 일시">${esc(utcToKst(it.created_at))}</td>
-              <td data-label="봇 / 유형"><b>${esc(WATCH_BOT_LABELS[it.bot_id] || it.bot_id)}</b> ${customKindLabel(it)}</td>
+              <td data-label="서비스 / 유형"><b>${esc(WATCH_BOT_LABELS[it.bot_id] || it.bot_id)}</b> ${customKindLabel(it)}</td>
               <td data-label="수신자"><b>${esc(name)}</b><div class="hist-meta"><code>${esc(it.chat_id)}</code></div></td>
               <td data-label="대상">${target}</td>
               <td data-label="관측값">${esc(it.value_text || '-')}</td>
@@ -5536,7 +5536,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               </span>
             </div>
             <div class="hist-meta">${p.is_default ? '기본값 (설정 이력 없음)' : esc(utcToKst(p.updated_at))}</div>
-          </div>`).join('') || '<div class="hist-meta">여행봇 선호 설정 대상이 없습니다 (전원 기본값: 정기 ON · 특가 수신).</div>';
+          </div>`).join('') || '<div class="hist-meta">여행 선호 설정 대상이 없습니다 (전원 기본값: 정기 ON · 특가 수신).</div>';
       } catch (e) {
         statsEl.innerHTML = '';
         listEl.innerHTML = `<div style="color:var(--danger);">맞춤 감시 로드 실패: ${esc(e.message)}</div>`;
@@ -5894,7 +5894,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           silver_bot: '👵 실버케어',
           kids_bot: '👶 자녀 나침반',
           yolo_bot: '🏄 욜로 라이프',
-          menu_bot: '🧭 통합 메뉴봇',
+          menu_bot: '🧭 통합 구독',
           chungyak_bot: '🏠 청약 나침반',
           FINANCE: '📈 시황 브리핑',
           TRAVEL: '✈️ 여행 특가',
@@ -5903,7 +5903,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           SILVER: '👵 실버케어',
           KIDS: '👶 자녀 나침반',
           YOLO: '🏄 욜로 라이프',
-          PORTAL: '🧭 통합 메뉴봇',
+          PORTAL: '🧭 통합 구독',
           CHUNGYAK: '🏠 청약 나침반',
         };
         tbody.innerHTML = jobs.map(j => {
@@ -5917,7 +5917,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
           return `
             <tr>
               <td data-label="발송 일시">${esc(utcToKst(j.finished_at || j.started_at))}</td>
-              <td data-label="봇 / 토픽"><b>${esc(friendlyBot)}</b>${manualBot ? ` <span class="hist-meta">(${esc(manualBot)})</span>` : ` <span class="hist-meta">${esc(j.topic || '')}</span>`}</td>
+              <td data-label="서비스 / 토픽"><b>${esc(friendlyBot)}</b>${manualBot ? ` <span class="hist-meta">(${esc(manualBot)})</span>` : ` <span class="hist-meta">${esc(j.topic || '')}</span>`}</td>
               <td data-label="유형">${dispatchKindLabel(j.kind, j.is_forced)}</td>
               <td data-label="성공률"><b>${pct}%</b> <span class="hist-meta">(${ok}/${total})</span></td>
               <td data-label="상태">${deliveryStatusBadge(j.status)}</td>
@@ -6067,7 +6067,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         JD.botId = jobBotId(res.job);
         const cnt = { SENT: 0, FAILED: 0, UNKNOWN: 0, OTHER: 0 };
         rows.forEach(r => { const s = String(r.status || '').toUpperCase(); if (s === 'SENT') cnt.SENT++; else if (s === 'FAILED') cnt.FAILED++; else if (s === 'UNKNOWN') cnt.UNKNOWN++; else cnt.OTHER++; });
-        document.getElementById('jobDetailSummary').textContent = `총 ${rows.length}명 · 성공 ${cnt.SENT} · 실패 ${cnt.FAILED} · UNKNOWN ${cnt.UNKNOWN} · 기타 ${cnt.OTHER}` + (JD.botId ? ` · 봇 ${JD.botId}` : '');
+        document.getElementById('jobDetailSummary').textContent = `총 ${rows.length}명 · 성공 ${cnt.SENT} · 실패 ${cnt.FAILED} · UNKNOWN ${cnt.UNKNOWN} · 기타 ${cnt.OTHER}` + (JD.botId ? ` · 서비스 ${JD.botId}` : '');
         list.innerHTML = rows.map(r => {
           const s = String(r.status || '').toUpperCase();
           const pick = (s === 'FAILED' || s === 'UNKNOWN')
@@ -6104,8 +6104,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       if (chatIds.length === 0) { toast('정리할 차단 유저가 없습니다.'); return; }
       const sel = document.querySelector('input[name="jdBlockedAction"]:checked');
       const action = sel ? sel.value : 'UNSUBSCRIBE_BOT';
-      if (action === 'UNSUBSCRIBE_BOT' && !JD.botId) { alert('이 잡의 봇을 확인할 수 없어 구독 해지를 할 수 없습니다. 전체 차단을 선택하세요.'); return; }
-      const label = action === 'BLOCK_USER' ? '전체 차단(모든 봇 구독 해지 + 차단 상태)' : `${JD.botId} 구독 해지`;
+      if (action === 'UNSUBSCRIBE_BOT' && !JD.botId) { alert('이 잡의 서비스를 확인할 수 없어 구독 해지를 할 수 없습니다. 전체 차단을 선택하세요.'); return; }
+      const label = action === 'BLOCK_USER' ? '전체 차단(모든 서비스 구독 해지 + 차단 상태)' : `${JD.botId} 구독 해지`;
       if (!confirm(`403 차단 유저 ${chatIds.length}명을 ${label} 처리하시겠습니까?\\n(텔레그램 메시지는 발송되지 않습니다)`)) return;
       try {
         const res = await req('/api/platform/users/handle-blocked', {
@@ -6123,7 +6123,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     function jdStartRetry() {
       const picks = Array.from(document.querySelectorAll('#jobDetailList .jd-pick')).filter(p => p.checked && !p.disabled);
       if (picks.length === 0) { toast('재발송할 실패자를 선택하세요.'); return; }
-      if (!JD.botId) { alert('이 잡의 발송 봇을 확인할 수 없어 재발송할 수 없습니다.'); return; }
+      if (!JD.botId) { alert('이 잡의 발송 서비스를 확인할 수 없어 재발송할 수 없습니다.'); return; }
       const includeUnknown = document.getElementById('jdIncludeUnknown').checked && picks.some(p => p.dataset.status === 'UNKNOWN');
       const targetChatIds = picks.map(p => p.dataset.chatId);
       closeModal('jobDetailModal');
@@ -6522,7 +6522,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const down = up < total;
       // Mobile hides .hmh-word → compact "🟢 8/8"; desktop shows "🟢 정상 8/8"
       chip.innerHTML = `<span>${down ? '🔴' : '🟢'}</span> <span class="hmh-word">${down ? '이상' : '정상'}</span> <span>${Number(up)}/${Number(total)}</span>`;
-      chip.title = `${down ? '🔴 이상' : '🟢 정상'} ${up}/${total} — 봇 가동 상태 보기`;
+      chip.title = `${down ? '🔴 이상' : '🟢 정상'} ${up}/${total} — 서비스 가동 상태 보기`;
     }
 
     function tickSchedulerTimer() {

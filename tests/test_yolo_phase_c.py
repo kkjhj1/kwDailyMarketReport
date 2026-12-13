@@ -216,7 +216,7 @@ def test_phase_d_main_keyboard_is_4_rows_8_buttons() -> None:
     assert [b["callback_data"] for b in rows[1]] == ["yolo:view:next", "yolo:plan:all"]
     assert [b["callback_data"] for b in rows[2]] == ["yolo:view:saved", "yolo:more"]
     assert rows[3][0]["callback_data"] == "yolo:help"
-    assert rows[3][1] == {"text": "🧭 통합 메뉴봇", "url": "https://t.me/KwMenu_bot?start=from_sub"}
+    assert rows[3][1] == {"text": "🧭 통합 구독", "url": "https://t.me/KwMenu_bot?start=from_sub"}
     assert all(len(c.encode("utf-8")) <= MAX_CALLBACK_BYTES for c in _callbacks(markup))
 
 
@@ -255,7 +255,7 @@ def test_home_help_callback_opens_help_card_with_settings_home_portal_footer() -
     assert "이용 가이드" in payload["text"]
     rows = payload["reply_markup"]["inline_keyboard"]
     assert {"yolo:more", "yolo:view:weekend"} <= set(_callbacks(payload["reply_markup"]))
-    assert rows[-1] == [{"text": "🧭 통합 메뉴봇", "url": "https://t.me/KwMenu_bot?start=from_sub"}]
+    assert rows[-1] == [{"text": "🧭 통합 구독", "url": "https://t.me/KwMenu_bot?start=from_sub"}]
 
 
 def test_phase_d_seeds_have_no_bare_home_urls_and_model_rejects_them() -> None:

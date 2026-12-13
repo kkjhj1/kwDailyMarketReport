@@ -70,7 +70,7 @@ def build_slot_gauge(active_count: int, tier: UserTier) -> str:
 
 
 # Alert for legacy `sub:locked:` / stale `gate:` buttons still present in old chat messages.
-SUB_LOCKED_ALERT = "🔒 구독 중인 봇만 대화방에 입장할 수 있습니다.\n먼저 [➕ 구독] 버튼을 눌러 구독을 완료해 주세요."
+SUB_LOCKED_ALERT = "🔒 구독 중인 서비스에만 입장할 수 있습니다.\n먼저 [➕ 구독] 버튼을 눌러 구독을 완료해 주세요."
 
 
 def _bot_deep_link(bot: BotServiceType) -> str:
@@ -84,7 +84,7 @@ def _short_chip(bot: BotServiceType) -> str:
 
 
 def _bot_action_row(bot: BotServiceType, is_sub: bool, context_str: str) -> list[dict[str, str]]:
-    """Subscribed: [🚀 <칩> 입장](url) + [✖️ <칩> 해지]; un-subscribed: single [➕ <봇> 구독하기] (no URL/gate/lock)."""
+    """Subscribed: [🚀 <칩> 입장](url) + [✖️ <칩> 해지]; un-subscribed: single [➕ <서비스> 구독하기] (no URL/gate/lock)."""
     if is_sub:
         chip = _short_chip(bot)
         return [
@@ -132,7 +132,7 @@ def _gate_target_bot(data: str) -> Optional[BotServiceType]:
     return None
 
 
-HIDDEN_BOT_ALERT = "🚧 현재 서비스 준비 중인 봇입니다."
+HIDDEN_BOT_ALERT = "🚧 현재 서비스 준비 중입니다."
 
 # New-subscription entry points: bot id at parts[2] (subscribe) or parts[3] (swap target).
 _NEW_SUB_PREFIXES = ("sub:ask_sub:", "sub:do_sub:", "menu:sub:", "info:sub:")
@@ -247,7 +247,7 @@ def render_main_menu(
             chips = " · ".join(active_bots)
             active_line = f"📌 <b>내 활성 구독 ({len(active_bots)}개)</b>: {chips}\n"
         else:
-            active_line = "📌 <b>내 활성 구독</b>: 아직 구독 중인 봇이 없습니다.\n"
+            active_line = "📌 <b>내 활성 구독</b>: 아직 구독 중인 서비스가 없습니다.\n"
 
     text = (
         f"👋 안녕하세요, <b>{name}</b>님!\n"
@@ -257,16 +257,16 @@ def render_main_menu(
         f"{slot_line}"
         f"{active_line}"
         f"{TG_DIVIDER}\n\n"
-        f"💡 <i>전체 봇을 둘러보시려면 아래 버튼을 누르거나, 찾으시는 단어(예: '시황', '청약', '입시', '여행', '키즈')를 입력하세요!</i>"
+        f"💡 <i>전체 서비스를 둘러보시려면 아래 버튼을 누르거나, 찾으시는 단어(예: '시황', '청약', '입시', '여행', '키즈')를 입력하세요!</i>"
     )
 
-    # [BOT-STD-02] <= 3-row Home: Row 1 구독/봇 찾기, Row 2 active bot shortcuts (max 2; the rest stay
+    # [BOT-STD-02] <= 3-row Home: Row 1 구독/구독 찾기, Row 2 active bot shortcuts (max 2; the rest stay
     # reachable via nav:subs / cat:home), Row 3 내 설정/이용안내. 등급 혜택(nav:tiers)·고객센터(support:home)
     # live on the Settings screen (nav:settings).
     keyboard: list[list[dict[str, str]]] = []
     active_public = [b for b in BotServiceType if b.is_public and (subs or {}).get(b, False)]
     subs_btn_text = f"📋 내 구독 ({len(active_public)})" if subs is not None else "📋 내 구독"
-    keyboard.append([tg_btn(subs_btn_text, "nav:subs"), tg_btn("📂 봇 찾기", "cat:home")])
+    keyboard.append([tg_btn(subs_btn_text, "nav:subs"), tg_btn("📂 구독 찾기", "cat:home")])
     if len(active_public) == 1:
         b = active_public[0]
         keyboard.append([tg_url_btn(f"🚀 {b.short_name} 바로가기", _bot_deep_link(b))])
@@ -323,7 +323,7 @@ def render_subscription_view(
         bot_lines.append(f"   • {html.escape(b.one_line_desc)}")
     if not subscribed_public and not (confirming_bot_id or confirming_sub_bot_id):
         bot_lines.append(
-            "<i>아직 구독 중인 봇이 없습니다.\n아래 [📂 봇 찾기]에서 관심 분야를 탐색해 보세요!</i>"
+            "<i>아직 구독 중인 서비스가 없습니다.\n아래 [📂 구독 찾기]에서 관심 분야를 탐색해 보세요!</i>"
         )
     bot_block = "\n".join(bot_lines)
 
@@ -349,7 +349,7 @@ def render_subscription_view(
         keyboard.append(_sub_confirm_row(pending_sub_bot.value, "subs"))
 
     keyboard.extend([
-        [tg_btn("📂 봇 찾기", "cat:home"), tg_btn("📋 전체 봇", "cat:all")],
+        [tg_btn("📂 구독 찾기", "cat:home"), tg_btn("📋 전체 구독", "cat:all")],
         [tg_btn("💎 등급 혜택", "nav:tiers"), tg_btn("💬 고객센터", "support:home")],
         *tg_footer(home_callback="nav:main"),
     ])
@@ -368,7 +368,7 @@ def render_category_view(
     bots = [b for b in BotServiceType if b.is_public and b.category == category]
 
     lines = [
-        f"<b>{html.escape(category.title)} 봇 카탈로그</b>",
+        f"<b>{html.escape(category.title)} 구독 카탈로그</b>",
         TG_DIVIDER,
     ]
 
@@ -384,9 +384,9 @@ def render_category_view(
         lines.append(f"<i>{_SUB_CONFIRM_HINT} 터치하세요.</i>\n")
 
     if not bots:
-        lines.append("<i>현재 준비 중인 카테고리입니다. 신규 봇이 곧 출시됩니다!</i>")
+        lines.append("<i>현재 준비 중인 카테고리입니다. 신규 서비스가 곧 출시됩니다!</i>")
     else:
-        lines.append(f"총 {len(bots)}개의 전문 봇이 제공되고 있습니다.\n")
+        lines.append(f"총 {len(bots)}개의 전문 서비스가 제공되고 있습니다.\n")
         for i, b in enumerate(bots, 1):
             is_sub = subs.get(b, False)
             status_chip = "🟢 [구독중]" if is_sub else "⚪ [미구독]"
@@ -426,14 +426,14 @@ def render_category_home_view() -> tuple[str, dict[str, Any]]:
     text = (
         f"📂 <b>전체 카테고리 탐색</b>\n"
         f"{TG_DIVIDER}\n"
-        f"원하시는 분야를 선택하시면 세부 봇 목록을 확인하실 수 있습니다.\n\n"
+        f"원하시는 분야를 선택하시면 세부 서비스 목록을 확인하실 수 있습니다.\n\n"
         + "\n".join(lines)
         + f"\n{TG_DIVIDER}"
     )
     keyboard = [cat_buttons[i:i + 2] for i in range(0, len(cat_buttons), 2)]
     keyboard.extend([
         [
-            {"text": "📋 전체 봇 둘러보기", "callback_data": "cat:all"},
+            {"text": "📋 전체 구독 둘러보기", "callback_data": "cat:all"},
         ],
         [
             {"text": NAV_HOME, "callback_data": "nav:main"},
@@ -480,7 +480,7 @@ def render_catalog_all_view(
     """Renders all public bots on one screen with subscription badges and 2-step confirmation buttons."""
     active_count = sum(1 for v in subs.values() if v)
     lines = [
-        "📋 <b>전체 봇 한눈에 보기</b>",
+        "📋 <b>전체 구독 한눈에 보기</b>",
         TG_DIVIDER,
         f"📊 <b>구독 슬롯</b>: <b>{build_slot_gauge(active_count, user.tier)}</b>",
     ]
@@ -521,7 +521,7 @@ def render_catalog_all_view(
 def _context_return_buttons(bot_type: BotServiceType, context_str: str) -> list[dict[str, Any]]:
     """Returns a 'back to where you came from' button for catalog/category contexts."""
     if context_str == "all":
-        return [{"text": "📋 전체 봇 목록", "callback_data": "cat:all"}]
+        return [{"text": "📋 전체 서비스 목록", "callback_data": "cat:all"}]
     if context_str.startswith("cat:"):
         return [{"text": "📂 카테고리", "callback_data": f"cat:view:{bot_type.category.value}"}]
     return []
@@ -587,7 +587,7 @@ def render_quota_swap_view(
     if swappable_bots:
         text += (
             f"\n\n🔄 <b>기존 구독을 [{html.escape(bot_type.short_name)}](으)로 바로 교체할 수 있습니다.</b>\n"
-            f"<i>교체할 봇을 선택해 주세요.</i>"
+            f"<i>변경할 서비스를 선택해 주세요.</i>"
         )
     keyboard = [
         [tg_btn(
@@ -645,7 +645,7 @@ def render_search_results_view(
         lines.append(f"<i>{_SUB_CONFIRM_HINT} 터치하세요.</i>\n")
 
     if not matched_bots:
-        lines.append(f"'{clean_q}'와(과) 일치하는 봇을 찾지 못했습니다. 😢\n")
+        lines.append(f"'{clean_q}'와(과) 일치하는 서비스를 찾지 못했습니다. 😢\n")
         lines.append("💡 <i>추천 검색어: '환율', '시황', '청약', '입시', '여행', '키즈'</i>")
     else:
         for i, b in enumerate(matched_bots, 1):
@@ -692,7 +692,7 @@ def render_tier_benefits_view(user: UserProfile) -> tuple[str, dict[str, Any]]:
         f"• 장중 긴급 급변동 경보 & 항공 특가 즉시 푸시\n\n"
         f"⚫ <b>블랙 (BLACK VIP)</b>\n"
         f"• 구독 슬롯: <b>무제한 (All-Access)</b>\n"
-        f"• 신규 베타 봇 우선 초대 & 1:1 전담 문의\n"
+        f"• 신규 베타 서비스 우선 초대 & 1:1 전담 문의\n"
         f"{TG_DIVIDER}\n"
         f"💡 등급 변경 및 문의는 아래 버튼을 이용해 주세요."
     )
@@ -803,16 +803,16 @@ def render_onboarding_view(user: UserProfile) -> tuple[str, dict[str, Any]]:
     """First-time `/start` card: 3-step guide into bot discovery (re-visits get `render_main_menu`)."""
     name = html.escape(user.first_name or user.username or "회원")
     text = (
-        f"🎉 <b>{name}님, 통합 메뉴봇에 처음 오셨네요!</b>\n"
+        f"🎉 <b>{name}님, 통합 구독에 처음 오셨네요!</b>\n"
         f"{TG_DIVIDER}\n"
-        f"1️⃣ <b>봇 찾기</b>: 관심 분야(시황·여행·입시·청약·키즈…)의 정보봇을 고릅니다.\n"
+        f"1️⃣ <b>구독 찾기</b>: 관심 분야(시황·여행·입시·청약·키즈…)의 정보 서비스를 고릅니다.\n"
         f"2️⃣ <b>구독하기</b>: [➕ 구독] 버튼 한 번이면 정기 알림이 시작됩니다.\n"
-        f"3️⃣ <b>입장하기</b>: 구독한 봇 채팅방에서 맞춤 정보를 받아보세요.\n"
+        f"3️⃣ <b>입장하기</b>: 구독한 서비스에서 맞춤 정보를 받아보세요.\n"
         f"{TG_DIVIDER}\n"
         f"💡 <i>언제든 /menu 로 홈, /settings 로 내 설정을 열 수 있습니다.</i>"
     )
     keyboard = [
-        [tg_btn("📂 봇 찾기", "cat:home"), tg_btn("❓ 이용안내", "nav:help")],
+        [tg_btn("📂 구독 찾기", "cat:home"), tg_btn("❓ 이용안내", "nav:help")],
         [tg_btn(NAV_HOME, "nav:main")],
     ]
     return text, {"inline_keyboard": keyboard}
@@ -826,7 +826,7 @@ def render_settings_view(
     subs = subs or {}
     active_count = sum(1 for v in subs.values() if v)
     active_bots = [b.short_name for b, act in subs.items() if act and b.is_public]
-    active_line = " · ".join(html.escape(b) for b in active_bots) if active_bots else "아직 구독 중인 봇이 없습니다."
+    active_line = " · ".join(html.escape(b) for b in active_bots) if active_bots else "아직 구독 중인 서비스가 없습니다."
     text = (
         f"⚙️ <b>내 설정</b> — {name}님\n"
         f"{TG_DIVIDER}\n"
@@ -846,14 +846,14 @@ def render_settings_view(
 def render_help_view() -> tuple[str, dict[str, Any]]:
     """Renders FAQ and help tips."""
     text = (
-        f"❓ <b>포털 봇 이용 가이드</b>\n"
+        f"❓ <b>통합 구독 이용 가이드</b>\n"
         f"{TG_DIVIDER}\n"
-        f"<b>Q. 원하는 봇을 가장 빠르게 찾는 방법은?</b>\n"
-        f"A. 채팅창에 '환율', '청약', '입시', '여행', '키즈' 등 찾으시는 단어를 그냥 입력하시면 0.1초 만에 봇을 찾아드립니다!\n\n"
+        f"<b>Q. 원하는 서비스를 가장 빠르게 찾는 방법은?</b>\n"
+        f"A. 채팅창에 '환율', '청약', '입시', '여행', '키즈' 등 찾으시는 단어를 그냥 입력하시면 0.1초 만에 서비스를 찾아드립니다!\n\n"
         f"<b>Q. 실수로 해지 버튼을 눌렀는데 바로 해지되나요?</b>\n"
         f"A. 아닙니다! 실수 방지를 위해 [해지 확정] / [취소] 버튼이 펼쳐지며, [취소]를 누르면 안전하게 구독이 유지됩니다.\n\n"
         f"<b>Q. 알림은 어디로 오나요?</b>\n"
-        f"A. 구독을 켜시면 지정된 발송 시간에 각 전문 봇 채널을 통해 고품질 브리핑이 발송됩니다.\n"
+        f"A. 구독을 켜시면 지정된 발송 시간에 각 전문 서비스 구독을 통해 고품질 브리핑이 발송됩니다.\n"
         f"{TG_DIVIDER}"
     )
     keyboard = [
@@ -914,7 +914,7 @@ def _within_tg_limits(text: str) -> bool:
 
 
 def send_admin_new_user_alert(
-    client: TelegramPortalClient, user: UserProfile, source: str = "🧭 통합 안내 메뉴봇"
+    client: TelegramPortalClient, user: UserProfile, source: str = "🧭 통합 구독 안내"
 ) -> bool:
     """Notifies the admin chat of a first-time signup. Never raises (Fail-Open)."""
     admin_chat = _get_admin_chat_id()
@@ -1296,7 +1296,7 @@ def _handle_callback_query_scoped(
                 f"🫡 <b>이미 신청이 접수되어 운영팀 심사 대기 중입니다!</b>\n"
                 f"{TG_DIVIDER}\n"
                 f"• 희망 등급: <b>{html.escape(req_tier)}</b>\n\n"
-                f"관리자 승인 즉시 봇을 통해 승인 완료 알림을 보내드리겠습니다.\n"
+                f"관리자 승인 즉시 이 채팅으로 승인 완료 알림을 보내드리겠습니다.\n"
                 f"{TG_DIVIDER}"
             )
         else:
@@ -1309,7 +1309,7 @@ def _handle_callback_query_scoped(
                 f"• 희망 등급: <b>{html.escape(req_tier)}</b>\n"
                 f"• 접수 일시: <code>{now_str}</code>\n\n"
                 f"운영팀 관리자 페이지로 신청서가 안전하게 접수되었습니다. 🫡\n"
-                f"관리자 승인 즉시 봇을 통해 승인 완료 알림을 보내드리겠습니다.\n"
+                f"관리자 승인 즉시 이 채팅으로 승인 완료 알림을 보내드리겠습니다.\n"
                 f"{TG_DIVIDER}"
             )
         done_markup = {

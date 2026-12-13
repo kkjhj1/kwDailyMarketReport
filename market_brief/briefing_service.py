@@ -394,7 +394,7 @@ def _generate_bot_briefing_uncached(bot_id: str, preset: Optional[str] = None, d
     # 3. ADMISSION BOT (입시 & 교육 큐레이션) -> AdmissionDatabase / AICurator
     # =========================================================================
     elif bot_id == "admission_bot" or bot_id == "edu_bot":
-        admission_url = _get_env_val("ADMISSION_REPORT_URL", "http://161.33.196.211:8002/reports/admission_latest.html")
+        admission_url = _get_env_val("ADMISSION_REPORT_URL", "https://www.adiga.kr")
         try:
             from admission_brief.ai_curator import AICurator
             from admission_brief.models import TargetGrade, BriefingType
@@ -406,7 +406,7 @@ def _generate_bot_briefing_uncached(bot_id: str, preset: Optional[str] = None, d
             adm_db = AdmissionDatabase(db_path=adm_db_path)
 
             if preset_id == "ticketing":
-                events = adm_db.list_all_events()
+                events = adm_db.list_all_events(include_expired=False)
                 ticketing_events = [e for e in events if e.event_type == BriefingType.TICKETING_ALERT]
                 if ticketing_events:
                     briefing = curator.curate_event_briefing(ticketing_events[0])
@@ -469,7 +469,7 @@ def _generate_bot_briefing_uncached(bot_id: str, preset: Optional[str] = None, d
                 )
             mem_db.close()
             GATE_REGISTRY.update_preset_url("bot_silver", silver_link)
-            inline_keyboard = [[build_gate_button("bot_silver", f"👵 실버케어 봇에서 내 부모님 혜택 찾기 (@{silver_un})")]]
+            inline_keyboard = [[build_gate_button("bot_silver", f"👵 실버케어 구독에서 내 부모님 혜택 찾기 (@{silver_un})")]]
         except Exception as e:
             logger.error(f"Error generating silver_bot briefing: {e}", exc_info=True)
             title = f"👵 [실버케어 브리핑] {now_str}"
@@ -508,13 +508,13 @@ def _generate_bot_briefing_uncached(bot_id: str, preset: Optional[str] = None, d
                 )
             mem_db.close()
             GATE_REGISTRY.update_preset_url("bot_kids", kids_link)
-            inline_keyboard = [[build_gate_button("bot_kids", f"👶 키즈봇에서 해열제·달빛병원·나들이 보기 (@{kids_un})")]]
+            inline_keyboard = [[build_gate_button("bot_kids", f"👶 키즈 구독에서 해열제·달빛병원·나들이 보기 (@{kids_un})")]]
         except Exception as e:
             logger.error(f"Error generating kids_bot briefing: {e}", exc_info=True)
             title = f"👶 [키즈 나침반 브리핑] {now_str}"
             content_html = f"<b>👶 [키즈 나침반 브리핑]</b>\n<i>{now_str}</i>\n\n키즈 나침반 데이터 생성 중 오류: {html.escape(str(e))}"
             GATE_REGISTRY.update_preset_url("bot_kids", kids_link)
-            inline_keyboard = [[build_gate_button("bot_kids", f"👶 키즈봇 바로가기 (@{kids_un})")]]
+            inline_keyboard = [[build_gate_button("bot_kids", f"👶 키즈 구독 바로가기 (@{kids_un})")]]
 
     # =========================================================================
     # 6. YOLO BOT (욜로 1인 라이프 큐레이션) -> YoloDatabase(:memory:)
@@ -544,7 +544,7 @@ def _generate_bot_briefing_uncached(bot_id: str, preset: Optional[str] = None, d
                     precip_mm=12.0,
                     feels_like_c=16.0,
                 )
-                title = f"☔ [욜로봇] 우천·악천후 실내 플랜 B 큐레이션 ({now_str})"
+                title = f"☔ [욜로 구독] 우천·악천후 실내 플랜 B 큐레이션 ({now_str})"
             else:
                 sample_user = YoloUserProfile(
                     chat_id="preview_weekly",
@@ -555,19 +555,19 @@ def _generate_bot_briefing_uncached(bot_id: str, preset: Optional[str] = None, d
                 from yolo_brief.weather_engine import fetch_live_weather_snapshot
 
                 snap = fetch_live_weather_snapshot("1100000000")
-                title = f"🏄 [욜로봇] 이번 주 1인 라이프 큐레이션 ({now_str})"
+                title = f"🏄 [욜로 구독] 이번 주 1인 라이프 큐레이션 ({now_str})"
 
             match = match_curations(sample_user, curations, snapshot=snap, ref_date=now_kst.date())
             content_html, _ = render_curation_card(sample_user, match)
             mem_db.close()
             GATE_REGISTRY.update_preset_url("bot_yolo", yolo_link)
-            inline_keyboard = [[build_gate_button("bot_yolo", f"🏄 욜로봇에서 내 성향 맞춤 추천받기 (@{yolo_un})")]]
+            inline_keyboard = [[build_gate_button("bot_yolo", f"🏄 욜로 구독에서 내 성향 맞춤 추천받기 (@{yolo_un})")]]
         except Exception as e:
             logger.error(f"Error generating yolo_bot briefing: {e}", exc_info=True)
-            title = f"🏄 [욜로봇 브리핑] {now_str}"
-            content_html = f"<b>🏄 [욜로봇 브리핑]</b>\n<i>{now_str}</i>\n\n욜로 큐레이션 데이터 생성 중 오류: {html.escape(str(e))}"
+            title = f"🏄 [욜로 구독 브리핑] {now_str}"
+            content_html = f"<b>🏄 [욜로 구독 브리핑]</b>\n<i>{now_str}</i>\n\n욜로 큐레이션 데이터 생성 중 오류: {html.escape(str(e))}"
             GATE_REGISTRY.update_preset_url("bot_yolo", yolo_link)
-            inline_keyboard = [[build_gate_button("bot_yolo", f"🏄 욜로봇 바로가기 (@{yolo_un})")]]
+            inline_keyboard = [[build_gate_button("bot_yolo", f"🏄 욜로 구독 바로가기 (@{yolo_un})")]]
 
     # =========================================================================
     # 7. MENU BOT (통합 포털) -> .env usernames & telegram links (6대 정보봇)
@@ -580,18 +580,18 @@ def _generate_bot_briefing_uncached(bot_id: str, preset: Optional[str] = None, d
         kids_un = get_bot_username("kids_bot", db=db) or "KwKids_bot"
         yolo_un = get_bot_username("yolo_bot", db=db) or "KwYolo_bot"
 
-        title = f"🧭 [통합 메뉴봇 공식 카탈로그] {now_str}"
+        title = f"🧭 [통합 구독 공식 카탈로그] {now_str}"
         content_html = (
-            f"<b>🧭 [통합 안내 포털] 봇 구독 서비스에 오신 것을 환영합니다!</b>\n\n"
-            f"원하시는 전문 정보봇을 선택하여 구독하시면 정기 브리핑을 실시간으로 수신하실 수 있습니다.\n\n"
-            f"<b>[현재 운영 중인 6대 전문 정보봇]</b>\n"
+            f"<b>🧭 [통합 안내 포털] 정보 구독 서비스에 오신 것을 환영합니다!</b>\n\n"
+            f"원하시는 전문 정보 서비스를 선택하여 구독하시면 정기 브리핑을 실시간으로 수신하실 수 있습니다.\n\n"
+            f"<b>[현재 운영 중인 6대 전문 정보 서비스]</b>\n"
             f"📈 <b>시황</b> (@{brief_un}): 07:50 모닝시황, 15:40 마감시황, 급변동 긴급알림\n"
             f"✈️ <b>여행</b> (@{travel_un}): 실시간 특가 항공권 및 AI 시즌별 추천지 가이드\n"
             f"🎓 <b>입시</b> (@{edu_un}): 학년별 주간 입시 큐레이션 및 설명회 티켓팅 알림\n"
             f"👵 <b>실버케어</b> (@{silver_un}): 부모님 맞춤 동사무소·보건소 복지 및 주간 효도 브리핑\n"
             f"👶 <b>자녀</b> (@{kids_un}): 주말 아이 맞춤 나들이 추천 및 해열제·달빛병원 3초 가이드\n"
             f"🏄 <b>욜로</b> (@{yolo_un}): 4대 성향별 1인 라이프·취미·혼여 큐레이션 및 실내 플랜 B\n\n"
-            f"<i>※ 화이트 등급(무료)은 1개 봇, 그린 3개, 레드 5개, 블랙은 전체 봇을 이용하실 수 있습니다.</i>"
+            f"<i>※ 화이트 등급(무료)은 1개 서비스, 그린 3개, 레드 5개, 블랙은 전체 서비스를 이용하실 수 있습니다.</i>"
         )
         GATE_REGISTRY.update_preset_url("bot_brief", f"https://t.me/{brief_un}")
         GATE_REGISTRY.update_preset_url("bot_travel", f"https://t.me/{travel_un}")

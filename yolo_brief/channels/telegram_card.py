@@ -1,4 +1,4 @@
-"""[TG-01/02/03/04] Slim Mobile 1-Line-1-Info Card Renderer for YOLO Bot (욜로봇).
+"""[TG-01/02/03/04] Slim Mobile 1-Line-1-Info Card Renderer for YOLO Bot (욜로 구독).
 - Enforces visible text <= 1,800 chars and raw HTML <= 3,500 chars ([TG-01]).
 - Escapes all dynamic text via `html.escape()` ([TG-02]).
 - Enforces 64-byte UTF-8 limit on all `callback_data` ([TG-04]).
@@ -163,7 +163,7 @@ def build_main_keyboard(
     user: YoloUserProfile, match: Optional[MatchResult] = None
 ) -> dict[str, Any]:
     """[BOT-STD-02] 4-row Home (<= 9 buttons): `📘 1~3번` / `▶ 다음 | 🎯 맞춤 플랜` /
-    `⭐ 보관함 | ⚙️ 설정·더보기` / `❓ 도움말 | 🧭 통합 메뉴봇`.
+    `⭐ 보관함 | ⚙️ 설정·더보기` / `❓ 도움말 | 🧭 통합 구독`.
 
     Time slots, profile, area, fallback toggle, rain preview, archetype switch,
     unsubscribe and the web magazine URL all live behind `[⚙️ 설정·더보기]`
@@ -240,7 +240,7 @@ def render_more_card(user: YoloUserProfile) -> tuple[str, dict[str, Any]]:
 def render_help_card(user: Optional[YoloUserProfile] = None) -> tuple[str, dict[str, Any]]:
     """`/help` usage card."""
     lines = [
-        "❓ <b>나홀로 욜로봇 이용 가이드</b>",
+        "❓ <b>나홀로 욜로 라이프 이용 가이드</b>",
         TG_DIVIDER,
         "🏄 <code>/weekend</code> — 이번 주 내 성향 맞춤 추천 3개",
         "🎯 <code>/plan 2시간 1만원 집</code> — 조건 맞춤 플랜",
@@ -400,7 +400,7 @@ def render_onboarding_card(
     """Renders the /start or archetype selection card."""
     current_arc = user.archetype if user else None
     lines = [
-        "🎯 <b>나홀로 욜로봇 · 취향 성향 선택</b>",
+        "🎯 <b>나홀로 욜로 라이프 · 취향 성향 선택</b>",
         "",
         "혼자 있을 때 에너지를 얻는 나만의 방식을 골라주세요.",
         "사계절 날씨와 100% 1인 맞춤 코스가 실시간 연결됩니다.",
@@ -530,7 +530,7 @@ def render_curation_card(
 def render_unsub_confirm_card() -> tuple[str, dict[str, Any]]:
     """[TG-04] In-Place 2-step confirmation for unsubscribe action."""
     text = (
-        "🔕 <b>나홀로 욜로봇 정기 브리핑 해지 확인</b>\n"
+        "🔕 <b>나홀로 욜로 라이프 정기 브리핑 해지 확인</b>\n"
         f"{TG_DIVIDER}\n"
         "주간 맞춤형 1인 라이프스타일 큐레이션 알림을 중단하시겠습니까?\n"
         "해지 후에도 언제든 <code>/start</code>로 다시 시작할 수 있습니다."

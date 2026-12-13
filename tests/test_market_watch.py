@@ -904,7 +904,7 @@ class TestRouterAndManager(DbTestCase):
         rows = menu["inline_keyboard"]
         self.assertEqual(len(rows), 4)
         self.assertEqual([b.get("callback_data") for b in rows[2]], ["info:settings:brief_bot", "info:help:brief_bot"])
-        self.assertEqual(rows[3][0]["text"], "🧭 통합 메뉴봇")
+        self.assertEqual(rows[3][0]["text"], "🧭 통합 구독")
         self.assertTrue(rows[3][0]["url"].endswith("?start=from_sub"))
         self.assertNotIn("info:unsub:brief_bot", [b.get("callback_data") for r in rows for b in r])
         settings = self._watch(text="/settings")

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Any, Callable, Iterable, Mapping, Optional
+from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
@@ -331,6 +332,19 @@ class OpenAPICollector:
                 except TypeError:
                     response = self.opener(Request(url), timeout=self.timeout)
             return _read_response(response)
+        except HTTPError as exc:
+            body = ""
+            try:
+                body = (exc.read(1024) or b"").decode("utf-8", errors="replace")
+            except Exception:
+                body = ""
+            if "SERVICE_KEY_IS_NOT_REGISTERED_ERROR" in body:
+                # Fixed message only: never echo the raw body/URL (key-redaction invariant).
+                raise RuntimeError(
+                    "UNSUBSCRIBED_API_KEY: SERVICE_KEY_IS_NOT_REGISTERED_ERROR "
+                    "(data.go.kr B553457/cultureinfo 활용신청 필요)"
+                ) from None
+            raise RuntimeError(_safe_error(exc)) from None
         except Exception as exc:
             raise RuntimeError(_safe_error(exc)) from None
 

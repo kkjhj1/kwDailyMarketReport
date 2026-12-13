@@ -121,7 +121,7 @@ class PortalHubUnitTests(unittest.TestCase):
         self.assertIn("(여행 특가, 부모님 복지, 키즈 나침반)", views["cat_home"])
         self.assertIn("(입시 정보)", views["cat_home"])
         self.assertIn("(시황 브리핑, 청약 알림)", views["cat_home"])
-        self.assertIn("전체 봇 한눈에 보기", views["catalog"])
+        self.assertIn("전체 구독 한눈에 보기", views["catalog"])
         for name in ("입시 정보", "청약 알림", "부모님 복지"):
             self.assertIn(name, views["catalog"])
 
@@ -631,7 +631,7 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         self.mock_client.reset_mock()
         self._click(data)
         self.mock_client.answer_callback_query.assert_called_once_with(
-            f"cq_{data}", "🚧 현재 서비스 준비 중인 봇입니다.", show_alert=True
+            f"cq_{data}", "🚧 현재 서비스 준비 중입니다.", show_alert=True
         )
         self.mock_client.edit_message_text.assert_not_called()
         self.mock_client.send_message.assert_not_called()
@@ -655,7 +655,7 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         self._click("sub:do_sub:silver_bot:cat:LIFE")
         self.assertNotEqual(
             self.mock_client.answer_callback_query.call_args.args[1:2],
-            ("🚧 현재 서비스 준비 중인 봇입니다.",),
+            ("🚧 현재 서비스 준비 중입니다.",),
         )
         self.assertTrue(self.portal_db.get_user_subscriptions(self.uid)[BotServiceType.SILVER])
 
@@ -744,7 +744,7 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
     def test_atomic_swap_guard_failures(self):
         self.portal_db.subscribe(self.uid, BotServiceType.BRIEF)
         cases = [
-            (self.uid, BotServiceType.BRIEF, BotServiceType.BRIEF, "동일한 봇"),
+            (self.uid, BotServiceType.BRIEF, BotServiceType.BRIEF, "동일한 서비스"),
             (99999999, BotServiceType.BRIEF, BotServiceType.TRAVEL, "사용자를 찾을 수 없습니다"),
             (self.uid, BotServiceType.KIDS, BotServiceType.TRAVEL, "활성 상태가 아닙니다"),
         ]
@@ -816,7 +816,7 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         self.assertEqual(order, sorted(order))
         for hidden in (BotServiceType.YOLO,):
             self.assertNotIn(hidden.short_name, text)
-        self.assertIn("전체 봇 한눈에 보기", text)
+        self.assertIn("전체 구독 한눈에 보기", text)
         self.assertNotIn("6개", text)
         self.assertEqual(text.count("[🟢 구독중]"), 1)
         self.assertEqual(text.count("[⚪ 미구독]"), 5)
@@ -841,7 +841,7 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
             self.mock_client.reset_mock()
             self._click(data)
             self.mock_client.answer_callback_query.assert_called_once_with(f"cq_{data}")
-            self.assertIn("전체 봇 한눈에 보기", self.mock_client.edit_message_text.call_args.args[2])
+            self.assertIn("전체 구독 한눈에 보기", self.mock_client.edit_message_text.call_args.args[2])
 
         user = UserProfile(user_id=1, chat_id=1, first_name="t")
         subs = {b: False for b in BotServiceType}
@@ -857,8 +857,8 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
 
     def test_legacy_catalog_and_category_routes_still_work(self):
         for data, marker in (
-            ("cat:all", "전체 봇 한눈에 보기"),
-            ("nav:catalog", "전체 봇 한눈에 보기"),
+            ("cat:all", "전체 구독 한눈에 보기"),
+            ("nav:catalog", "전체 구독 한눈에 보기"),
             ("cat:home", "전체 카테고리 탐색"),
             ("menu:cats", "전체 카테고리 탐색"),
             ("menu:categories", "전체 카테고리 탐색"),
@@ -872,7 +872,7 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         self._click("sub:ask_unsub:kids_bot:all")
         text = self.mock_client.edit_message_text.call_args.args[2]
         markup = self.mock_client.edit_message_text.call_args.kwargs["reply_markup"]
-        self.assertIn("전체 봇 한눈에 보기", text)
+        self.assertIn("전체 구독 한눈에 보기", text)
         self.assertIn("구독을 정말 해지하시겠습니까", text)
         cbs = [b.get("callback_data") for b in _all_buttons(markup)]
         self.assertIn("sub:do_unsub:kids_bot:all", cbs)
@@ -881,7 +881,7 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         self.mock_client.reset_mock()
         self._click("sub:cancel_unsub:all")
         self.assertTrue(self.portal_db.get_user_subscriptions(self.uid)[BotServiceType.KIDS])
-        self.assertIn("전체 봇 한눈에 보기", self.mock_client.edit_message_text.call_args.args[2])
+        self.assertIn("전체 구독 한눈에 보기", self.mock_client.edit_message_text.call_args.args[2])
 
         self.mock_client.reset_mock()
         self._click("sub:do_unsub:kids_bot:all")
@@ -891,7 +891,7 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
             show_alert=True,
         )
         self.assertFalse(self.portal_db.get_user_subscriptions(self.uid)[BotServiceType.KIDS])
-        self.assertIn("전체 봇 한눈에 보기", self.mock_client.edit_message_text.call_args.args[2])
+        self.assertIn("전체 구독 한눈에 보기", self.mock_client.edit_message_text.call_args.args[2])
 
     def test_stale_hidden_bot_unsubscribe_still_works(self):
         """Stale yolo_bot (WIP) buttons: ask_unsub renders a standalone confirm card; do_unsub cleanly unsubscribes."""
@@ -914,7 +914,7 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
             show_alert=True,
         )
         self.assertFalse(self.portal_db.get_user_subscriptions(self.uid)[BotServiceType.YOLO])
-        self.assertIn("전체 봇 한눈에 보기", self.mock_client.edit_message_text.call_args.args[2])
+        self.assertIn("전체 구독 한눈에 보기", self.mock_client.edit_message_text.call_args.args[2])
 
     def test_2step_subscribe_confirmation_across_all_contexts(self):
         """Verify sub:ask_sub -> sub:cancel_sub / sub:do_sub across subs, cat, all, and search contexts."""
@@ -997,10 +997,10 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         self.assertIn("여행 특가", text)
 
         rows = markup["inline_keyboard"]
-        # [BOT-STD-02] Row 1: 내 구독 / 봇 찾기
+        # [BOT-STD-02] Row 1: 내 구독 / 구독 찾기
         self.assertEqual(rows[0], [
             {"text": "📋 내 구독 (2)", "callback_data": "nav:subs"},
-            {"text": "📂 봇 찾기", "callback_data": "cat:home"},
+            {"text": "📂 구독 찾기", "callback_data": "cat:home"},
         ])
         # Row 2: compact 2-column direct entry buttons for the 2 active public bots
         self.assertEqual(len(rows[1]), 2)
@@ -1014,7 +1014,7 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         ])
         self.assertEqual(len(rows), 3)
         cbs = [b.get("callback_data") for b in _all_buttons(markup)]
-        self.assertNotIn("cat:all", cbs, "full catalog is reached via 봇 찾기 / 내 구독, not the hub")
+        self.assertNotIn("cat:all", cbs, "full catalog is reached via 구독 찾기 / 내 구독, not the hub")
 
     def test_main_menu_entry_buttons_by_active_count(self):
         user = UserProfile(user_id=1, chat_id=1, first_name="테스터", tier=UserTier.BLACK)
@@ -1023,7 +1023,7 @@ class PortalHubUxEnhancementTests(unittest.TestCase):
         self.assertTrue(hidden)
         top_row = lambda n: [  # noqa: E731
             {"text": f"📋 내 구독 ({n})", "callback_data": "nav:subs"},
-            {"text": "📂 봇 찾기", "callback_data": "cat:home"},
+            {"text": "📂 구독 찾기", "callback_data": "cat:home"},
         ]
         bottom_row = [
             {"text": "⚙️ 내 설정", "callback_data": "nav:settings"},
@@ -1196,14 +1196,14 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
                 self.assertNotIn(html.escape(b.short_name), text)
         self.assertEqual(text.count("[🟢 구독중]"), 1)
         self.assertEqual(text.count("[⚪ 미구독]"), 0)
-        self.assertNotIn("아직 구독 중인 봇이 없습니다", text)
+        self.assertNotIn("아직 구독 중인 서비스가 없습니다", text)
         self.assertNotIn("<b>x</b>", text)
         rows = markup["inline_keyboard"]
         self.assertEqual(len(rows), 4)
         self.assertEqual(rows[0][0]["text"], "🚀 여행 입장")
         self.assertEqual(rows[-3], [
-            {"text": "📂 봇 찾기", "callback_data": "cat:home"},
-            {"text": "📋 전체 봇", "callback_data": "cat:all"},
+            {"text": "📂 구독 찾기", "callback_data": "cat:home"},
+            {"text": "📋 전체 구독", "callback_data": "cat:all"},
         ])
         self.assertEqual(rows[-2], [
             {"text": "💎 등급 혜택", "callback_data": "nav:tiers"},
@@ -1220,13 +1220,13 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
         subs[BotServiceType.YOLO] = True  # hidden (WIP) subscription never surfaces
         text, markup = render_subscription_view(user, subs)
         self.assertIn(
-            "<i>아직 구독 중인 봇이 없습니다.\n아래 [📂 봇 찾기]에서 관심 분야를 탐색해 보세요!</i>", text
+            "<i>아직 구독 중인 서비스가 없습니다.\n아래 [📂 구독 찾기]에서 관심 분야를 탐색해 보세요!</i>", text
         )
         self.assertNotIn("[🟢 구독중]", text)
         self.assertNotIn(BotServiceType.YOLO.short_name, text)
         self.assertEqual(markup["inline_keyboard"], [
-            [{"text": "📂 봇 찾기", "callback_data": "cat:home"},
-             {"text": "📋 전체 봇", "callback_data": "cat:all"}],
+            [{"text": "📂 구독 찾기", "callback_data": "cat:home"},
+             {"text": "📋 전체 구독", "callback_data": "cat:all"}],
             [{"text": "💎 등급 혜택", "callback_data": "nav:tiers"},
              {"text": "💬 고객센터", "callback_data": "support:home"}],
             [{"text": "🏠 홈", "callback_data": "nav:main"}],
@@ -1241,7 +1241,7 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
         # Un-subscribed public bot -> one confirm row appended after subscribed rows
         text, markup = render_subscription_view(user, subs, confirming_sub_bot_id="kids_bot")
         self.assertIn("[키즈 나침반] 알림을 구독하시겠습니까", text)
-        self.assertNotIn("아직 구독 중인 봇이 없습니다", text)
+        self.assertNotIn("아직 구독 중인 서비스가 없습니다", text)
         rows = markup["inline_keyboard"]
         self.assertEqual(rows[0][0]["text"], "🚀 시황 입장")
         self.assertEqual(rows[1], [
@@ -1387,7 +1387,7 @@ class PortalHubSubscriptionLockTests(unittest.TestCase):
         self._click("sub:locked:travel_bot")
         self.mock_client.answer_callback_query.assert_called_once_with(
             "cq_sub:locked:travel_bot",
-            "🔒 구독 중인 봇만 대화방에 입장할 수 있습니다.\n먼저 [➕ 구독] 버튼을 눌러 구독을 완료해 주세요.",
+            "🔒 구독 중인 서비스에만 입장할 수 있습니다.\n먼저 [➕ 구독] 버튼을 눌러 구독을 완료해 주세요.",
             show_alert=True,
         )
         self.mock_client.edit_message_text.assert_not_called()

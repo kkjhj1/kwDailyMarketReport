@@ -308,7 +308,7 @@ def format_kakao_share_html(plain_text: str) -> str:
     text = (
         "📲 <b>카카오톡 원터치 복사 카드</b>\n"
         "<i>👇 회색 박스를 <b>한 번 탭</b>하면 텍스트가 자동 복사됩니다:</i>\n\n"
-        f"<code>{html.escape(plain_text.strip())}\n\n출처: 에듀브리프 봇 ({SHARE_BOT_HANDLE})</code>"
+        f"<code>{html.escape(plain_text.strip())}\n\n출처: 입시 나침반 구독 ({SHARE_BOT_HANDLE})</code>"
     )
     html_len, visible_len = measure_message(text)
     if html_len > TG_MAX_HTML_LEN or visible_len > TG_MAX_VISIBLE_LEN:

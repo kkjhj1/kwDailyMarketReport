@@ -855,13 +855,25 @@ class AdmissionDatabase:
                 if not self._is_expired(event, now_kst)
             ]
 
-    def list_all_events(self) -> list[AdmissionEvent]:
-        """Lists all registered admission events."""
+    def list_all_events(
+        self,
+        include_expired: bool = True,
+        now: Optional[datetime] = None,
+    ) -> list[AdmissionEvent]:
+        """Lists all registered admission events.
+
+        ``include_expired=True`` (default) preserves legacy behaviour. When False,
+        events whose expiry has passed (per ``_is_expired``) are excluded.
+        """
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM admission_events ORDER BY created_at DESC")
             rows = cursor.fetchall()
-            return [self._row_to_event(r) for r in rows]
+            events = [self._row_to_event(r) for r in rows]
+        if include_expired:
+            return events
+        now_kst = self._to_kst(now or datetime.now(KST))
+        return [ev for ev in events if not self._is_expired(ev, now_kst)]
 
     def get_hot_events(
         self,

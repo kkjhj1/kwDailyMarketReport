@@ -867,9 +867,9 @@ def create_admin_app(
     def test_platform_bot(bot_id: str):
         bot = sub_engine.get_bot(bot_id)
         if not bot:
-            raise HTTPException(status_code=404, detail="봇을 찾을 수 없습니다.")
+            raise HTTPException(status_code=404, detail="서비스를 찾을 수 없습니다.")
         if not bot.token or not bot.token.strip():
-            raise HTTPException(status_code=400, detail="해당 봇에 등록된 토큰이 없습니다. 먼저 토큰을 입력해 주세요.")
+            raise HTTPException(status_code=400, detail="해당 서비스에 등록된 토큰이 없습니다. 먼저 토큰을 입력해 주세요.")
         try:
             me = TelegramBotTransport(bot.token).get_me()
         except Exception as exc:
@@ -913,9 +913,9 @@ def create_admin_app(
         verify_admin_token(request)
         bot = sub_engine.get_bot(bot_id)
         if not bot:
-            raise HTTPException(status_code=404, detail="봇을 찾을 수 없습니다.")
+            raise HTTPException(status_code=404, detail="서비스를 찾을 수 없습니다.")
         if not bot.token or not bot.token.strip():
-            raise HTTPException(status_code=400, detail="토큰이 등록되지 않은 봇입니다.")
+            raise HTTPException(status_code=400, detail="토큰이 등록되지 않은 서비스입니다.")
         try:
             return bot_manager.sync_bot_updates_once(bot_id)
         except Exception as exc:
@@ -1147,7 +1147,7 @@ def create_admin_app(
 
         active_subs = [s["bot_id"] for s in profile.get("active_subscriptions", [])]
         if bot_id not in active_subs:
-            raise HTTPException(status_code=400, detail=f"유저가 [{bot_id}] 봇을 구독하고 있지 않습니다.")
+            raise HTTPException(status_code=400, detail=f"유저가 [{bot_id}] 서비스를 구독하고 있지 않습니다.")
 
         now_mono = time.monotonic()
         last_ts = _dispatch_last_sent.get((uid, bot_id), 0.0)
@@ -1262,7 +1262,7 @@ def create_admin_app(
     def broadcast_to_bot_subscribers(req: BotBroadcastRequest):
         bot = sub_engine.get_bot(req.bot_id)
         if not bot:
-            raise HTTPException(status_code=404, detail="봇을 찾을 수 없습니다.")
+            raise HTTPException(status_code=404, detail="서비스를 찾을 수 없습니다.")
         if not bot.token or not bot.token.strip():
             raise HTTPException(status_code=400, detail=f"[{bot.name}]에 텔레그램 토큰이 등록되어 있지 않습니다.")
 
@@ -1703,7 +1703,7 @@ def create_admin_app(
 
         return {
             "success": True,
-            "message": "✅ 6대 전문 정보봇(시황·여행·입시·실버·키즈·욜로) 전체 수신자 변수 동기화 완료!",
+            "message": "✅ 6대 전문 정보 서비스(시황·여행·입시·실버·키즈·욜로) 전체 수신자 변수 동기화 완료!",
             "details": results,
         }
 

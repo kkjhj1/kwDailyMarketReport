@@ -194,7 +194,7 @@ def test_main_menu_inline_keyboard_routes_to_known_callbacks():
     assert all(len(row) <= 2 for row in kb["inline_keyboard"])
     # Row 4: standard portal URL button
     assert len(kb["inline_keyboard"]) == 4
-    assert kb["inline_keyboard"][-1] == [{"text": "🧭 통합 메뉴봇", "url": "https://t.me/KwMenu_bot?start=from_sub"}]
+    assert kb["inline_keyboard"][-1] == [{"text": "🧭 통합 구독", "url": "https://t.me/KwMenu_bot?start=from_sub"}]
     assert all(len(cb.encode("utf-8")) <= 64 for cb in cbs)
 
 

@@ -108,3 +108,42 @@ def test_partial_snapshot_does_not_deactivate_and_complete_snapshot_does():
     assert db.conn.execute("SELECT is_active FROM kids_experiences WHERE external_id='two'").fetchone()[0] == 0
     assert db.list_experiences(region_sido="서울")
 
+
+def _http_error_opener(body: bytes, code: int = 403):
+    import io
+    from urllib.error import HTTPError
+
+    def opener(*args, **kwargs):
+        raise HTTPError("https://apis.data.go.kr/x?serviceKey=SECRET", code, "Forbidden", {}, io.BytesIO(body))
+    return opener
+
+
+def test_request_maps_unregistered_key_403_to_clear_error():
+    import pytest
+
+    collector = OpenAPICollector(
+        KidsCompassDatabase(":memory:"),
+        opener=_http_error_opener(b"<OpenAPI_ServiceResponse>SERVICE_KEY_IS_NOT_REGISTERED_ERROR</OpenAPI_ServiceResponse>"),
+        environ={"DATA_GO_KR_SERVICE_KEY": "SECRET"},
+    )
+    with pytest.raises(RuntimeError) as info:
+        collector._request("https://apis.data.go.kr/x?serviceKey=SECRET")
+    msg = str(info.value)
+    assert msg.startswith("UNSUBSCRIBED_API_KEY: SERVICE_KEY_IS_NOT_REGISTERED_ERROR")
+    assert "SECRET" not in msg
+
+
+def test_request_other_http_error_stays_redacted():
+    import pytest
+
+    collector = OpenAPICollector(
+        KidsCompassDatabase(":memory:"),
+        opener=_http_error_opener(b"Forbidden"),
+        environ={"DATA_GO_KR_SERVICE_KEY": "SECRET"},
+    )
+    with pytest.raises(RuntimeError) as info:
+        collector._request("https://apis.data.go.kr/x?serviceKey=SECRET")
+    msg = str(info.value)
+    assert "UNSUBSCRIBED_API_KEY" not in msg
+    assert "SECRET" not in msg
+

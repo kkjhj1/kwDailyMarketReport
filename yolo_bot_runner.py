@@ -187,7 +187,7 @@ def run_demo(ref_date: date = date(2026, 10, 17)) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="YOLO Bot (욜로봇) Runner")
+    parser = argparse.ArgumentParser(description="YOLO Bot (욜로 서비스) Runner")
     parser.add_argument(
         "--demo",
         action="store_true",

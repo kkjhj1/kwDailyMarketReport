@@ -307,7 +307,7 @@ class OnboardingBriefingDeliveryTests(unittest.TestCase):
         cases = [
             ("silver_bot", "AGE_65", "직전 발송 실버케어 브리핑"),
             ("kids_bot", "PRESCHOOL", "직전 발송 키즈 나침반 브리핑"),
-            ("yolo_bot", "URBAN_HIPSTER", "직전 발송 욜로봇 큐레이션"),
+            ("yolo_bot", "URBAN_HIPSTER", "직전 발송 욜로 구독 큐레이션"),
         ]
         for bot_id, target_code, expected_banner in cases:
             # WIP bots (yolo_bot) block direct /start subscription (BOT_WIP); silver_bot is PUBLIC.

@@ -190,9 +190,9 @@ def render_guide_html(item: dict, bot_url: str = "") -> str:
         sections.append(f"<section class=\"warning\"><h2>안전 주의사항</h2><p>{safety}</p></section>")
     safe_bot_url = _safe_bot_url(bot_url)
     return_button = (
-        f'<a href="{safe_bot_url}">🤖 키즈 나침반 봇으로 돌아가기</a>'
+        f'<a href="{safe_bot_url}">🤖 키즈 나침반 구독으로 돌아가기</a>'
         if safe_bot_url else
-        '<button type="button" onclick="history.back()">🤖 키즈 나침반 봇으로 돌아가기</button>'
+        '<button type="button" onclick="history.back()">🤖 키즈 나침반 구독으로 돌아가기</button>'
     )
     return """<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

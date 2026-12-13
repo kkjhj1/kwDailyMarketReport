@@ -133,7 +133,7 @@ TIER_DEFAULT_SPECS: dict[str, dict[str, Any]] = {
         "max_bots": 1,
         "is_unlimited": False,
         "badge_color": "#64748b",
-        "description": "무료 기본 등급 · 정보봇 1개 선택 사용 가능 (타 봇 이용 시 기존 봇 탈퇴 후 전환)",
+        "description": "무료 기본 등급 · 서비스 1개 선택 사용 가능 (다른 서비스 이용 시 기존 구독 해지 후 전환)",
         "sort_order": 1,
     },
     UserTier.GREEN.value: {
@@ -142,7 +142,7 @@ TIER_DEFAULT_SPECS: dict[str, dict[str, Any]] = {
         "max_bots": 3,
         "is_unlimited": False,
         "badge_color": "#10b981",
-        "description": "그린 멤버십 · 정보봇 최대 3개 동시 구독 가능",
+        "description": "그린 멤버십 · 서비스 최대 3개 동시 구독 가능",
         "sort_order": 2,
     },
     UserTier.RED.value: {
@@ -151,7 +151,7 @@ TIER_DEFAULT_SPECS: dict[str, dict[str, Any]] = {
         "max_bots": 5,
         "is_unlimited": False,
         "badge_color": "#ef4444",
-        "description": "레드 멤버십 · 정보봇 최대 5개 동시 구독 가능",
+        "description": "레드 멤버십 · 서비스 최대 5개 동시 구독 가능",
         "sort_order": 3,
     },
     UserTier.BLACK.value: {
@@ -160,7 +160,7 @@ TIER_DEFAULT_SPECS: dict[str, dict[str, Any]] = {
         "max_bots": 999999,
         "is_unlimited": True,
         "badge_color": "#0f172a",
-        "description": "블랙 VIP · 운영 중인 모든 정보봇 무제한 동시 구독 가능",
+        "description": "블랙 VIP · 운영 중인 모든 서비스 무제한 동시 구독 가능",
         "sort_order": 4,
     },
 }

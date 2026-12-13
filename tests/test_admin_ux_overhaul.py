@@ -187,7 +187,7 @@ class AdminUiUxContractTests(_AppCase):
         tabs = re.findall(r'data-tab="([a-z]+)"', tab_bar)
         self.assertEqual(tabs, ["dashboard", "users", "bots", "history"])
         self.assertIn('class="tab-btn active" data-tab="dashboard"', tab_bar)
-        for label in ("📊 운영", "👥 회원", "🤖 봇·발송", "📜 이력·감사"):
+        for label in ("📊 운영", "👥 회원", "🤖 서비스·발송", "📜 이력·감사"):
             self.assertIn(label, tab_bar)
         self.assertNotRegex(tab_bar, r"[123]\. ")
         self.assertIn('id="userPendingBadge"', tab_bar)
@@ -222,7 +222,7 @@ class AdminUiUxContractTests(_AppCase):
     def test_bot_subtabs_and_simulator_button(self):
         bots = self._between('<section id="pane-bots"', '<section id="pane-dashboard"')
         self.assertEqual(re.findall(r'data-bot-subtab="([a-z]+)"', bots), ["status", "schedules", "kids"])
-        for label in ("📡 봇 현황 &amp; 발송", "⏰ 자동 실행 주기", "👶 콘텐츠 카탈로그", "🧪 시뮬레이터"):
+        for label in ("📡 서비스 현황 &amp; 발송", "⏰ 자동 실행 주기", "👶 콘텐츠 카탈로그", "🧪 시뮬레이터"):
             self.assertIn(label, bots)
         self.assertIn('data-bot-action="open-sim"', bots)
         self.assertIn(".bot-subtab-btn { min-height: 44px;", self.html)
@@ -291,7 +291,7 @@ class AdminUiUxContractTests(_AppCase):
     def test_smart_drawer_groups_empty_bots(self):
         render = self._extract_fn("renderUserBotContext")
         self.assertIn('<details class="ctx-empty-wrap">', render)
-        self.assertIn("미구독·빈 봇 설정 (${emptyCount}개) 보기", render)
+        self.assertIn("미구독·빈 서비스 설정 (${emptyCount}개) 보기", render)
         self.assertIn("userBotContextHasData(userId, ctx)", render)
         has = self._extract_fn("userBotContextHasData")
         self.assertNotIn(".available", has)
@@ -305,7 +305,7 @@ class AdminUiUxContractTests(_AppCase):
         self.assertIn('id="schedStatusBanner"', card)
         self.assertIn('id="schedTaskList"', card)
         summary = self._extract_fn("renderScheduleSummary")
-        for col in ("작업명", "봇", "활성", "다음 실행", "상태"):
+        for col in ("작업명", "서비스", "활성", "다음 실행", "상태"):
             self.assertIn(f"<th>{col}</th>", summary)
         self.assertIn('data-sched-focus="${esc(r.focusId)}"', summary)
         states = self._extract_fn("schedTaskStates")

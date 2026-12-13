@@ -509,7 +509,7 @@ class ExhaustivePortalBotMenuTests(unittest.TestCase):
             callback_data="menu:home"
         )
         self.assertEqual(out["result_code"], "MENU_HOME")
-        self.assertIn("구독 가능한 정보봇 목록", out["reply_html"])
+        self.assertIn("구독 가능한 서비스 목록", out["reply_html"])
 
 
 class ExhaustiveAdmissionBotMenuTests(unittest.TestCase):
@@ -623,7 +623,7 @@ class ExhaustiveAdmissionBotMenuTests(unittest.TestCase):
     def test_three_pillar_main_menu_callbacks_all_route(self):
         """Every main-menu button (3 pillars + settings/help) answers once and renders a screen."""
         cbs = [b["callback_data"] for row in build_admission_main_menu()["inline_keyboard"] for b in row
-               if "callback_data" in b]  # Row 4 is the 🧭 통합 메뉴봇 URL button
+               if "callback_data" in b]  # Row 4 is the 🧭 통합 구독 URL button
         self.assertEqual(cbs, ["adm:essentials", "adm:menu", "adm:knowledge", "adm:settings", "adm:help"])
         # Legacy callbacks remain routable alongside the new pillars.
         for data in cbs + ["adm:todo", "adm:hot", "adm:fact", "adm:gl:menu", "adm:guide:menu", "adm:main"]:

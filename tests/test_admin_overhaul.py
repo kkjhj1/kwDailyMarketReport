@@ -286,7 +286,7 @@ class AdminOverhaulApiTests(unittest.TestCase):
             "min-height: 44px",
             "addEventListener",
             "data-ctx-deactivate-bot",
-            "청약봇 설정",
+            "🏠 청약 설정",
             "w.time_window_text",
             "esc(w.time_window_text)",
             "unavailable(ctx.chungyak_bot)",

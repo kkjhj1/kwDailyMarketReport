@@ -207,7 +207,7 @@ class WatchRadarUI:
             "",
             USAGE,
         ]
-        kb = [[_btn("📋 내 감시 목록", "cy:wr:list")], [_btn("🏠 청약봇 홈", "cy:home")]]
+        kb = [[_btn("📋 내 감시 목록", "cy:wr:list")], [_btn("🏠 청약 구독 홈", "cy:home")]]
         return _fit("\n".join(lines)), {"inline_keyboard": kb}
 
     def render_list(self, chat_id: str, notice: str = "") -> tuple[str, dict[str, Any]]:

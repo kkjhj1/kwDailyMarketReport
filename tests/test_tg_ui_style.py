@@ -37,7 +37,7 @@ BOT_SOURCES = [
 def test_constants():
     assert ui.TG_DIVIDER == "─" * 14 and len(ui.TG_DIVIDER) == 14
     assert ui.TG_BULLET == "•"
-    assert (ui.NAV_HOME, ui.NAV_BACK, ui.NAV_PORTAL) == ("🏠 홈", "◀ 이전", "🧭 통합 메뉴봇")
+    assert (ui.NAV_HOME, ui.NAV_BACK, ui.NAV_PORTAL) == ("🏠 홈", "◀ 이전", "🧭 통합 구독")
     assert (ui.BADGE_ACTIVE, ui.BADGE_WARN, ui.BADGE_PAUSED, ui.BADGE_OFF, ui.BADGE_MUTED, ui.BADGE_DONE) == (
         "🟢", "🟡", "⏸️", "🔴", "🔕", "✅")
 

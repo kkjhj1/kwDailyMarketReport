@@ -822,7 +822,7 @@ class TestAgeQuickStart:
         mk = build_main_menu_keyboard([_parent()], True, YEAR)
         assert _all_callbacks(mk) == [cb("age", 65), cb("age", 60), cb("set"), cb("hlp")]
         assert len(mk["inline_keyboard"]) == 4 and len(mk["inline_keyboard"][2]) == 2
-        assert mk["inline_keyboard"][3] == [{"text": "🧭 통합 메뉴봇", "url": "https://t.me/KwMenu_bot?start=from_sub"}]
+        assert mk["inline_keyboard"][3] == [{"text": "🧭 통합 구독", "url": "https://t.me/KwMenu_bot?start=from_sub"}]
         labels = json.dumps(mk, ensure_ascii=False)
         assert "1961년 이전" in labels and "1962~1966년생" in labels
         # 찜한 혜택(SC:bm)·주간 알림(SC:wk)은 설정 화면으로 이동 — callback 계약 유지

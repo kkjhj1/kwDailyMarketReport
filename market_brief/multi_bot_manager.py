@@ -102,7 +102,7 @@ TIER_ICONS = {
 
 def format_slot_usage(used: int, max_slots: int | None, is_unlimited: bool = False) -> str:
     if is_unlimited or max_slots is None:
-        return f"{used}개 사용 중 (무제한 · 모든 봇 이용 가능)"
+        return f"{used}개 사용 중 (무제한 · 모든 서비스 이용 가능)"
     return f"{used} / {max_slots}개 사용 중"
 
 
@@ -482,7 +482,7 @@ OFFICIAL_BOT_COMMANDS: dict[str, list[dict[str, str]]] = {
         {"command": "help", "description": "❓ 이용 안내"},
     ],
     "travel_bot": [
-        {"command": "start", "description": "🏠 여행봇 시작·온보딩"},
+        {"command": "start", "description": "🏠 여행 구독 시작·온보딩"},
         {"command": "menu", "description": "🧭 메인 메뉴"},
         {"command": "search", "description": "🔍 국가·도시 검색"},
         {"command": "watch", "description": "🔔 내 알림 관리"},
@@ -737,7 +737,7 @@ KIDS_DISPATCH_COMMANDS = frozenset(
 INFO_STOP_TEXTS = {"/stop", "/탈퇴", "/해지", "/구독취소", "/unsubscribe", "탈퇴", "구독취소"}
 INFO_SUBSCRIBE_COMMANDS = {"/start", "/구독"}
 INFO_SUBSCRIBE_CALLBACK_PREFIXES = ("info:sub:", "info:swap:")
-LOCKED_CALLBACK_ALERT = "🔒 현재 구독 중인 봇이 아닙니다. 메뉴봇에서 구독 후 이용해 주세요."
+LOCKED_CALLBACK_ALERT = "🔒 현재 구독 중인 서비스가 아닙니다. 구독 메뉴에서 신청 후 이용해 주세요."
 
 
 def classify_info_access(text: str | None, callback_data: str | None) -> str:
@@ -939,7 +939,7 @@ class MultiBotInteractionRouter:
         if cb.startswith("info:unsub:"):
             return "👋 구독 해지 처리를 진행합니다..."
         if cb.startswith("info:swap:"):
-            return "🔄 봇 교체 구독을 진행합니다..."
+            return "🔄 서비스 변경을 진행합니다..."
         return ""
 
     def handle_interaction(
@@ -965,7 +965,7 @@ class MultiBotInteractionRouter:
         if not bot:
             return {
                 "bot_id": bot_id,
-                "reply_html": "⚠️ 등록되지 않은 봇입니다.",
+                "reply_html": "⚠️ 등록되지 않은 서비스입니다.",
                 "inline_keyboard": [],
                 "callback_toast": None,
                 "result_code": "BOT_NOT_FOUND",
@@ -1036,7 +1036,7 @@ class MultiBotInteractionRouter:
                     res = self.engine.atomic_swap_subscription(uid, old_id, new_id, actor="USER")
                     if res.get("success") and old_id == "brief_bot":
                         self.deactivate_brief_watches(uid, "BRIEF_SWAPPED_OUT")
-                    toast = "✅ 봇 교체 완료!" if res["success"] else res["message"]
+                    toast = "✅ 서비스 변경 완료!" if res["success"] else res["message"]
                     banner_notice = f"{res['message']}\n\n"
                 except ValueError as err:
                     toast = str(err)
@@ -1066,7 +1066,7 @@ class MultiBotInteractionRouter:
         lines.extend(
             [
                 f"{menu_bot.icon_emoji} <b>[{html.escape(menu_bot.name)}]</b>",
-                f"{html.escape(menu_bot.description)}" if menu_bot.description else "원하시는 정보봇을 선택하여 구독하실 수 있습니다.",
+                f"{html.escape(menu_bot.description)}" if menu_bot.description else "원하시는 서비스를 선택하여 구독하실 수 있습니다.",
                 "",
                 f"👤 <b>회원님 등급:</b> {tier_icon} <b>{html.escape(user['tier_name'])}</b>",
                 f"📊 <b>구독 슬롯:</b> <code>{html.escape(slot_str)}</code>",
@@ -1075,10 +1075,10 @@ class MultiBotInteractionRouter:
         if user.get("tier_expires_at"):
             lines.append(f"⏳ <b>등급 유효기한:</b> <code>{html.escape(user['tier_expires_at'][:10])}</code>")
         if user.get("status") == "GRACE_PERIOD":
-            lines.append("⚠️ <i>등급 변경으로 인해 초과 구독 정리 대기 중입니다. [내 구독 관리]에서 유지할 봇을 정리해 주세요.</i>")
+            lines.append("⚠️ <i>등급 변경으로 인해 초과 구독 정리 대기 중입니다. [내 구독 관리]에서 유지할 서비스를 정리해 주세요.</i>")
 
         lines.append(TG_DIVIDER)
-        lines.append("📡 <b>[구독 가능한 정보봇 목록]</b>")
+        lines.append("📡 <b>[구독 가능한 서비스 목록]</b>")
 
         bot_buttons: list[dict[str, Any]] = []
         for b in info_bots:
@@ -1091,7 +1091,7 @@ class MultiBotInteractionRouter:
         keyboard: list[list[dict[str, Any]]] = tg_fit_rows(bot_buttons, cols=2)
 
         lines.append("")
-        lines.append("💡 <i>아래 버튼을 눌러 각 정보봇 상세 안내 확인, 대화방 이동 및 구독/탈퇴를 진행하세요.</i>")
+        lines.append("💡 <i>아래 버튼을 눌러 각 서비스 상세 안내 확인, 구독 이동 및 구독/탈퇴를 진행하세요.</i>")
 
         keyboard.append([tg_btn("📦 구독·탈퇴", "menu:my_subs"), tg_btn("👑 등급 혜택", "menu:tiers")])
 
@@ -1132,7 +1132,7 @@ class MultiBotInteractionRouter:
                 f"🏷️ 카테고리: <code>{html.escape(target.category)}</code>",
                 f"📌 상태: <b>{'✅ 현재 구독 중' if is_sub else '⚪ 미구독'}</b>",
                 "",
-                f"{html.escape(target.description or '유익한 최신 정보를 발송해 드리는 정보봇입니다.')}",
+                f"{html.escape(target.description or '유익한 최신 정보를 발송해 드리는 정보 서비스입니다.')}",
                 "",
                 f"👤 내 슬롯 현황: <code>{html.escape(slot_str)}</code>",
             ]
@@ -1187,9 +1187,9 @@ class MultiBotInteractionRouter:
 
         keyboard: list[list[dict[str, Any]]] = []
         if not active_subs:
-            lines.append("현재 구독 중인 정보봇이 없습니다. 전체 목록에서 원하는 봇을 선택해 보세요!")
+            lines.append("현재 구독 중인 서비스가 없습니다. 전체 목록에서 원하는 서비스를 선택해 보세요!")
         else:
-            lines.append("다른 봇으로 변경하려면 아래에서 기존 봇의 <b>[탈퇴]</b> 버튼을 눌러 슬롯을 비워주세요:")
+            lines.append("다른 서비스로 변경하려면 아래에서 기존 서비스의 <b>[탈퇴]</b> 버튼을 눌러 슬롯을 비워주세요:")
             for s in active_subs:
                 lines.append(f"• {s['icon_emoji']} <b>{html.escape(s['bot_name'])}</b> (구독일: <code>{(s['subscribed_at'] or '')[:10]}</code>)")
                 keyboard.append(
@@ -1211,18 +1211,18 @@ class MultiBotInteractionRouter:
         user = self.engine.get_user_profile(uid) or {}
         tiers = self.engine.get_tiers()
         lines = [
-            "👑 <b>[회원 등급별 봇 구독 가능 개수 안내]</b>",
+            "👑 <b>[회원 등급별 구독 가능 개수 안내]</b>",
             f"현재 회원님 등급: <b>{TIER_ICONS.get(user.get('tier', 'WHITE'), '⚪')} {html.escape(user.get('tier_name', '화이트'))}</b>",
             TG_DIVIDER,
         ]
         for t in tiers:
             icon = TIER_ICONS.get(t["tier_code"], "⚪")
-            limit_txt = "모든 봇 무제한 사용 가능" if t["is_unlimited"] else f"최대 {t['max_bots']}개 봇 동시 사용 가능"
+            limit_txt = "모든 서비스 무제한 사용 가능" if t["is_unlimited"] else f"최대 {t['max_bots']}개 서비스 동시 사용 가능"
             lines.append(f"{icon} <b>{html.escape(t['name'])}</b> : {limit_txt}")
         lines.extend(
             [
                 TG_DIVIDER,
-                "💡 <i>예시: 화이트(무료) 등급에서 [시황봇]을 선택 중일 때 [트렌드봇]을 이용하시려면, 기존 [시황봇]을 탈퇴하거나 원클릭 교체 버튼을 통해 전환하실 수 있습니다.</i>",
+                "💡 <i>예시: 화이트(무료) 등급에서 [시황 구독]을 선택 중일 때 [여행 구독]을 이용하시려면, 기존 [시황 구독]을 탈퇴하거나 원클릭 교체 버튼을 통해 전환하실 수 있습니다.</i>",
             ]
         )
         keyboard = [[tg_btn(NAV_LIST, "menu:home")]]
@@ -1496,7 +1496,7 @@ class MultiBotInteractionRouter:
         elif bot.bot_id in ("admission_bot", "edu_bot"):
             admission_url = os.environ.get(
                 "ADMISSION_REPORT_URL",
-                "http://161.33.196.211:8002/reports/admission_latest.html",
+                "https://www.adiga.kr",
             )
             try:
                 from admission_brief.ai_curator import AICurator
@@ -1726,7 +1726,7 @@ class MultiBotInteractionRouter:
                 mem_db.close()
                 short_lbl = self._resolve_target_short_label(bot, norm_target)
                 header_banner = (
-                    f"🏄 <b>[직전 발송 욜로봇 큐레이션 — {html.escape(short_lbl)}]</b>\n"
+                    f"🏄 <b>[직전 발송 욜로 구독 큐레이션 — {html.escape(short_lbl)}]</b>\n"
                     f"{TG_DIVIDER}\n"
                 )
                 content_html = self._enforce_tg01_limits(header_banner + body_html)
@@ -1740,7 +1740,7 @@ class MultiBotInteractionRouter:
             except Exception as exc:
                 logger.warning("yolo_bot onboarding preview fallback: %s", exc)
                 content_html = (
-                    f"🏄 <b>[직전 발송 욜로봇 큐레이션 ({html.escape(norm_target)})]</b>\n"
+                    f"🏄 <b>[직전 발송 욜로 구독 큐레이션 ({html.escape(norm_target)})]</b>\n"
                     f"{TG_DIVIDER}\n"
                     "선택하신 1인 라이프 성향에 맞춘 이번 주 솔로 인증 액티비티·전시·미식 큐레이션입니다."
                 )
@@ -1767,7 +1767,7 @@ class MultiBotInteractionRouter:
             kb.append([tg_btn("🔄 대상 다시 선택하기", f"info:retarget:{bot.bot_id}")])
 
         if menu_uname:
-            kb.append([{"text": "🧭 메뉴봇(다른 정보봇 보기)", "url": f"https://t.me/{menu_uname}"}])
+            kb.append([{"text": "🧭 통합 구독(다른 서비스 보기)", "url": f"https://t.me/{menu_uname}"}])
 
         result = self._copy_briefing({"html": content_html, "inline_keyboard": kb})
         with self._briefing_cache_lock:
@@ -1853,7 +1853,7 @@ class MultiBotInteractionRouter:
                 "",
                 html.escape(res["message"]),
                 f"📊 현재 구독 슬롯: <code>{html.escape(slot_str)}</code>",
-                "이제 다른 정보봇에 접속하거나 메뉴봇에서 새로운 봇을 구독하실 수 있습니다.",
+                "이제 다른 서비스를 이용하거나 구독 메뉴에서 새로운 서비스를 구독하실 수 있습니다.",
             ]
             kb: list[list[dict[str, Any]]] = []
             if not is_wip_bot_id(bot.bot_id):
@@ -1861,7 +1861,7 @@ class MultiBotInteractionRouter:
                     [{"text": f"🔄 {bot.icon_emoji} {bot.name} 다시 구독하기", "callback_data": f"info:sub:{bot.bot_id}"}]
                 )
             if menu_uname:
-                kb.append([{"text": "🧭 메뉴봇(전체 봇 목록)으로 이동", "url": f"https://t.me/{menu_uname}"}])
+                kb.append([{"text": "🧭 통합 구독(전체 목록)으로 이동", "url": f"https://t.me/{menu_uname}"}])
             return {
                 "bot_id": bot.bot_id,
                 "reply_html": "\n".join(lines),
@@ -1920,7 +1920,7 @@ class MultiBotInteractionRouter:
                 [{"text": f"❌ {bot.name} 구독 탈퇴(해지)", "callback_data": f"info:unsub:{bot.bot_id}"}],
             ]
             if menu_uname:
-                kb.append([{"text": "🧭 메뉴봇(다른 정보봇 보기)", "url": f"https://t.me/{menu_uname}"}])
+                kb.append([{"text": "🧭 통합 구독(다른 서비스 보기)", "url": f"https://t.me/{menu_uname}"}])
             return {
                 "bot_id": bot.bot_id,
                 "reply_html": "\n".join(lines),
@@ -1987,7 +1987,7 @@ class MultiBotInteractionRouter:
                             kb.append(list(BRIEF_WATCH_CTA_ROW))
                         kb.append([{"text": f"❌ {bot.name} 구독 탈퇴(해지)", "callback_data": f"info:unsub:{bot.bot_id}"}])
                         if menu_uname:
-                            kb.append([{"text": "🧭 메뉴봇(전체 봇 목록) 열기", "url": f"https://t.me/{menu_uname}"}])
+                            kb.append([{"text": "🧭 통합 구독(전체 목록) 열기", "url": f"https://t.me/{menu_uname}"}])
                     else:
                         cfg = self._get_target_selection_config(bot)
                         lines.append("")
@@ -1999,14 +1999,14 @@ class MultiBotInteractionRouter:
                         "reply_html": "\n".join(lines),
                         "inline_keyboard": kb,
                         "extra_messages": extra_messages,
-                        "callback_toast": "✅ 기존 봇 탈퇴 및 신규 구독 전환 완료!",
+                        "callback_toast": "✅ 기존 구독 해지 및 신규 구독 전환 완료!",
                         "result_code": "SWAPPED",
                         "user_profile": user,
                     }
                 return {
                     "bot_id": bot.bot_id,
                     "reply_html": f"⚠️ <b>교체 실패:</b> {html.escape(res['message'])}",
-                    "inline_keyboard": [[{"text": "🧭 메뉴봇에서 정리하기", "url": f"https://t.me/{menu_uname}"}]] if menu_uname else [],
+                    "inline_keyboard": [[{"text": "🧭 통합 구독에서 정리하기", "url": f"https://t.me/{menu_uname}"}]] if menu_uname else [],
                     "callback_toast": res["message"],
                     "result_code": res["code"],
                     "user_profile": user,
@@ -2046,7 +2046,7 @@ class MultiBotInteractionRouter:
             sub_note = f"{html.escape(bot.description)}" if bot.description else "유익한 콘텐츠를 전해드리겠습니다."
         else:
             header = f"✅ <b>[{html.escape(bot.icon_emoji + ' ' + bot.name)}] 구독 유지 중</b>"
-            sub_note = "이미 정상적으로 구독 중인 정보봇입니다."
+            sub_note = "이미 정상적으로 구독 중인 서비스입니다."
 
         lines = [
             header,
@@ -2081,7 +2081,7 @@ class MultiBotInteractionRouter:
                 kb.append(list(BRIEF_WATCH_CTA_ROW))
             kb.append([{"text": f"❌ {bot.name} 구독 탈퇴(해지)", "callback_data": f"info:unsub:{bot.bot_id}"}])
             if menu_uname:
-                kb.append([{"text": "🧭 메뉴봇(다른 정보봇 보기)", "url": f"https://t.me/{menu_uname}"}])
+                kb.append([{"text": "🧭 통합 구독(다른 서비스 보기)", "url": f"https://t.me/{menu_uname}"}])
         else:
             # Type B (Target-Selection Bot, e.g. admission_bot, travel_bot):
             # Prompt target selection first -> once selected, user taps [직전 발송 정보 보기] button!
@@ -2128,11 +2128,11 @@ class MultiBotInteractionRouter:
             html.escape(BOT_WIP_MESSAGE),
             TG_DIVIDER,
             f"<b>[{label}]</b>은(는) 아직 신규 구독을 받지 않습니다.",
-            "👇 메뉴봇에서 현재 이용 가능한 정보봇을 확인해 주세요.",
+            "👇 통합 구독에서 현재 이용 가능한 서비스를 확인해 주세요.",
         ]
         kb: list[list[dict[str, Any]]] = []
         if menu_uname:
-            kb.append([{"text": "🧭 메뉴봇으로 이동", "url": f"https://t.me/{menu_uname}"}])
+            kb.append([{"text": "🧭 통합 구독으로 이동", "url": f"https://t.me/{menu_uname}"}])
         return {
             "bot_id": bot.bot_id,
             "reply_html": self._enforce_tg01_limits("\n".join(lines)),
@@ -2152,15 +2152,15 @@ class MultiBotInteractionRouter:
             menu_uname = (menu_bot.telegram_username or "").lstrip("@").strip() if menu_bot else ""
         label = html.escape(f"{bot.icon_emoji} {bot.name}")
         lines = [
-            f"🔒 <b>[{label}] 구독 중인 봇이 아닙니다</b>",
+            f"🔒 <b>[{label}] 구독 중인 서비스가 아닙니다</b>",
             TG_DIVIDER,
-            "이 봇의 브리핑·알림·메뉴는 <b>구독 중인 회원</b>만 이용할 수 있습니다.",
-            "👇 메뉴봇에서 구독하거나 아래 버튼으로 이 봇을 다시 구독해 주세요.",
+            "이 서비스의 브리핑·알림·메뉴는 <b>구독 중인 회원</b>만 이용할 수 있습니다.",
+            "👇 통합 구독에서 신청하거나 아래 버튼으로 이 서비스를 다시 구독해 주세요.",
         ]
         kb: list[list[dict[str, Any]]] = []
         if menu_uname:
-            kb.append([{"text": "🧭 메뉴봇에서 구독하기", "url": f"https://t.me/{menu_uname}"}])
-        kb.append([tg_btn("🔄 이 봇 다시 구독하기", f"info:sub:{normalize_bot_id(bot.bot_id)}")])
+            kb.append([{"text": "🧭 통합 구독에서 신청하기", "url": f"https://t.me/{menu_uname}"}])
+        kb.append([tg_btn("🔄 이 서비스 다시 구독하기", f"info:sub:{normalize_bot_id(bot.bot_id)}")])
         return {
             "bot_id": bot.bot_id,
             "reply_html": "\n".join(lines),
@@ -2187,13 +2187,13 @@ class MultiBotInteractionRouter:
         target_label = f"{target_bot_info['icon_emoji']} {target_bot_info['name']}"
 
         lines = [
-            "🚫 <b>[구독 가능 봇 개수 초과 안내]</b>",
+            "🚫 <b>[구독 가능 서비스 개수 초과 안내]</b>",
             "",
-            f"회원님은 현재 {tier_icon} <b>{html.escape(tier_info['name'])}</b> 등급으로 동시에 최대 <b>{res['max_slots']}개</b>의 봇만 사용할 수 있습니다.",
-            f"📌 <b>현재 구독 중인 봇 ({res['used_slots']}/{res['max_slots']}):</b> {active_list_txt}",
+            f"회원님은 현재 {tier_icon} <b>{html.escape(tier_info['name'])}</b> 등급으로 동시에 최대 <b>{res['max_slots']}개</b>의 서비스만 사용할 수 있습니다.",
+            f"📌 <b>현재 구독 중인 서비스 ({res['used_slots']}/{res['max_slots']}):</b> {active_list_txt}",
             "",
-            f"<b>[{html.escape(target_label)}]</b>을 사용하시려면 기존에 구독 중인 봇을 먼저 탈퇴하셔야 합니다.",
-            "👇 아래 버튼을 누르시면 <b>기존 봇 탈퇴와 동시에 이 봇으로 즉시 전환</b>됩니다!",
+            f"<b>[{html.escape(target_label)}]</b>을 사용하시려면 기존에 구독 중인 서비스를 먼저 해지하셔야 합니다.",
+            "👇 아래 버튼을 누르시면 <b>기존 구독 해지와 동시에 이 서비스로 즉시 전환</b>됩니다!",
         ]
 
         keyboard: list[list[dict[str, Any]]] = []
@@ -2210,7 +2210,7 @@ class MultiBotInteractionRouter:
                 keyboard.append(
                     [
                         {
-                            "text": "🧭 메뉴봇에서 전체 봇·등급 확인",
+                            "text": "🧭 통합 구독에서 전체·등급 확인",
                             "url": f"https://t.me/{menu_meta['telegram_username']}",
                         }
                     ]

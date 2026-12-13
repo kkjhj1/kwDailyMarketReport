@@ -647,7 +647,7 @@ PRESETS: dict[str, tuple[str, str]] = {
 }
 REGULAR_TYPE_TOGGLES: dict[str, str] = {"m": "moosunwi", "p": "public", "g": "general", "d": "deadline_d1"}
 HELP_TEXT = (
-    "🏠 <b>청약 알림봇 안내</b>\n"
+    "🏠 <b>청약 알림 구독 안내</b>\n"
     "🏠 /menu — 홈 (정기·맞춤 알림 선택)\n"
     "📰 /regular — 정기알림: 08:00 시장 공고 다이제스트 (지역·유형·금액·평형)\n"
     "🎯 /custom — 맞춤알림: 내 자격(통장·가점·거주지 등) 기준 즉시 알림\n"
@@ -658,7 +658,7 @@ HELP_TEXT = (
     "🌙 22:00~07:30 맞춤 알림은 08:00에 모아 보내요.\n"
     + DISCLAIMER
 )
-LOCKED_TEXT = "🔒 청약 알림봇 구독 후 이용할 수 있어요. 메뉴봇에서 구독해 주세요."
+LOCKED_TEXT = "🔒 청약 알림 구독 후 이용할 수 있어요. 구독 메뉴에서 신청해 주세요."
 # [BOT-STD-02] `/start` and `/menu` both land on render_home() (`/regular` & `/radar` stay hidden aliases).
 COMMANDS_HUB = ("/start", "/menu")
 COMMANDS_CUSTOM = ("/custom", "/profile", "/프로필", "/조건", "/맞춤")
@@ -1185,7 +1185,7 @@ class ChungyakInteractiveBot:
         p = profile
         prefs = self.db.get_regular_prefs(p.chat_id)
         lines = [
-            "🏠 <b>청약 알림봇</b> · 두 가지 알림을 따로 설정해요",
+            "🏠 <b>청약 알림 구독</b> · 두 가지 알림을 따로 설정해요",
             f"📰 <b>정기알림</b> <b>{'ON' if prefs.is_enabled else 'OFF'}</b> — 매일 08:00 시장 공고 모아보기",
             f"   └ {esc(self._regular_summary(prefs))}",
             f"🎯 <b>맞춤알림</b> <b>{'ON' if p.alerts_on else 'OFF'}</b> — 내 자격에 맞는 공고 즉시 알림",
@@ -1204,7 +1204,7 @@ class ChungyakInteractiveBot:
 
     @staticmethod
     def _nav_footer() -> list[list[dict[str, str]]]:
-        """Shared sub-screen footer: ``[⚙️ 설정 | 🏠 홈]`` + ``[🧭 통합 메뉴봇]``."""
+        """Shared sub-screen footer: ``[⚙️ 설정 | 🏠 홈]`` + ``[🧭 통합 구독]``."""
         return tg_footer(back_callback="cy:set", back_label=NAV_SETTINGS,
                          home_callback="cy:home", portal_url=PORTAL_MENU_URL)
 
