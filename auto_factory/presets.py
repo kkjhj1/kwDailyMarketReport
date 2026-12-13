@@ -138,6 +138,13 @@ PRESETS: Mapping[str, Preset] = _registry(
         ("tests/test_chungyak_bot.py",),
     ),
     Preset(
+        # storage.py (schema + delivery state machine) deliberately stays outside the preset write scope.
+        "channel_hub", "📢 1:N 채널허브", "Group A 1:N 채널 게시·리액션·퍼널",
+        ("channel_hub/models.py", "channel_hub/publisher.py", "channel_hub/telegram.py",
+         "tests/test_channel_hub_storage.py", "tests/test_channel_hub_admin.py"),
+        ("tests/test_channel_hub_storage.py", "tests/test_channel_hub_admin.py"),
+    ),
+    Preset(
         "scripts", "🧪 품질도구", "테스트 품질 감사 스크립트·테스트",
         ("scripts/audit_test_quality.py", "tests/test_audit_test_quality.py"),
         ("tests/test_audit_test_quality.py",),

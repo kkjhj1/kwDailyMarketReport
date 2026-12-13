@@ -340,6 +340,26 @@ class AdminSyncContractTests(unittest.TestCase):
                 self.assertEqual(meta["db_reader"], "MarketBriefDatabase.get_silver_overview")
                 self.assertTrue(callable(getattr(MarketBriefDatabase, "get_silver_overview", None)))
 
+    def test_channel_hub_tables_registered_from_sidecar_schema(self):
+        self.assertIn("channel_hub/storage.py", SCHEMA_SOURCES)
+        hub = _schema_tables()["channel_hub/storage.py"]
+        internal = {"channel_hub_leases", "channel_hub_poll_state"}
+        visible = {"channel_config", "channel_items", "channel_deliveries", "channel_delivery_events",
+                   "channel_reactions", "channel_funnel_counts"}
+        self.assertEqual(hub, visible | internal)
+        for table in internal:
+            with self.subTest(table=table):
+                self.assertIn(table, ADMIN_EXEMPT_TABLES)
+        from market_brief.storage.db import MarketBriefDatabase
+
+        for table in visible:
+            with self.subTest(table=table):
+                meta = ADMIN_SYNC_REGISTRY[table]
+                self.assertEqual((meta["bot_id"], meta["db_file"]), ("channel_hub", "channel_hub.sqlite3"))
+                self.assertTrue(all(" /api/channel-hub/" in a for a in meta["admin_api"]))
+                self.assertTrue(meta["db_reader"].startswith("MarketBriefDatabase.list_channel_hub_"))
+                self.assertTrue(callable(getattr(MarketBriefDatabase, meta["db_reader"].split(".", 1)[1], None)))
+
     def test_silver_migrated_columns_are_surfaced(self):
         """Additive silver_benefits / silver_parents columns read by the Admin overview (old sidecar -> 0 counts)."""
         from silver_care.storage.db import BENEFIT_MIGRATIONS, PARENT_MIGRATIONS

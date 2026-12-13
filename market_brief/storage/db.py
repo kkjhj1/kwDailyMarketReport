@@ -2924,6 +2924,156 @@ class MarketBriefDatabase:
             conn.close()
         return out
 
+    # -------------------------------------------------------------------------
+    # Group A 1:N Channel Hub (sidecar `channel_hub.sqlite3`) — read-only. Never instantiates
+    # ChannelHubDatabase (that would CREATE the sidecar). Missing file / table -> [] / None, never an error.
+    # -------------------------------------------------------------------------
+    CHANNEL_HUB_DB_FILE = "channel_hub.sqlite3"
+    _CHANNEL_HUB_CAP_STATUSES = ("SENT", "SENDING", "UNKNOWN")
+
+    @staticmethod
+    def _channel_hub_limit(limit: Any) -> int:
+        try:
+            return max(1, min(int(limit or 50), 200))
+        except (TypeError, ValueError):
+            return 50
+
+    def _channel_hub_select(self, table: str, sql: str, params: list[Any]) -> list[dict[str, Any]]:
+        conn = self._open_readonly_sidecar(self.CHANNEL_HUB_DB_FILE)
+        if conn is None:
+            return []
+        try:
+            if not self._table_exists(conn, table):
+                return []
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+        except sqlite3.Error:
+            return []
+        finally:
+            conn.close()
+
+    def list_channel_hub_channels(self, today_kst: str | None = None) -> list[dict[str, Any]]:
+        """Group A channel config + today's (KST) AUTO_LIVE cap usage (SENT/SENDING/UNKNOWN)."""
+        today = today_kst or datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
+        conn = self._open_readonly_sidecar(self.CHANNEL_HUB_DB_FILE)
+        if conn is None:
+            return []
+        try:
+            if not self._table_exists(conn, "channel_config"):
+                return []
+            rows = [dict(r) for r in conn.execute("SELECT * FROM channel_config ORDER BY channel_key").fetchall()]
+            usage: dict[str, int] = {}
+            sent_today: dict[str, int] = {}
+            if self._table_exists(conn, "channel_deliveries"):
+                ph = ",".join("?" for _ in self._CHANNEL_HUB_CAP_STATUSES)
+                for r in conn.execute(
+                    f"""SELECT channel_key, status, COUNT(*) AS n FROM channel_deliveries
+                        WHERE dispatch_mode = 'AUTO_LIVE' AND status IN ({ph})
+                        AND substr(scheduled_at_kst, 1, 10) = ? GROUP BY channel_key, status""",
+                    (*self._CHANNEL_HUB_CAP_STATUSES, today),
+                ).fetchall():
+                    usage[r["channel_key"]] = usage.get(r["channel_key"], 0) + int(r["n"])
+                    if r["status"] == "SENT":
+                        sent_today[r["channel_key"]] = int(r["n"])
+            order = {"brief_ch": 0, "travel_ch": 1, "chungyak_ch": 2}
+            rows.sort(key=lambda r: order.get(r["channel_key"], 99))
+            for r in rows:
+                r["today_kst"] = today
+                r["today_sent_count"] = sent_today.get(r["channel_key"], 0)
+                r["today_cap_used"] = usage.get(r["channel_key"], 0)
+            return rows
+        except sqlite3.Error:
+            return []
+        finally:
+            conn.close()
+
+    def list_channel_hub_items(self, channel_key: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        sql, params = (
+            "SELECT channel_key, item_id, slug, source_kind, source_key, content_revision, content_hash, "
+            "is_live, is_sample, source_as_of_kst, created_at, updated_at, length(text_html) AS html_length "
+            "FROM channel_items", [],
+        )
+        if channel_key:
+            sql += " WHERE channel_key = ?"
+            params.append(str(channel_key))
+        sql += " ORDER BY updated_at DESC, item_id LIMIT ?"
+        params.append(self._channel_hub_limit(limit))
+        return self._channel_hub_select("channel_items", sql, params)
+
+    def get_channel_hub_preview(self, channel_key: str, slug: str) -> dict[str, Any] | None:
+        conn = self._open_readonly_sidecar(self.CHANNEL_HUB_DB_FILE)
+        if conn is None:
+            return None
+        try:
+            if not self._table_exists(conn, "channel_items"):
+                return None
+            row = conn.execute(
+                "SELECT * FROM channel_items WHERE channel_key = ? AND slug = ?", (str(channel_key), str(slug))
+            ).fetchone()
+            if row is None:
+                return None
+            out = dict(row)
+            cfg = None
+            if self._table_exists(conn, "channel_config"):
+                cfg = conn.execute(
+                    "SELECT cta_bot_id, cta_bot_username FROM channel_config WHERE channel_key = ?",
+                    (str(channel_key),),
+                ).fetchone()
+            out["cta_bot_id"] = cfg["cta_bot_id"] if cfg else None
+            out["cta_bot_username"] = cfg["cta_bot_username"] if cfg else ""
+            return out
+        except sqlite3.Error:
+            return None
+        finally:
+            conn.close()
+
+    def list_channel_hub_deliveries(
+        self, channel_key: str | None = None, status: str | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        where, params = [], []
+        if channel_key:
+            where.append("channel_key = ?")
+            params.append(str(channel_key))
+        if status:
+            where.append("status = ?")
+            params.append(str(status).strip().upper())
+        sql = (
+            "SELECT delivery_id, channel_key, item_id, content_revision, dispatch_mode, trigger_context, status, "
+            "provider_message_id, attempt_no, lease_owner, lease_expires_at, retry_after_until, error_code, "
+            "error_detail, scheduled_at_kst, sent_at, created_at, updated_at FROM channel_deliveries"
+        )
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY created_at DESC, delivery_id DESC LIMIT ?"
+        params.append(self._channel_hub_limit(limit))
+        return self._channel_hub_select("channel_deliveries", sql, params)
+
+    def list_channel_hub_delivery_events(self, delivery_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        sql, params = "SELECT * FROM channel_delivery_events", []
+        if delivery_id:
+            sql += " WHERE delivery_id = ?"
+            params.append(str(delivery_id))
+        sql += " ORDER BY event_id DESC LIMIT ?"
+        params.append(self._channel_hub_limit(limit))
+        return self._channel_hub_select("channel_delivery_events", sql, params)
+
+    def list_channel_hub_reactions(self, channel_key: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        sql, params = "SELECT * FROM channel_reactions", []
+        if channel_key:
+            sql += " WHERE channel_key = ?"
+            params.append(str(channel_key))
+        sql += " ORDER BY observed_at DESC, message_id DESC, emoji LIMIT ?"
+        params.append(self._channel_hub_limit(limit))
+        return self._channel_hub_select("channel_reactions", sql, params)
+
+    def list_channel_hub_funnel_counts(self, channel_key: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        sql, params = "SELECT * FROM channel_funnel_counts", []
+        if channel_key:
+            sql += " WHERE channel_key = ?"
+            params.append(str(channel_key))
+        sql += " ORDER BY entry_date_kst DESC, entry_count DESC, slug LIMIT ?"
+        params.append(self._channel_hub_limit(limit))
+        return self._channel_hub_select("channel_funnel_counts", sql, params)
+
     @classmethod
     def _chungyak_profile_ext(cls, r: dict[str, Any]) -> dict[str, Any]:
         """맞춤 프로필 확장 컬럼 (old sidecar without the columns -> None). Invalid values -> None."""

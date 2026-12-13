@@ -1024,6 +1024,11 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     .silver-panel { min-width: 0; overflow-wrap: anywhere; }
     .silver-panel .hist-card { min-width: 0; overflow-wrap: anywhere; }
     #silverRefreshBtn { min-height: 44px; min-width: 44px; }
+    .channel-hub-panel { min-width: 0; overflow-wrap: anywhere; }
+    .channel-hub-panel .hist-card { min-width: 0; overflow-wrap: anywhere; }
+    .channel-hub-panel .btn, #channelHubRefreshBtn { min-height: 44px; min-width: 44px; }
+    .channel-hub-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+    .channel-hub-preview { white-space: pre-wrap; word-break: break-word; max-width: 100%; overflow-x: hidden; font-size: 13px; background: var(--bg-soft, #f6f7f9); border-radius: 8px; padding: 10px; }
     .chungyak-panel .form-select, #chungyakRefreshBtn { min-height: 44px; }
 
     /* Mobile Responsive Overrides */
@@ -2414,6 +2419,23 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         <div id="silverGov24List" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
         <div class="watch-section-label">📨 최근 발송 원장 (주간 weekly: · 스마트 smart:)</div>
         <div id="silverDispatchList" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
+      </div>
+
+      <!-- Group A 1:N Channel Hub (sidecar channel_hub.sqlite3 · read-only except pause/resume · never sends) -->
+      <div class="card channel-hub-panel" id="channelHubCard">
+        <div class="watch-panel-head">
+          <h3 class="card-title">📢 1:N 채널 허브 (Group A)</h3>
+          <button class="btn btn-sm hist-touch" id="channelHubRefreshBtn" type="button">🔃 새로고침</button>
+        </div>
+        <div class="watch-section-label">📡 채널 상태 · 오늘 발송 한도 · 조용한 시간</div>
+        <div id="channelHubChannels" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
+        <div class="watch-section-label">🧾 최근 아이템 (미리보기는 발송하지 않습니다)</div>
+        <div id="channelHubItems" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
+        <div id="channelHubPreview" class="hist-card-list"></div>
+        <div class="watch-section-label">📨 최근 발송 원장</div>
+        <div id="channelHubDeliveries" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
+        <div class="watch-section-label">❤️ 반응 · 🔗 유입 퍼널</div>
+        <div id="channelHubEngagement" class="hist-card-list"><div class="hist-meta">불러오는 중...</div></div>
       </div>
 
       <!-- Collapsible Advanced Settings -->
@@ -5221,6 +5243,7 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       loadOpsActionQueue();
       loadDeliveryMonitor('dashboard');
       loadSilverOverview();
+      loadChannelHub();
       try {
         const [ov, setRes] = await Promise.all([
           req('/api/platform/overview'),
@@ -5864,6 +5887,108 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
     (function bindSilverUi() {
       const btn = document.getElementById('silverRefreshBtn');
       if (btn) btn.addEventListener('click', () => loadSilverOverview());
+    })();
+
+    async function loadChannelHub() {
+      const chEl = document.getElementById('channelHubChannels');
+      const itEl = document.getElementById('channelHubItems');
+      const dlEl = document.getElementById('channelHubDeliveries');
+      const enEl = document.getElementById('channelHubEngagement');
+      if (!chEl || !itEl || !dlEl || !enEl) return;
+      try {
+        const [channels, items, deliveries, reactions, funnel] = await Promise.all([
+          req('/api/channel-hub/channels'),
+          req('/api/channel-hub/items?limit=10'),
+          req('/api/channel-hub/deliveries?limit=10'),
+          req('/api/channel-hub/reactions?limit=10'),
+          req('/api/channel-hub/funnel?limit=10'),
+        ]);
+        if (!Array.isArray(channels) || !channels.length) {
+          chEl.innerHTML = '<div class="hist-meta">채널 허브 DB(channel_hub.sqlite3)가 아직 없습니다.</div>';
+        } else {
+          chEl.innerHTML = channels.map(c => {
+            const paused = String(c.paused) === '1' || c.paused === true;
+            const enabled = !(String(c.enabled) === '0' || c.enabled === false);
+            const state = !enabled ? '⛔ 비활성' : (paused ? '⏸️ 일시중지' : '🟢 운영 중');
+            const action = paused ? 'resume' : 'pause';
+            const label = paused ? '▶️ 재개' : '⏸️ 일시중지';
+            return `<div class="hist-card">
+              <div><b>${esc(c.channel_key)}</b> · ${esc(state)} · CTA @${esc(c.cta_bot_username)}</div>
+              <div class="hist-meta">오늘 ${esc(c.today_cap_used ?? 0)}/${esc(c.daily_cap)} (SENT ${esc(c.today_sent_count ?? 0)}) · 조용한 시간 ${esc(c.quiet_start_kst)}~${esc(c.quiet_end_kst)} KST · 간격 ${esc(c.min_spacing_seconds)}초</div>
+              ${paused && c.pause_reason ? `<div class="hist-meta">사유: ${esc(c.pause_reason)}</div>` : ''}
+              <div class="channel-hub-actions">
+                <button type="button" class="btn btn-sm" data-channel-key="${esc(c.channel_key)}" data-action="${esc(action)}">${esc(label)}</button>
+              </div>
+            </div>`;
+          }).join('');
+        }
+        itEl.innerHTML = (Array.isArray(items) && items.length) ? items.map(it => `<div class="hist-card">
+            <div><b>${esc(it.channel_key)}</b> · ${esc(it.slug)} · rev ${esc(it.content_revision)}${String(it.is_sample) === '1' ? ' · 샘플' : ''}</div>
+            <div class="hist-meta">${esc(it.source_kind)}:${esc(it.source_key)} · ${esc(it.updated_at)}</div>
+            <div class="channel-hub-actions">
+              <button type="button" class="btn btn-sm" data-channel-key="${esc(it.channel_key)}" data-slug="${esc(it.slug)}" data-action="preview">👁️ 미리보기</button>
+            </div>
+          </div>`).join('') : '<div class="hist-meta">아이템이 없습니다.</div>';
+        dlEl.innerHTML = (Array.isArray(deliveries) && deliveries.length) ? deliveries.map(d => `<div class="hist-card">
+            <div><b>${esc(d.status)}</b> · ${esc(d.channel_key)} · ${esc(d.dispatch_mode)} · rev ${esc(d.content_revision)}</div>
+            <div class="hist-meta">${esc(d.item_id)} · 시도 ${esc(d.attempt_no)} · ${esc(d.sent_at || d.updated_at)}${d.error_code ? ' · ' + esc(d.error_code) : ''}</div>
+          </div>`).join('') : '<div class="hist-meta">발송 원장이 비어 있습니다.</div>';
+        const rx = (Array.isArray(reactions) ? reactions : []).map(r => `<div class="hist-card"><div>${esc(r.emoji)} ${esc(r.total_count)} · ${esc(r.channel_key)} #${esc(r.message_id)}</div></div>`);
+        const fn = (Array.isArray(funnel) ? funnel : []).map(f => `<div class="hist-card"><div>🔗 ${esc(f.channel_key)} · ${esc(f.slug)} · ${esc(f.entry_date_kst)} · 진입 ${esc(f.entry_count)}</div></div>`);
+        enEl.innerHTML = (rx.length || fn.length) ? rx.concat(fn).join('') : '<div class="hist-meta">반응·유입 기록이 없습니다.</div>';
+      } catch (e) {
+        chEl.innerHTML = `<div class="hist-meta">채널 허브 조회 실패: ${esc(e.message)}</div>`;
+        itEl.innerHTML = '';
+        dlEl.innerHTML = '';
+        enEl.innerHTML = '';
+      }
+    }
+
+    async function channelHubPreview(channelKey, slug) {
+      const box = document.getElementById('channelHubPreview');
+      if (!box) return;
+      try {
+        const p = await req(`/api/channel-hub/preview/${encodeURIComponent(channelKey)}/${encodeURIComponent(slug)}`);
+        const btn = (p.reply_markup && p.reply_markup.inline_keyboard && p.reply_markup.inline_keyboard[0] && p.reply_markup.inline_keyboard[0][0]) || null;
+        box.innerHTML = `<div class="hist-card">
+          <div><b>미리보기</b> · ${esc(p.channel_key)} · ${esc(slug)} · 표시 ${esc(p.visible_length)}자 · ${esc(p.validation)}</div>
+          <div class="channel-hub-preview">${esc(p.text_html)}</div>
+          ${btn ? `<div class="hist-meta">버튼: ${esc(btn.text)} → ${esc(btn.url)}</div>` : '<div class="hist-meta">CTA 버튼 없음</div>'}
+          <div class="hist-meta">※ 미리보기는 텔레그램으로 발송되지 않습니다.</div>
+        </div>`;
+      } catch (e) {
+        box.innerHTML = `<div class="hist-meta">미리보기 실패: ${esc(e.message)}</div>`;
+      }
+    }
+
+    async function channelHubSetPaused(channelKey, action) {
+      try {
+        const opts = { method: 'POST' };
+        if (action === 'pause') {
+          const reason = window.prompt('일시중지 사유 (선택)', '') || '';
+          opts.body = { reason };
+        }
+        await req(`/api/channel-hub/channels/${encodeURIComponent(channelKey)}/${action}`, opts);
+        toast(action === 'pause' ? '채널을 일시중지했습니다.' : '채널을 재개했습니다.');
+      } catch (e) {
+        toast(`채널 상태 변경 실패: ${e.message}`);
+      }
+      loadChannelHub();
+    }
+
+    (function bindChannelHubUi() {
+      const refresh = document.getElementById('channelHubRefreshBtn');
+      if (refresh) refresh.addEventListener('click', () => loadChannelHub());
+      const card = document.getElementById('channelHubCard');
+      if (!card) return;
+      card.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-channel-key][data-action]');
+        if (!btn) return;
+        const key = btn.dataset.channelKey;
+        const action = btn.dataset.action;
+        if (action === 'preview') channelHubPreview(key, btn.dataset.slug || '');
+        else if (action === 'pause' || action === 'resume') channelHubSetPaused(key, action);
+      });
     })();
 
     (function bindChungyakUi() {

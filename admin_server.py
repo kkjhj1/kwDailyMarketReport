@@ -57,6 +57,11 @@ from market_brief.bot_visibility import is_public_bot_id, is_wip_bot_id
 from market_brief.name_resolution import is_placeholder_name, resolve_telegram_display_name
 from market_brief.briefing_service import generate_bot_briefing, send_bot_test_message
 from market_brief.subscription_engine import SubscriptionEngine
+from channel_hub.models import GROUP_A_CHANNELS as CHANNEL_HUB_GROUP_A
+from channel_hub.publisher import build_item_markup as channel_hub_item_markup
+from channel_hub.storage import ChannelHubDatabase
+from channel_hub.telegram import validate_channel_html as channel_hub_validate_html
+from channel_hub.telegram import visible_length as channel_hub_visible_length
 from kids_compass.storage.db import (
     KidsCompassDatabase,
     read_catalog_item_readonly,
@@ -2069,6 +2074,112 @@ def create_admin_app(
     def get_silver_overview_api(request: Request, limit: int = 10):
         verify_admin_token(request)
         return db.get_silver_overview(recent_limit=max(1, min(int(limit), 50)))
+
+    # --- Group A 1:N Channel Hub (sidecar channel_hub.sqlite3) ---------------------------------------------
+    # Reads go through MarketBriefDatabase read-only sidecar readers (never create the file). Only pause/resume
+    # open ChannelHubDatabase for writing. No endpoint here sends Telegram messages.
+    channel_hub_db_path = (
+        None if str(db.db_path).strip() == ":memory:"
+        else Path(db.db_path).resolve().parent / MarketBriefDatabase.CHANNEL_HUB_DB_FILE
+    )
+    app.state.channel_hub_db_path = channel_hub_db_path
+
+    def _channel_hub_key(channel_key: str) -> str:
+        key = str(channel_key or "").strip()
+        if key not in CHANNEL_HUB_GROUP_A:
+            raise HTTPException(status_code=404, detail="알 수 없는 채널입니다.")
+        return key
+
+    def _channel_hub_optional_key(channel_key: str | None) -> str | None:
+        if channel_key is None or not str(channel_key).strip():
+            return None
+        return _channel_hub_key(channel_key)
+
+    async def _channel_hub_set_paused(request: Request, channel_key: str, paused: bool) -> dict[str, Any]:
+        verify_admin_token(request)
+        key = _channel_hub_key(channel_key)
+        if app.state.channel_hub_db_path is None:
+            raise HTTPException(status_code=503, detail="채널 허브 DB 경로를 확인할 수 없습니다.")
+        # [ADMIN-SYNC-04] Admin never creates another bot's sidecar DB: refuse until the hub has initialised it.
+        if not Path(app.state.channel_hub_db_path).is_file():
+            raise HTTPException(status_code=409, detail="채널 허브 DB(channel_hub.sqlite3)가 아직 생성되지 않았습니다.")
+        reason = None
+        if paused:
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            if isinstance(body, dict) and body.get("reason") is not None:
+                reason = str(body.get("reason")).strip()[:200] or None
+        hub = ChannelHubDatabase(app.state.channel_hub_db_path)
+        row = hub.set_channel_paused(key, paused, reason=reason, updated_by="ADMIN_WEB")
+        sub_engine.log_audit(
+            user_id="0", bot_id="channel_hub", action="CHANNEL_PAUSE" if paused else "CHANNEL_RESUME",
+            actor="ADMIN", detail={"channel_key": key, "reason": reason},
+        )
+        return {"ok": True, "channel": row}
+
+    @app.get("/api/channel-hub/channels")
+    def get_channel_hub_channels_api(request: Request):
+        verify_admin_token(request)
+        return db.list_channel_hub_channels()
+
+    @app.post("/api/channel-hub/channels/{channel_key}/pause")
+    async def pause_channel_hub_channel_api(channel_key: str, request: Request):
+        return await _channel_hub_set_paused(request, channel_key, True)
+
+    @app.post("/api/channel-hub/channels/{channel_key}/resume")
+    async def resume_channel_hub_channel_api(channel_key: str, request: Request):
+        return await _channel_hub_set_paused(request, channel_key, False)
+
+    @app.get("/api/channel-hub/items")
+    def get_channel_hub_items_api(request: Request, channel_key: str = "", limit: int = 50):
+        verify_admin_token(request)
+        return db.list_channel_hub_items(channel_key=_channel_hub_optional_key(channel_key), limit=limit)
+
+    @app.get("/api/channel-hub/preview/{channel_key}/{slug}")
+    def get_channel_hub_preview_api(channel_key: str, slug: str, request: Request):
+        verify_admin_token(request)
+        key = _channel_hub_key(channel_key)
+        item = db.get_channel_hub_preview(key, slug)
+        if item is None:
+            raise HTTPException(status_code=404, detail="미리보기할 아이템을 찾을 수 없습니다.")
+        try:
+            markup = channel_hub_item_markup({"cta_bot_username": item.get("cta_bot_username") or ""}, item)
+        except ValueError:
+            markup = None
+        ok, reason = channel_hub_validate_html(item.get("text_html") or "")
+        return {
+            "channel_key": key,
+            "item": item,
+            "text_html": item.get("text_html") or "",
+            "reply_markup": markup,
+            "visible_length": channel_hub_visible_length(item.get("text_html") or ""),
+            "valid": ok,
+            "validation": reason,
+            "sent": False,
+        }
+
+    @app.get("/api/channel-hub/deliveries")
+    def get_channel_hub_deliveries_api(request: Request, channel_key: str = "", status: str = "", limit: int = 50):
+        verify_admin_token(request)
+        return db.list_channel_hub_deliveries(channel_key=_channel_hub_optional_key(channel_key),
+                                              status=status or None, limit=limit)
+
+    @app.get("/api/channel-hub/delivery-events")
+    def get_channel_hub_delivery_events_api(request: Request, delivery_id: str = "", limit: int = 50):
+        verify_admin_token(request)
+        return db.list_channel_hub_delivery_events(delivery_id=delivery_id or None, limit=limit)
+
+    @app.get("/api/channel-hub/reactions")
+    def get_channel_hub_reactions_api(request: Request, channel_key: str = "", limit: int = 50):
+        verify_admin_token(request)
+        return db.list_channel_hub_reactions(channel_key=_channel_hub_optional_key(channel_key), limit=limit)
+
+    @app.get("/api/channel-hub/funnel")
+    def get_channel_hub_funnel_api(request: Request, channel_key: str = "", limit: int = 50):
+        verify_admin_token(request)
+        return db.list_channel_hub_funnel_counts(channel_key=_channel_hub_optional_key(channel_key), limit=limit)
 
     # Public mobile calendar (linked from the chungyak bot's /cal): public notice fields only, zero PII,
     # read-only sidecar. Missing DB / table -> 200 + {"items": []}.

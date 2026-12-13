@@ -24,6 +24,7 @@ SCHEMA_SOURCES: tuple[str, ...] = (
     "chungyak_brief/market_data.py",
     "chungyak_brief/watch_radar.py",
     "silver_care/storage/db.py",
+    "channel_hub/storage.py",
 )
 
 ADMIN_SYNC_REGISTRY: dict[str, dict[str, Any]] = {
@@ -364,6 +365,53 @@ ADMIN_SYNC_REGISTRY: dict[str, dict[str, Any]] = {
         "db_reader": "AdmissionDatabase.personalized_ack_summary",
         "description": "성공한 카드·이벤트의 스트림별 재발송 방지 이력 요약",
     },
+    # --- Group A 1:N Channel Hub (sidecar `channel_hub.sqlite3`; reads read-only, pause/resume via hub DB) -----
+    "channel_config": {
+        "bot_id": "channel_hub",
+        "db_file": "channel_hub.sqlite3",
+        "admin_api": [
+            "GET /api/channel-hub/channels",
+            "POST /api/channel-hub/channels/{channel_key}/pause",
+            "POST /api/channel-hub/channels/{channel_key}/resume",
+        ],
+        "db_reader": "MarketBriefDatabase.list_channel_hub_channels",
+        "description": "1:N 채널 허브 Group A 채널 설정(일시중지·daily_cap 50·조용한 시간 22:00~08:00·간격) — 대시보드 > 1:N 채널 허브",
+    },
+    "channel_items": {
+        "bot_id": "channel_hub",
+        "db_file": "channel_hub.sqlite3",
+        "admin_api": ["GET /api/channel-hub/items", "GET /api/channel-hub/preview/{channel_key}/{slug}"],
+        "db_reader": "MarketBriefDatabase.list_channel_hub_items",
+        "description": "1:N 채널 허브 게시 아이템(slug·content_revision·content_hash) 및 발송 없는 미리보기 — 대시보드 > 1:N 채널 허브",
+    },
+    "channel_deliveries": {
+        "bot_id": "channel_hub",
+        "db_file": "channel_hub.sqlite3",
+        "admin_api": ["GET /api/channel-hub/deliveries"],
+        "db_reader": "MarketBriefDatabase.list_channel_hub_deliveries",
+        "description": "1:N 채널 허브 발송 원장(AUTO_LIVE/DEMO/DRY_RUN/ADMIN_PREVIEW · SENT/FAILED/UNKNOWN 종결) — 대시보드 > 1:N 채널 허브",
+    },
+    "channel_delivery_events": {
+        "bot_id": "channel_hub",
+        "db_file": "channel_hub.sqlite3",
+        "admin_api": ["GET /api/channel-hub/delivery-events"],
+        "db_reader": "MarketBriefDatabase.list_channel_hub_delivery_events",
+        "description": "1:N 채널 허브 발송 상태 전이 이벤트(PENDING→SENDING→SENT/FAILED/UNKNOWN) — 대시보드 > 1:N 채널 허브",
+    },
+    "channel_reactions": {
+        "bot_id": "channel_hub",
+        "db_file": "channel_hub.sqlite3",
+        "admin_api": ["GET /api/channel-hub/reactions"],
+        "db_reader": "MarketBriefDatabase.list_channel_hub_reactions",
+        "description": "1:N 채널 허브 채널 게시물 이모지 반응 스냅샷 — 대시보드 > 1:N 채널 허브",
+    },
+    "channel_funnel_counts": {
+        "bot_id": "channel_hub",
+        "db_file": "channel_hub.sqlite3",
+        "admin_api": ["GET /api/channel-hub/funnel"],
+        "db_reader": "MarketBriefDatabase.list_channel_hub_funnel_counts",
+        "description": "1:N 채널 허브 CTA 딥링크 유입(slug·KST 일자별 진입 수) — 대시보드 > 1:N 채널 허브",
+    },
 }
 
 # Admin endpoints exposing raw chat_id lists (PII): token is REQUIRED (503 when ADMIN_API_TOKEN is unset).
@@ -444,6 +492,8 @@ ADMIN_EXEMPT_TABLES: dict[str, str] = {
     "chungyak_market_cache": "청약 서비스 실거래가 원본 XML 캐시(TTL·negative cache·rate-limit 방어) — 원문 비노출 내부 캐시, 상태 집계만 GET /api/chungyak/market-health로 노출",
     "silver_sessions": "실버케어 서비스 위저드 임시 draft_json·주간 알림 opt-in 싱글톤(채팅별 UI 세션 상태) — 사용자 데이터 원장 아님, 구독 대상은 silver_parents 집계로 노출",
     "admission_push_messages":"입시 서비스 텔레그램 message_id→카드 item_ids 매핑(다중 ACK 버튼 상태 추적) — 결과는 admission_card_acks로 노출되는 내부 상태",
+    "channel_hub_leases": "Publisher와 reaction poller의 단일 실행 lease용 내부 운영 락",
+    "channel_hub_poll_state": "전용 channel bot getUpdates offset용 내부 cursor이며 사용자 데이터가 아님",
 }
 
 

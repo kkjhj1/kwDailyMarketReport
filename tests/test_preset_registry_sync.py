@@ -16,6 +16,7 @@ _PACKAGE_TO_PRESET = {
     "chungyak_brief": "chungyak",
     "admission_brief": "admission",
     "silver_care": "silver",
+    "channel_hub": "channel_hub",
 }
 
 _BOT_ID_TO_PRESET = {
@@ -25,6 +26,7 @@ _BOT_ID_TO_PRESET = {
     "chungyak_bot": "chungyak",
     "admission_bot": "admission",
     "silver_bot": "silver",
+    "channel_hub": "channel_hub",
 }
 
 # Product presets with no SCHEMA_SOURCES / ADMIN_SYNC_REGISTRY footprint, each with a justification.

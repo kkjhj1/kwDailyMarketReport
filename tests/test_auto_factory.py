@@ -3022,7 +3022,8 @@ from auto_factory.presets import (
     parse_unlocked_presets,
 )
 
-ALL_PRESETS = ("brief", "travel", "admission", "portal", "silver", "kids", "yolo", "chungyak", "scripts")
+ALL_PRESETS = ("brief", "travel", "admission", "portal", "silver", "kids", "yolo", "chungyak", "channel_hub",
+               "scripts")
 
 
 def _tg_action_count(d):
