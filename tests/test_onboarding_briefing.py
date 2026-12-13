@@ -306,21 +306,17 @@ class OnboardingBriefingDeliveryTests(unittest.TestCase):
         """Verifies silver_bot, kids_bot, and yolo_bot follow the 3-step target selection -> [정보보기] -> briefing flow."""
         cases = [
             ("silver_bot", "AGE_65", "직전 발송 실버케어 브리핑"),
-            ("kids_bot", "PRESCHOOL", "직전 발송 키즈 나침반 브리핑"),
-            ("yolo_bot", "URBAN_HIPSTER", "직전 발송 욜로 구독 큐레이션"),
+            ("kids_bot", "PRESCHOOL", "직전 발송 키즈 브리핑"),
+            ("yolo_bot", "URBAN_HIPSTER", "직전 발송 여가 구독 큐레이션"),
         ]
         for bot_id, target_code, expected_banner in cases:
-            # WIP bots (yolo_bot) block direct /start subscription (BOT_WIP); silver_bot is PUBLIC.
-            # pre-subscribe as an admin-assigned subscriber so the flow can be verified.
-            wip = is_wip_bot_id(bot_id)
-            if wip:
-                self.engine.attempt_subscribe(
-                    "u_test_1", bot_id, full_name="통합테스터", actor="ADMIN", bypass_quota=True
-                )
+            # All three bots are PUBLIC (yolo_bot = 여가 promoted from WIP): direct /start self-subscribes,
+            # no ADMIN pre-subscription needed.
+            self.assertFalse(is_wip_bot_id(bot_id), bot_id)
 
-            # 1. /start -> SUBSCRIBED (public) / ALREADY_SUBSCRIBED (WIP), no auto-push, shows target options
+            # 1. /start -> SUBSCRIBED, no auto-push, shows target options
             r1 = self.router.handle_interaction(bot_id, "u_test_1", full_name="통합테스터", text="/start")
-            self.assertEqual(r1["result_code"], "ALREADY_SUBSCRIBED" if wip else "SUBSCRIBED", bot_id)
+            self.assertEqual(r1["result_code"], "SUBSCRIBED", bot_id)
             self.assertEqual(len(r1.get("extra_messages") or []), 0)
             cbs1 = [btn["callback_data"] for row in r1["inline_keyboard"] for btn in row if "callback_data" in btn]
             self.assertIn(f"info:target:{bot_id}:{target_code}", cbs1)

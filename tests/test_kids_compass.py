@@ -1,4 +1,4 @@
-"""Kids Compass (키즈 나침반) unit + integration tests. All DBs are :memory: ([TG-06])."""
+"""Kids Compass (키즈) unit + integration tests. All DBs are :memory: ([TG-06])."""
 from __future__ import annotations
 from datetime import date, datetime
 
@@ -576,7 +576,7 @@ def test_portal_hub_registers_kids_alongside_existing_bots():
     for name in ("BRIEF", "ADMISSION", "TRAVEL", "SILVER", "KIDS"):
         assert hasattr(BotServiceType, name)
     kids = BotServiceType.KIDS
-    assert kids.title == "🍼 키즈 나침반 (체험 & 응급육아)" and kids.short_name == "키즈 나침반"
+    assert kids.title == "🍼 키즈 (체험 & 응급육아)" and kids.short_name == "키즈"
     assert kids.category == BotCategory.LIFE and kids.icon == "🍼" and "해열제" in kids.keywords
     assert kids.telegram_handle and not kids.telegram_handle.startswith("@")
 

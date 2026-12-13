@@ -1,4 +1,4 @@
-"""[TG-01/02/03/04] Slim Mobile 1-Line-1-Info Card Renderer for YOLO Bot (욜로 구독).
+"""[TG-01/02/03/04] Slim Mobile 1-Line-1-Info Card Renderer for YOLO Bot (여가 구독).
 - Enforces visible text <= 1,800 chars and raw HTML <= 3,500 chars ([TG-01]).
 - Escapes all dynamic text via `html.escape()` ([TG-02]).
 - Enforces 64-byte UTF-8 limit on all `callback_data` ([TG-04]).
@@ -53,7 +53,7 @@ HELP_BUTTON_TEXT = "❓ 도움말"
 # [BOT-STD-02] Blue [/] menu SSOT for yolo_bot (mirrored by OFFICIAL_BOT_COMMANDS["yolo_bot"]).
 # `/curation` and `/yolo` stay hidden working aliases of `/weekend`.
 YOLO_COMMANDS: tuple[dict[str, str], ...] = (
-    {"command": "start", "description": "🏠 욜로 라이프 시작"},
+    {"command": "start", "description": "🏠 여가 시작"},
     {"command": "menu", "description": "🧭 메인 메뉴"},
     {"command": "weekend", "description": "🏄 이번 주말 핫플레이스"},
     {"command": "plan", "description": "🗓️ 1인 플랜 짜기"},
@@ -224,7 +224,7 @@ def render_more_card(user: YoloUserProfile) -> tuple[str, dict[str, Any]]:
     slot = TimeSlot(user.preferred_time_slot)
     fb_txt = "ON" if user.weather_fallback_enabled else "OFF"
     lines = [
-        "⚙️ <b>나홀로 욜로 · 설정·더보기</b>",
+        "⚙️ <b>여가 · 설정·더보기</b>",
         TG_DIVIDER,
         f"🎯 주 성향: <b>{html.escape(arc_txt)}</b>",
         f"🧩 레벨: <b>{html.escape(user.solo_level_label + mbti_txt)}</b>",
@@ -240,7 +240,7 @@ def render_more_card(user: YoloUserProfile) -> tuple[str, dict[str, Any]]:
 def render_help_card(user: Optional[YoloUserProfile] = None) -> tuple[str, dict[str, Any]]:
     """`/help` usage card."""
     lines = [
-        "❓ <b>나홀로 욜로 라이프 이용 가이드</b>",
+        "❓ <b>여가 이용 가이드</b>",
         TG_DIVIDER,
         "🏄 <code>/weekend</code> — 이번 주 내 성향 맞춤 추천 3개",
         "🎯 <code>/plan 2시간 1만원 집</code> — 조건 맞춤 플랜",
@@ -400,7 +400,7 @@ def render_onboarding_card(
     """Renders the /start or archetype selection card."""
     current_arc = user.archetype if user else None
     lines = [
-        "🎯 <b>나홀로 욜로 라이프 · 취향 성향 선택</b>",
+        "🎯 <b>여가 · 취향 성향 선택</b>",
         "",
         "혼자 있을 때 에너지를 얻는 나만의 방식을 골라주세요.",
         "사계절 날씨와 100% 1인 맞춤 코스가 실시간 연결됩니다.",
@@ -437,13 +437,13 @@ def render_curation_card(
 
     temp_suffix = format_temp_suffix(match.feels_like_c)
     if match.fallback_applied:
-        title_line = "☔ <b>이번 주 나홀로 욜로 · 실내 스마트 대체</b>"
+        title_line = "☔ <b>이번 주 여가 · 실내 스마트 대체</b>"
         weather_line = f"🌧 날씨: <b>{esc_reason}</b> (실내 대체 가동){temp_suffix}"
     elif match.is_severe_weather:
-        title_line = "⚠️ <b>이번 주 나홀로 욜로 · 기상 주의</b>"
+        title_line = "⚠️ <b>이번 주 여가 · 기상 주의</b>"
         weather_line = f"🌧 날씨: <b>{esc_reason}</b>{temp_suffix}"
     else:
-        title_line = f"✨ <b>이번 주 나홀로 욜로 · {esc_season} 큐레이션</b>"
+        title_line = f"✨ <b>이번 주 여가 · {esc_season} 큐레이션</b>"
         weather_line = f"🌤 날씨: <b>{esc_reason}</b> ({esc_area}){temp_suffix}"
 
     slot_suffix = (
@@ -530,7 +530,7 @@ def render_curation_card(
 def render_unsub_confirm_card() -> tuple[str, dict[str, Any]]:
     """[TG-04] In-Place 2-step confirmation for unsubscribe action."""
     text = (
-        "🔕 <b>나홀로 욜로 라이프 정기 브리핑 해지 확인</b>\n"
+        "🔕 <b>여가 정기 브리핑 해지 확인</b>\n"
         f"{TG_DIVIDER}\n"
         "주간 맞춤형 1인 라이프스타일 큐레이션 알림을 중단하시겠습니까?\n"
         "해지 후에도 언제든 <code>/start</code>로 다시 시작할 수 있습니다."
@@ -695,7 +695,7 @@ def render_saved_locker_card(
         safe_done = list(done_curations)
 
     lines: list[str] = [
-        "⭐ <b>나홀로 욜로 · 내 찜 &amp; 완료 보관함</b>",
+        "⭐ <b>여가 · 내 찜 &amp; 완료 보관함</b>",
         f"🧩 내 레벨: <b>{html.escape(user.solo_level_label)}</b>"
         + (f" · MBTI: <b>{html.escape(user.mbti)}</b>" if user.mbti else "")
         + f" ｜ 누적 완료: <b>{len(done_curations)}건</b>",
@@ -775,7 +775,7 @@ def render_profile_card(user: YoloUserProfile) -> tuple[str, dict[str, Any]]:
     )
 
     lines = [
-        "🧩 <b>나홀로 욜로 · 내 성향 &amp; 혼자 레벨 설정</b>",
+        "🧩 <b>여가 · 내 성향 &amp; 혼자 레벨 설정</b>",
         TG_DIVIDER,
         f"• 주 성향: <b>{html.escape(arc_txt)}</b>",
         f"• 보조 성향: <b>{html.escape(sec_txt)}</b>",

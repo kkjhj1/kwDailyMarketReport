@@ -410,7 +410,7 @@ ADMIN_USER_CONTEXT_REGISTRY: dict[str, dict[str, Any]] = {
         "db_file": "yolo_brief.sqlite3",
         "admin_api": ["GET /api/platform/users/{user_id}/bot-context"],
         "db_reader": "MarketBriefDatabase.get_user_bot_context",
-        "description": "욜로 서비스 사용자의 아키타입·프로필 진행 상태",
+        "description": "여가 서비스 사용자의 아키타입·프로필 진행 상태",
     },
     "silver_parents": {
         "bot_id": "silver_bot",

@@ -70,7 +70,7 @@ class LinkGateRegistry:
             ),
             LinkTarget(
                 token="adm_rep",
-                target_name="주간 입시 나침반 리포트",
+                target_name="주간 입시 리포트",
                 dest_url="https://www.adiga.kr",
                 description="전국 주요 대학 입시 일정표와 대입 전략 큐레이션 리포트로 이동합니다.",
                 restore_route="admission:home",
@@ -84,7 +84,7 @@ class LinkGateRegistry:
             ),
             LinkTarget(
                 token="yolo_mag",
-                target_name="욜로 라이프 1인 매거진",
+                target_name="여가 매거진",
                 dest_url="http://161.33.196.211:8002/reports/yolo_latest.html",
                 description="풀코스 타임라인과 예산서, 포토 갤러리 웹 매거진으로 이동합니다.",
                 restore_route="yolo:home",
@@ -127,7 +127,7 @@ class LinkGateRegistry:
             ),
             LinkTarget(
                 token="bot_admission",
-                target_name="🎓 입시 나침반 구독",
+                target_name="🎓 입시 구독",
                 dest_url="https://t.me/KwEduInfo_bot",
                 description="학년별 주간 입시 큐레이션 및 설명회 티켓팅 알림 구독으로 이동합니다.",
                 restore_route="portal:menu",
@@ -141,16 +141,16 @@ class LinkGateRegistry:
             ),
             LinkTarget(
                 token="bot_kids",
-                target_name="👶 자녀 나침반 구독",
+                target_name="🍼 키즈 구독",
                 dest_url="https://t.me/KwKids_bot",
                 description="주말 맞춤 나들이 추천 및 해열제·달빛병원 응급 가이드 구독으로 이동합니다.",
                 restore_route="portal:menu",
             ),
             LinkTarget(
                 token="bot_yolo",
-                target_name="🏄 욜로 라이프 구독",
+                target_name="🏄 여가 구독",
                 dest_url="https://t.me/KwYolo_bot",
-                description="1인 라이프·취미·혼여 큐레이션 및 실내 플랜 B 구독으로 이동합니다.",
+                description="4대 성향별 주말 라이프스타일, OTT·전시 및 혼자여행 큐레이션 구독으로 이동합니다.",
                 restore_route="portal:menu",
             ),
         ]

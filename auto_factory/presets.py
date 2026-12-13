@@ -99,7 +99,7 @@ PRESETS: Mapping[str, Preset] = _registry(
          "tests/test_travel_models.py", "tests/test_travel_watch.py", "tests/test_travel_web_report.py"),
     ),
     Preset(
-        "admission", "🎓 입시 나침반", "입시 나침반 수집·큐레이션·대화형 봇",
+        "admission", "🎓 입시", "입시 수집·큐레이션·대화형 봇",
         ("admission_brief/ai_curator.py", "admission_brief/collector.py", "admission_brief/interactive_bot.py",
          "admission_brief/models.py", "tests/test_admission_bot.py", "tests/test_admission_collector.py",
          "tests/test_admission_curator.py", "tests/test_admission_models.py", "tests/test_admission_multichild.py"),
@@ -119,13 +119,13 @@ PRESETS: Mapping[str, Preset] = _registry(
         ("tests/test_silver_care.py",),
     ),
     Preset(
-        "kids", "👶 키즈 나침반", "자녀 해열제·소아과·주말체험 봇",
+        "kids", "🍼 키즈","자녀 해열제·소아과·주말체험 봇",
         ("kids_compass/collector.py", "kids_compass/fever_engine.py", "kids_compass/interactive_bot.py",
          "kids_compass/models.py", "tests/test_kids_compass.py"),
         ("tests/test_kids_compass.py",),
     ),
     Preset(
-        "yolo", "🏄 욜로 라이프", "1인 라이프 큐레이션·날씨·인터랙티브",
+        "yolo", "🏄 여가", "여가(주말·OTT·전시) 큐레이션·날씨·인터랙티브",
         ("yolo_brief/channels/telegram_card.py", "yolo_brief/interactive.py", "yolo_brief/matching.py",
          "yolo_brief/models.py", "yolo_brief/weather_engine.py", "yolo_brief/web_report.py", "tests/test_yolo_bot.py"),
         ("tests/test_yolo_bot.py",),

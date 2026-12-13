@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 # DynamicBotManager both register exactly this list).  Immutable on purpose;
 # call ``admission_bot_commands()`` for a mutable copy.
 ADMISSION_BOT_COMMANDS: tuple[dict[str, str], ...] = (
-    {"command": "start", "description": "🏠 입시 나침반 시작"},
+    {"command": "start", "description": "🏠 입시 정보 시작"},
     {"command": "menu", "description": "🧭 메인 메뉴"},
     {"command": "todo", "description": "📅 지금 우리 아이 필수 To-Do"},
     {"command": "events", "description": "🎪 설명회·모집일정"},
@@ -308,7 +308,7 @@ def format_kakao_share_html(plain_text: str) -> str:
     text = (
         "📲 <b>카카오톡 원터치 복사 카드</b>\n"
         "<i>👇 회색 박스를 <b>한 번 탭</b>하면 텍스트가 자동 복사됩니다:</i>\n\n"
-        f"<code>{html.escape(plain_text.strip())}\n\n출처: 입시 나침반 구독 ({SHARE_BOT_HANDLE})</code>"
+        f"<code>{html.escape(plain_text.strip())}\n\n출처: 입시 구독 ({SHARE_BOT_HANDLE})</code>"
     )
     html_len, visible_len = measure_message(text)
     if html_len > TG_MAX_HTML_LEN or visible_len > TG_MAX_VISIBLE_LEN:

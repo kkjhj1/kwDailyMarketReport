@@ -1689,13 +1689,13 @@ def create_admin_app(
             ok, msg = sync_github_variable("SILVER_TELEGRAM_CHAT_ID", ",".join(silver_ids))
             results["silver"] = {"success": ok, "count": len(silver_ids), "message": msg}
 
-        # 5. Kids Compass (자녀 나침반)
+        # 5. Kids Compass (키즈)
         kids_ids = [r.chat_id for r in sub_engine.get_bot_active_recipients("kids_bot")]
         if kids_ids:
             ok, msg = sync_github_variable("KIDS_TELEGRAM_CHAT_ID", ",".join(kids_ids))
             results["kids"] = {"success": ok, "count": len(kids_ids), "message": msg}
 
-        # 6. YOLO Bot (욜로 라이프)
+        # 6. YOLO Bot (여가)
         yolo_ids = [r.chat_id for r in sub_engine.get_bot_active_recipients("yolo_bot")]
         if yolo_ids:
             ok, msg = sync_github_variable("YOLO_TELEGRAM_CHAT_ID", ",".join(yolo_ids))
@@ -1703,7 +1703,7 @@ def create_admin_app(
 
         return {
             "success": True,
-            "message": "✅ 6대 전문 정보 서비스(시황·여행·입시·실버·키즈·욜로) 전체 수신자 변수 동기화 완료!",
+            "message": "✅ 6대 전문 정보 서비스(시황·여행·입시·실버·키즈·여가) 전체 수신자 변수 동기화 완료!",
             "details": results,
         }
 

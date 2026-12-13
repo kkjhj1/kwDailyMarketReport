@@ -490,7 +490,7 @@ class AdminApiTests(unittest.TestCase):
         self.assertEqual(by_id["yolo_bot"]["telegram_username"], "KwYolo_bot")
 
         html = self.client.get("/").text
-        for badge in ("📈 시황", "✈️ 여행", "🎓 입시", "👵 실버", "👶 자녀", "🏄 욜로"):
+        for badge in ("📈 시황", "✈️ 여행", "🎓 입시", "👵 실버", "👶 키즈", "🏄 여가"):
             self.assertIn(badge, html)
 
     def test_new_bots_briefing_preview_and_token_isolation(self):

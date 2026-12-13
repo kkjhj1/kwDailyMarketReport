@@ -223,9 +223,12 @@ class ExhaustivePortalBotMenuTests(unittest.TestCase):
             if cb_data == "cat:view:LIFE":
                 markup = self.client.edit_message_text.call_args[1]["reply_markup"]
                 cbs = [b.get("callback_data", "") for row in markup["inline_keyboard"] for b in row]
-                # silver_bot is public (1095caa); yolo_bot remains hidden WIP
-                self.assertTrue(any("silver_bot" in cb for cb in cbs), "silver_bot")
-                self.assertFalse(any("yolo_bot" in cb for cb in cbs), "yolo_bot")
+                # All 4 LIFE bots are public: travel / silver (1095caa) / kids / yolo (여가, promoted from WIP)
+                for life_bot in ("travel_bot", "silver_bot", "kids_bot", "yolo_bot"):
+                    self.assertTrue(any(life_bot in cb for cb in cbs), life_bot)
+                self.assertIn("총 4개의 전문 서비스", called_text)
+                self.assertIn("여가", called_text)
+                self.assertNotIn("욜로", called_text)
 
     # -------------------------------------------------------------
     # 3. Subscription Flow & 2-Step In-Place Confirmation

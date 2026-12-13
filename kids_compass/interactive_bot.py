@@ -1,4 +1,4 @@
-"""Interactive 2-Tap bot for Kids Compass (키즈 나침반) — 1:1 assistant (Phase 2-B).
+"""Interactive 2-Tap bot for Kids Compass (키즈) — 1:1 assistant (Phase 2-B).
 
 [TG-04] callback_data = 'k:<domain>[:<action>[:<args>]]' (ASCII, <= 64 bytes). answerCallbackQuery is
 always called first — before parsing, DB reads or rendering. Screens update in place via _safe_edit_or_send.
@@ -302,7 +302,7 @@ def build_more_keyboard() -> dict[str, Any]:
 def format_help_html(registered: bool = False) -> str:
     """`/help` usage card text."""
     lines = [
-        "❓ <b>키즈 나침반 이용 가이드</b>",
+        "❓ <b>키즈 이용 가이드</b>",
         "──────────────",
         "🏠 <code>/menu</code> — 우리 아이 맞춤 홈",
         "🌡️ <code>/fever</code> — 해열제 용량 계산·교차복용 타이머",

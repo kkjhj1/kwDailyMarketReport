@@ -184,7 +184,7 @@ def _on_off(profile: Optional[dict], column: str) -> str:
 
 def format_home_html(children: list[ChildProfile], profile: Optional[dict] = None,
                      pregnancy: Optional[PregnancyProfile] = None, today: Optional[date] = None) -> str:
-    lines = ["🍼 <b>키즈 나침반</b>", "평일엔 응급육아 · 주말엔 체험 나들이", TG_DIVIDER]
+    lines = ["🍼 <b>키즈</b>", "평일엔 응급육아 · 주말엔 체험 나들이", TG_DIVIDER]
     if not children and pregnancy is None:
         lines += [
             "👋 <b>5초 간편 등록</b>으로 우리 아이 맞춤 비서를 시작하세요",

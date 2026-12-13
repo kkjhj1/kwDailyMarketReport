@@ -566,7 +566,7 @@ PRESET_KEYWORDS: Mapping[str, tuple[str, ...]] = {
     "kids": ("키즈", "해열제", "소아과", "어린이", "kids"),
     "admission": ("입시", "대학", "수시", "정시모집", "admission"),
     "silver": ("실버", "어르신", "복지", "silver"),
-    "yolo": ("욜로", "1인", "날씨", "yolo"),
+    "yolo": ("여가", "욜로", "1인", "날씨", "yolo"),
     "portal": ("포털", "허브", "구독", "portal"),
 }
 # Text that contains a keyword without meaning that bot (e.g. GitHub = 깃허브 ⊃ 허브).

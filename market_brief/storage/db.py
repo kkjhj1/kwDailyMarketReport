@@ -599,7 +599,7 @@ class MarketBriefDatabase:
                     ),
                 )
 
-            # Seed Default Multi-Bot Catalog (1 Menu Portal + 7 Real Info Bots: 시황, 여행, 입시, 실버케어, 자녀, 욜로, 청약)
+            # Seed Default Multi-Bot Catalog (1 Menu Portal + 7 Real Info Bots: 시황, 여행, 입시, 실버케어, 키즈, 여가, 청약)
             default_bots = [
                 (
                     "menu_bot",
@@ -648,7 +648,7 @@ class MarketBriefDatabase:
                     env_edu_token,
                     "입시·교육",
                     "🎓",
-                    "학년별 주간 대입·고입 큐레이션 및 학부모 설명회 티켓팅 오픈 알림을 제공합니다.",
+                    "학년별 주간 입시 큐레이션 및 학부모 설명회 티켓팅 알림을 제공합니다.",
                     "EDUCATION",
                     1,
                     3,
@@ -669,12 +669,12 @@ class MarketBriefDatabase:
                 (
                     "kids_bot",
                     BotType.INFO.value,
-                    "자녀",
+                    "키즈",
                     "KwKids_bot",
                     env_kids_token,
                     "육아·자녀",
                     "👶",
-                    "주말 연령별 맞춤 나들이 체험/예약 D-Day 및 해열제·달빛병원 응급 가이드를 제공합니다.",
+                    "주말 연령별 맞춤 체험/예약 D-Day 및 해열제·달빛병원 3초 가이드를 제공합니다.",
                     "KIDS",
                     1,
                     5,
@@ -682,12 +682,12 @@ class MarketBriefDatabase:
                 (
                     "yolo_bot",
                     BotType.INFO.value,
-                    "욜로",
+                    "여가",
                     "KwYolo_bot",
                     env_yolo_token,
                     "여가·라이프",
                     "🏄",
-                    "나홀로 성향별 주말 핫플레이스, 액티비티 및 힐링 라이프스타일 큐레이션을 제공합니다.",
+                    "4대 성향별 주말 라이프스타일, OTT·전시 및 혼자여행 큐레이션을 제공합니다.",
                     "YOLO",
                     1,
                     6,

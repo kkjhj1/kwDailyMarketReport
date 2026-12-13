@@ -1,4 +1,4 @@
-"""[TG-03] YOLO Bot (욜로봇) v2.0 Visual Web Magazine Renderer.
+"""[TG-03] YOLO Bot (여가) v2.0 Visual Web Magazine Renderer.
 - Single self-contained HTML (inline CSS + vanilla JS tab filter), no external assets besides photos.
 - 360px mobile safe: 1-column stack by default, `repeat(auto-fit, minmax(300px, 1fr))` from 640px.
 - Every dynamic string goes through `html.escape()`; image/link URLs are `https://`-validated models.
@@ -247,7 +247,7 @@ class YoloWebReportGenerator:
         cards = [self._render_card(c) for c in items]
         grid_html = "\n".join(cards) if cards else '<p class="empty">이번 시즌 큐레이션을 준비 중입니다.</p>'
 
-        title = f"나홀로 욜로 매거진 · {target_season.label} 큐레이션"
+        title = f"여가 매거진 · {target_season.label} 큐레이션"
         return f"""<!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -265,7 +265,7 @@ class YoloWebReportGenerator:
 {weather_html}
 </header>
 <main class="wrap">
-<nav class="tabs" role="tablist" aria-label="욜로 성향 필터">
+<nav class="tabs" role="tablist" aria-label="여가 성향 필터">
 {"".join(tab_html)}
 </nav>
 <section class="grid">

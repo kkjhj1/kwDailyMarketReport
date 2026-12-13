@@ -3278,7 +3278,9 @@ class TestBotsAndPresetCallback:
         assert [len(r) for r in msg["reply_markup"]["inline_keyboard"]] == [2, 1]
         for a in ("brief", "travel", "admission", "portal", "chungyak", "scripts"):
             assert f"\U0001f512 <code>{a}</code>" in text
-        assert "✅ 👶 키즈 나침반" in text and _tg_action_count(db) == before
+        assert "✅ 🍼 키즈 <code>kids</code>" in text and _tg_action_count(db) == before
+        assert "✅ 🏄 여가 <code>yolo</code>" in text
+        assert "나침반" not in text and "욜로" not in text
 
     def test_bots_with_nothing_unlocked_and_help(self, tmp_path, repo, db):
         bot, tr = make_bot(tmp_path, repo, db)

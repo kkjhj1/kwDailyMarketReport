@@ -80,7 +80,7 @@ LEDGERS: tuple[LedgerSpec, ...] = (
     LedgerSpec("청약 발송", "chungyak_brief.sqlite3", "chungyak_deliveries", "status", "updated_at"),
     LedgerSpec("자녀 알림", "kids_compass.sqlite3", "kids_notification_deliveries", "status", "delivered_at"),
     LedgerSpec("실버 발송", "silver_care.sqlite3", "silver_dispatch_log", "status", "sent_at"),
-    LedgerSpec("욜로 발송", "yolo_brief.sqlite3", "yolo_dispatch_logs", "sent_status", "sent_at"),
+    LedgerSpec("여가 발송", "yolo_brief.sqlite3", "yolo_dispatch_logs", "sent_status", "sent_at"),
 )
 
 

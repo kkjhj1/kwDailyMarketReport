@@ -45,8 +45,12 @@ DOMAIN_DISPATCHERS = (
 )
 INFO_BOTS = ("brief_bot", "travel_bot", "admission_bot", "silver_bot", "kids_bot", "yolo_bot", "chungyak_bot")
 
+# No bot is WIP in production any more (`WIP_BOT_IDS == frozenset()`); the generic WIP gate is still
+# exercised by re-classifying `yolo_bot` as WIP through the SSOT module globals (see WipBotAccessTests.setUp).
+SIMULATED_WIP_BOT_IDS = frozenset({"yolo_bot"})
 
-class WipBotAccessTests(unittest.TestCase):
+
+class _BotAccessTestBase(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp_dir.name) / "alerts.sqlite3"
@@ -133,26 +137,100 @@ class WipBotAccessTests(unittest.TestCase):
         self.assertNotIn("info:sub:", kb)  # no re-subscribe retry button
         return sends[0]
 
+
+class BotVisibilitySsotTests(_BotAccessTestBase):
+    """Real (un-patched) SSOT: all 7 INFO bots are PUBLIC, no WIP bots; `yolo_bot` is self-service."""
+
     # ---- SSOT ----------------------------------------------------------------
     def test_ssot_public_and_wip_sets(self):
         self.assertEqual(
             PUBLIC_BOT_IDS,
-            frozenset({"brief_bot", "travel_bot", "kids_bot", "admission_bot", "chungyak_bot", "silver_bot"}),
+            frozenset(
+                {"brief_bot", "travel_bot", "kids_bot", "yolo_bot", "admission_bot", "chungyak_bot", "silver_bot"}
+            ),
         )
-        self.assertEqual(WIP_BOT_IDS, frozenset({"yolo_bot"}))
+        self.assertEqual(len(PUBLIC_BOT_IDS), 7)
+        self.assertEqual(WIP_BOT_IDS, frozenset())
         self.assertEqual({m.value for m in PUBLIC_BOT_SERVICES}, set(PUBLIC_BOT_IDS))
         self.assertTrue(BotServiceType.ADMISSION.is_public)
         self.assertTrue(BotServiceType.CHUNGYAK.is_public)
         self.assertTrue(BotServiceType.SILVER.is_public)
-        self.assertFalse(BotServiceType.YOLO.is_public)
-        self.assertTrue(is_wip_bot_id("yolo_bot"))
-        self.assertFalse(is_public_bot_id("yolo_bot"))
-        for bid in ("admission_bot", "edu_bot", "chungyak_bot", "silver_bot"):
+        self.assertTrue(BotServiceType.YOLO.is_public)
+        self.assertFalse(is_wip_bot_id("yolo_bot"))
+        self.assertTrue(is_public_bot_id("yolo_bot"))
+        for bid in ("admission_bot", "edu_bot", "chungyak_bot", "silver_bot", "yolo_bot"):
             self.assertTrue(is_public_bot_id(bid), bid)
-        for bid in ("brief_bot", "travel_bot", "kids_bot", "admission_bot", "edu_bot", "chungyak_bot",
+        for bid in ("brief_bot", "travel_bot", "kids_bot", "yolo_bot", "admission_bot", "edu_bot", "chungyak_bot",
                     "silver_bot", "custom_bot", "", None):
             self.assertFalse(is_wip_bot_id(bid), bid)
         self.assertFalse(PUBLIC_BOT_IDS & WIP_BOT_IDS)
+
+    # ---- yolo_bot is PUBLIC -> USER subscribe / /start / callback / swap-in, never BOT_WIP --
+    def test_yolo_bot_public_user_subscribe_start_and_callback(self):
+        uid = "81020"
+        res = self.engine.attempt_subscribe(uid, "yolo_bot", actor="USER")
+        self.assertTrue(res["success"], res)
+        self.assertEqual(res["code"], "SUBSCRIBED")
+        self.assertTrue(self.engine.is_user_subscribed(uid, "yolo_bot"))
+
+        # Router-level /start for a fresh USER: no WIP card, auto-subscribes.
+        uid_start = "81021"
+        out = self.router.handle_interaction("yolo_bot", uid_start, text="/start")
+        self.assertNotEqual(out["result_code"], BOT_WIP_CODE)
+        self.assertNotIn(BOT_WIP_MESSAGE, out.get("reply_html") or "")
+        self.assertTrue(self.engine.is_user_subscribed(uid_start, "yolo_bot"))
+
+        # Telegram inbound /start for another fresh USER: the WIP gate is never applied.
+        uid_tg = "81023"
+        mgr = DynamicBotManager(self.engine, self.router)
+        with patch.object(mgr, "_dispatch_yolo_bot_update", return_value=(True, "yolo_handled")):
+            res = self._run(mgr, "yolo_bot", self._msg(uid_tg, "/start", 900))
+        self.assertNotEqual(res["events"][0]["code"], BOT_WIP_CODE)
+        self.assertNotIn(BOT_WIP_CODE, json.dumps(res, ensure_ascii=False, default=str))
+        for method, body in self.calls:
+            self.assertNotIn(BOT_WIP_MESSAGE, json.dumps(body, ensure_ascii=False), method)
+
+        # A subscribed user's yolo:* callback reaches the yolo domain dispatcher (no BOT_WIP card).
+        mgr = DynamicBotManager(self.engine, self.router)
+        with patch.object(mgr, "_dispatch_yolo_bot_update", return_value=(True, "yolo_handled")) as disp:
+            res = self._run(mgr, "yolo_bot", self._cb(uid, "yolo:plan", 901))
+        disp.assert_called_once()
+        self.assertNotIn(BOT_WIP_CODE, json.dumps(res, ensure_ascii=False, default=str))
+        for method, body in self.calls:
+            self.assertNotIn(BOT_WIP_MESSAGE, json.dumps(body, ensure_ascii=False), method)
+
+        # USER swap public -> yolo is allowed.
+        uid_swap = "81022"
+        self.assertEqual(self.engine.attempt_subscribe(uid_swap, "travel_bot")["code"], "SUBSCRIBED")
+        res = self.engine.atomic_swap_subscription(uid_swap, "travel_bot", "yolo_bot", actor="USER")
+        self.assertTrue(res["success"], res)
+        self.assertEqual(res["code"], "SWAPPED")
+        self.assertTrue(self.engine.is_user_subscribed(uid_swap, "yolo_bot"))
+        self.assertFalse(self.engine.is_user_subscribed(uid_swap, "travel_bot"))
+
+
+class WipBotAccessTests(_BotAccessTestBase):
+    """Generic WIP gate behavior (`BOT_WIP_CODE` / `BOT_WIP_MESSAGE` / `render_wip_response`).
+
+    No production bot is WIP, so `yolo_bot` is re-classified as WIP by patching the SSOT module globals
+    read by `is_wip_bot_id` / `is_public_bot_id` (the engine, router and Telegram gate all go through them).
+    """
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (
+            ("WIP_BOT_IDS", SIMULATED_WIP_BOT_IDS),
+            ("PUBLIC_BOT_IDS", PUBLIC_BOT_IDS - SIMULATED_WIP_BOT_IDS),
+        ):
+            p = patch(f"market_brief.bot_visibility.{name}", value)
+            p.start()
+            self.addCleanup(p.stop)
+        # Sanity: the simulation is in effect for every layer that consults the SSOT helpers.
+        self.assertTrue(is_wip_bot_id("yolo_bot"))
+        self.assertFalse(is_public_bot_id("yolo_bot"))
+        for bid in ("brief_bot", "travel_bot", "kids_bot", "admission_bot", "chungyak_bot", "silver_bot"):
+            self.assertFalse(is_wip_bot_id(bid), bid)
+            self.assertTrue(is_public_bot_id(bid), bid)
 
     # ---- 1) WIP USER /start -> BOT_WIP, no user / subscription row ------------
     def test_01_wip_start_blocked_without_db_rows(self):

@@ -14,9 +14,10 @@ from __future__ import annotations
 BOT_ID_ALIASES: dict[str, str] = {"edu_bot": "admission_bot"}
 
 PUBLIC_BOT_IDS: frozenset[str] = frozenset(
-    {"brief_bot", "travel_bot", "kids_bot", "admission_bot", "chungyak_bot", "silver_bot"}
+    {"brief_bot", "travel_bot", "kids_bot", "yolo_bot", "admission_bot", "chungyak_bot", "silver_bot"}
 )
-WIP_BOT_IDS: frozenset[str] = frozenset({"yolo_bot"})
+# No WIP bots currently. Kept (with BOT_WIP_CODE/MESSAGE) for future WIP launches.
+WIP_BOT_IDS: frozenset[str] = frozenset()
 
 BOT_WIP_CODE = "BOT_WIP"
 BOT_WIP_MESSAGE = "🚧 현재 서비스 준비 중입니다."

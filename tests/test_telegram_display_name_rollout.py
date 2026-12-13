@@ -18,10 +18,10 @@ EXPECTED = {
     "menu_bot": "🧭 통합 구독 안내",
     "brief_bot": "📈 시황 브리핑 구독",
     "travel_bot": "✈️ 여행 특가 구독",
-    "admission_bot": "🎓 입시 나침반 구독",
+    "admission_bot": "🎓 입시 구독",
     "silver_bot": "👵 실버케어 구독",
-    "kids_bot": "👶 자녀 나침반 구독",
-    "yolo_bot": "🏄 욜로 라이프 구독",
+    "kids_bot": "🍼 키즈 구독",
+    "yolo_bot": "🏄 여가 구독",
     "chungyak_bot": "🏠 청약 알림 구독",
 }
 

@@ -651,7 +651,7 @@ def test_v2_generate_report_writes_only_to_given_path(
     monkeypatch.chdir(tmp_path)
     out = generate_report(tmp_path / "yolo_latest.html", season=Season.AUTUMN)
     assert out == tmp_path / "yolo_latest.html"
-    assert "나홀로 욜로 매거진" in out.read_text(encoding="utf-8")
+    assert "여가 매거진" in out.read_text(encoding="utf-8")
     assert list(tmp_path.glob("*.sqlite3")) == []
     assert sorted(p.name for p in tmp_path.iterdir()) == ["yolo_latest.html"]
 

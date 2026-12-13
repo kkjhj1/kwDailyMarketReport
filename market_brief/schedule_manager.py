@@ -305,7 +305,7 @@ TASK_CATALOG: dict[str, TaskSpec] = {
     "yolo_weekly": TaskSpec(
         task_id="yolo_weekly",
         bot_id="yolo_bot",
-        label="욜로 주간 솔로 큐레이션 브리핑",
+        label="여가 주간 큐레이션 브리핑",
         description="금요일 12:00 1인 가구 맞춤 주간 큐레이션 브리핑을 발송합니다 (ISO 주 단위 중복 방지).",
         priority=9,
         default_times=("12:00",),

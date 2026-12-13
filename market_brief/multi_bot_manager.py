@@ -512,7 +512,7 @@ OFFICIAL_BOT_COMMANDS: dict[str, list[dict[str, str]]] = {
     ],
     # SSOT literal mirror: yolo_brief.channels.telegram_card.YOLO_COMMANDS
     "yolo_bot": [
-        {"command": "start", "description": "🏠 욜로 라이프 시작"},
+        {"command": "start", "description": "🏠 여가 시작"},
         {"command": "menu", "description": "🧭 메인 메뉴"},
         {"command": "weekend", "description": "🏄 이번 주말 핫플레이스"},
         {"command": "plan", "description": "🗓️ 1인 플랜 짜기"},
@@ -1492,7 +1492,7 @@ class MultiBotInteractionRouter:
                 GATE_REGISTRY.update_preset_url("bf_rep", report_url)
                 kb = [[{"text": "📊 웹 리포트 상세 분석 보기", "url": report_url}]] if _is_public_button_url(report_url) else []
 
-        # Case 2: Target-Selection Bot — Admission Bot (입시 나침반)
+        # Case 2: Target-Selection Bot — Admission Bot (입시)
         elif bot.bot_id in ("admission_bot", "edu_bot"):
             admission_url = os.environ.get(
                 "ADMISSION_REPORT_URL",
@@ -1642,7 +1642,7 @@ class MultiBotInteractionRouter:
                     "선택하신 부모님 연령대에 맞춰 자녀가 대신 신청할 1순위 복지 미션을 안내합니다."
                 )
 
-        # Case 5: Target-Selection Bot — Kids Compass Bot (자녀·키즈 나침반)
+        # Case 5: Target-Selection Bot — Kids Compass Bot (키즈)
         elif bot.bot_id == "kids_bot":
             try:
                 from datetime import timedelta
@@ -1673,7 +1673,7 @@ class MultiBotInteractionRouter:
                     )
                 mem_db.close()
                 header_banner = (
-                    f"👶 <b>[직전 발송 키즈 나침반 브리핑 — {html.escape(short_lbl)}]</b>\n"
+                    f"👶 <b>[직전 발송 키즈 브리핑 — {html.escape(short_lbl)}]</b>\n"
                     f"{TG_DIVIDER}\n"
                 )
                 content_html = self._enforce_tg01_limits(header_banner + body_html)
@@ -1690,7 +1690,7 @@ class MultiBotInteractionRouter:
             except Exception as exc:
                 logger.warning("kids_bot onboarding preview fallback: %s", exc)
                 content_html = (
-                    f"👶 <b>[직전 발송 키즈 나침반 브리핑 ({html.escape(norm_target)})]</b>\n"
+                    f"👶 <b>[직전 발송 키즈 브리핑 ({html.escape(norm_target)})]</b>\n"
                     f"{TG_DIVIDER}\n"
                     "선택하신 자녀 연령대에 맞춘 이번 주말 나들이 추천 및 예약 오픈 D-Day 안내입니다."
                 )
@@ -1699,7 +1699,7 @@ class MultiBotInteractionRouter:
                     [{"text": "🔄 자녀 연령대 다시 선택하기", "callback_data": "info:retarget:kids_bot"}],
                 ]
 
-        # Case 6: Target-Selection Bot — YOLO Bot (욜로 1인 라이프)
+        # Case 6: Target-Selection Bot — YOLO Bot (여가)
         elif bot.bot_id == "yolo_bot":
             try:
                 from yolo_brief.storage.db import YoloDatabase
@@ -1726,26 +1726,26 @@ class MultiBotInteractionRouter:
                 mem_db.close()
                 short_lbl = self._resolve_target_short_label(bot, norm_target)
                 header_banner = (
-                    f"🏄 <b>[직전 발송 욜로 구독 큐레이션 — {html.escape(short_lbl)}]</b>\n"
+                    f"🏄 <b>[직전 발송 여가 구독 큐레이션 — {html.escape(short_lbl)}]</b>\n"
                     f"{TG_DIVIDER}\n"
                 )
                 content_html = self._enforce_tg01_limits(header_banner + body_html)
                 kb = [
                     [
                         {"text": "☔ 우천 실내대안", "callback_data": "yolo:view:rain"},
-                        {"text": "⚙️ 욜로 설정", "callback_data": "yolo:menu"},
+                        {"text": "⚙️ 여가 설정", "callback_data": "yolo:menu"},
                     ],
                     [{"text": "🔄 1인 라이프 성향 다시 선택하기", "callback_data": "info:retarget:yolo_bot"}],
                 ]
             except Exception as exc:
                 logger.warning("yolo_bot onboarding preview fallback: %s", exc)
                 content_html = (
-                    f"🏄 <b>[직전 발송 욜로 구독 큐레이션 ({html.escape(norm_target)})]</b>\n"
+                    f"🏄 <b>[직전 발송 여가 구독 큐레이션 ({html.escape(norm_target)})]</b>\n"
                     f"{TG_DIVIDER}\n"
                     "선택하신 1인 라이프 성향에 맞춘 이번 주 솔로 인증 액티비티·전시·미식 큐레이션입니다."
                 )
                 kb = [
-                    [{"text": "⚙️ 욜로 설정", "callback_data": "yolo:menu"}],
+                    [{"text": "⚙️ 여가 설정", "callback_data": "yolo:menu"}],
                     [{"text": "🔄 1인 라이프 성향 다시 선택하기", "callback_data": "info:retarget:yolo_bot"}],
                 ]
 

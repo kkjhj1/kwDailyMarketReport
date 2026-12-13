@@ -1,4 +1,4 @@
-"""YOLO Bot (욜로봇) Telegram Bot Runner.
+"""YOLO Bot (여가) Telegram Bot Runner.
 Supports:
 1. `--demo`: Token-free console walkthrough on an in-memory DB (no file writes, [TG-06]).
 2. `--seed-sample`: Seeds the verified solo curations into SQLite.
@@ -187,7 +187,7 @@ def run_demo(ref_date: date = date(2026, 10, 17)) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="YOLO Bot (욜로 서비스) Runner")
+    parser = argparse.ArgumentParser(description="YOLO Bot (여가 서비스) Runner")
     parser.add_argument(
         "--demo",
         action="store_true",

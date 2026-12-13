@@ -2044,8 +2044,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         <span class="splash-pill">✈️ 여행</span>
         <span class="splash-pill">🎓 입시</span>
         <span class="splash-pill">👵 실버</span>
-        <span class="splash-pill">👶 자녀</span>
-        <span class="splash-pill">🏄 욜로</span>
+        <span class="splash-pill">👶 키즈</span>
+        <span class="splash-pill">🏄 여가</span>
       </div>
       
       <div class="splash-spinner-wrap">
@@ -2467,8 +2467,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
               <option value="travel_bot">✈️ 여행</option>
               <option value="admission_bot">🎓 입시</option>
               <option value="silver_bot">👵 실버케어</option>
-              <option value="kids_bot">👶 자녀</option>
-              <option value="yolo_bot">🏄 욜로</option>
+              <option value="kids_bot">👶 키즈</option>
+              <option value="yolo_bot">🏄 여가</option>
               <option value="chungyak_bot">🏠 청약</option>
               <option value="menu_bot">🧭 통합 구독</option>
             </select>
@@ -3450,9 +3450,9 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       const sections = [
         ['brief_bot', section('brief_bot', '📈 시황 감시', briefRows + unavailable(brief))],
         ['travel_bot', section('travel_bot', '✈️ 여행 감시·2-Track', travelRows + `<div style="margin-top:6px; color:var(--text-muted);">정기 브리핑: <b>${travel.prefs?.weekly_enabled === false ? 'OFF' : 'ON'}</b> · 특가 감시: <b>${travel.prefs?.drop_paused ? 'PAUSE' : 'ON'}</b></div>` + unavailable(travel))],
-        ['kids_bot', section('kids_bot', '👶 자녀 설정', `<div>지역: <b>${botContextValue(profile.default_region)}</b></div><div>알림: 주말 ${profile.alert_weekend_brief === 0 ? 'OFF' : 'ON'} · D-day ${profile.alert_dday_reserve === 0 ? 'OFF' : 'ON'}</div><div>자녀: ${children}</div><div>임신: ${pregnancy}</div><div>활성 복약 타이머: <b>${botContextValue(kids.active_dose_timers, '0')}건</b></div>${unavailable(kids)}`)],
+        ['kids_bot', section('kids_bot', '👶 키즈 설정', `<div>지역: <b>${botContextValue(profile.default_region)}</b></div><div>알림: 주말 ${profile.alert_weekend_brief === 0 ? 'OFF' : 'ON'} · D-day ${profile.alert_dday_reserve === 0 ? 'OFF' : 'ON'}</div><div>자녀: ${children}</div><div>임신: ${pregnancy}</div><div>활성 복약 타이머: <b>${botContextValue(kids.active_dose_timers, '0')}건</b></div>${unavailable(kids)}`)],
         ['admission_bot', section('admission_bot', '🎓 입시 설정', admissionRows + unavailable(ctx.admission_bot))],
-        ['yolo_bot', section('yolo_bot', '🏄 욜로 프로필', yolo.archetype ? `<div>아키타입: <b>${botContextValue(yolo.archetype)}</b></div><div>상태: ${botContextValue(yolo.profile_state)}</div>` : '<div>프로필 설정이 없습니다.</div>' + unavailable(ctx.yolo_bot))],
+        ['yolo_bot', section('yolo_bot', '🏄 여가 프로필', yolo.archetype ? `<div>아키타입: <b>${botContextValue(yolo.archetype)}</b></div><div>상태: ${botContextValue(yolo.profile_state)}</div>` : '<div>프로필 설정이 없습니다.</div>' + unavailable(ctx.yolo_bot))],
         ['silver_bot', section('silver_bot', '👵 실버케어 부모 프로필', parents + unavailable(ctx.silver_bot))],
         ['chungyak_bot', section('chungyak_bot', '🏠 청약 설정', cyProfileHtml + cySubHtml + unavailable(ctx.chungyak_bot))],
       ];
@@ -4045,8 +4045,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       { id: 'travel_bot', aliases: ['travel_bot'], label: '여행', emoji: '✈️' },
       { id: 'admission_bot', aliases: ['admission_bot', 'edu_bot'], label: '입시', emoji: '🎓' },
       { id: 'silver_bot', aliases: ['silver_bot'], label: '실버', emoji: '👵' },
-      { id: 'kids_bot', aliases: ['kids_bot'], label: '자녀', emoji: '👶' },
-      { id: 'yolo_bot', aliases: ['yolo_bot'], label: '욜로', emoji: '🏄' },
+      { id: 'kids_bot', aliases: ['kids_bot'], label: '키즈', emoji: '👶' },
+      { id: 'yolo_bot', aliases: ['yolo_bot'], label: '여가', emoji: '🏄' },
     ];
 
     let currentBriefingData = {
@@ -5890,19 +5890,19 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
         const BOT_TOPIC_LABELS = {
           brief_bot: '📈 시황 브리핑',
           travel_bot: '✈️ 여행 특가',
-          admission_bot: '🎓 입시 나침반',
+          admission_bot: '🎓 입시',
           silver_bot: '👵 실버케어',
-          kids_bot: '👶 자녀 나침반',
-          yolo_bot: '🏄 욜로 라이프',
+          kids_bot: '🍼 키즈',
+          yolo_bot: '🏄 여가',
           menu_bot: '🧭 통합 구독',
           chungyak_bot: '🏠 청약 나침반',
           FINANCE: '📈 시황 브리핑',
           TRAVEL: '✈️ 여행 특가',
-          EDUCATION: '🎓 입시 나침반',
-          ADMISSION: '🎓 입시 나침반',
+          EDUCATION: '🎓 입시',
+          ADMISSION: '🎓 입시',
           SILVER: '👵 실버케어',
-          KIDS: '👶 자녀 나침반',
-          YOLO: '🏄 욜로 라이프',
+          KIDS: '🍼 키즈',
+          YOLO: '🏄 여가',
           PORTAL: '🧭 통합 구독',
           CHUNGYAK: '🏠 청약 나침반',
         };
@@ -6470,8 +6470,8 @@ ADMIN_DASHBOARD_HTML = """<!DOCTYPE html>
       { ids: ['travel_bot'], label: '✈️ 여행' },
       { ids: ['admission_bot', 'edu_bot'], label: '🎓 입시' },
       { ids: ['silver_bot'], label: '👵 실버' },
-      { ids: ['kids_bot'], label: '👶 자녀' },
-      { ids: ['yolo_bot'], label: '🏄 욜로' },
+      { ids: ['kids_bot'], label: '👶 키즈' },
+      { ids: ['yolo_bot'], label: '🏄 여가' },
       { ids: ['chungyak_bot'], label: '🏠 청약' },
     ];
     const HEALTH_POLL_MS = 20000;

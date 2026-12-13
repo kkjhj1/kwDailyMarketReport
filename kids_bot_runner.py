@@ -1,4 +1,4 @@
-"""Kids Compass (키즈 나침반) Telegram Bot Runner.
+"""Kids Compass (키즈) Telegram Bot Runner.
 Supports:
 1. `--demo`: Token-free console walkthrough on an in-memory DB (no file writes, [TG-06]).
 2. `--seed-sample`: Seeds medicines, experiences, booking D-Days and moonlight hospitals into SQLite.
@@ -346,7 +346,7 @@ def run_timer_dispatch(db: KidsCompassDatabase, token: str, dry_run: bool) -> in
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Kids Compass (키즈 나침반) Telegram Bot Runner")
+    parser = argparse.ArgumentParser(description="Kids Compass (키즈) Telegram Bot Runner")
     parser.add_argument("--demo", action="store_true", help="Token-free console demo (in-memory DB, no file writes)")
     parser.add_argument("--seed-sample", action="store_true", help="Seed medicines/experiences/D-Days/hospitals")
     parser.add_argument("--poll", action="store_true", help="Start interactive long-polling bot")
