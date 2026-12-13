@@ -30,21 +30,25 @@ from channel_hub.telegram import (
 )
 
 DEFAULT_CTA_LABEL = "👉 봇에서 자세히 보기"
+DEFAULT_CTA_PREFIX = "ch_"
 
 
 def build_item_markup(channel: Mapping[str, Any] | None, item: Mapping[str, Any] | None,
                       label: str = DEFAULT_CTA_LABEL) -> dict[str, Any] | None:
     if not channel or not item:
         return None
-    url = build_cta_url(str(channel.get("cta_bot_username") or ""), str(item.get("slug") or ""))
-    if not url:
-        return None
-    ctx: dict[str, Any] = {}
+    ctx: Any = {}
     try:
         ctx = json.loads(item.get("item_context_json") or "{}")
     except (TypeError, ValueError):
         ctx = {}
-    custom = str(ctx.get("cta_label") or "").strip() if isinstance(ctx, dict) else ""
+    if not isinstance(ctx, dict):
+        ctx = {}
+    prefix = str(ctx.get("cta_prefix") or "").strip() or DEFAULT_CTA_PREFIX
+    url = build_cta_url(str(channel.get("cta_bot_username") or ""), str(item.get("slug") or ""), prefix=prefix)
+    if not url:
+        return None
+    custom = str(ctx.get("cta_label") or "").strip()
     return build_url_button_markup(custom or label, url)
 
 
@@ -90,6 +94,14 @@ class ChannelPublisher:
 
         delivery_id, lease_token = row["delivery_id"], row["lease_token"]
         item = self.db.get_item(channel_key, row["item_id"])
+        if item is None or int(item.get("is_sample") or 0) != 0 or int(item.get("is_live") or 0) != 1:
+            # Fail-closed: a sample / non-live item must never reach a live channel.
+            transitioned = self.db.mark_delivery_failed(delivery_id, lease_token, "NON_LIVE_ITEM",
+                                                        "sample or non-live item refused for AUTO_LIVE")
+            if not transitioned:
+                return self._lease_lost(channel_key, delivery_id)
+            return PublishResult(channel_key=channel_key, status="FAILED", reason="NON_LIVE_ITEM",
+                                 delivery_id=delivery_id)
         try:
             markup = build_item_markup(channel, item)
         except ValueError:

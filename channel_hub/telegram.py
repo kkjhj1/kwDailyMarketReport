@@ -73,11 +73,12 @@ def safe_start_param(slug: str, prefix: str = "ch_") -> str:
     return (prefix + cleaned)[:64]
 
 
-def build_cta_url(bot_username: str, slug: str) -> str | None:
+def build_cta_url(bot_username: str, slug: str, prefix: str = "ch_") -> str | None:
     username = str(bot_username or "").strip().lstrip("@")
     if not username or not re.fullmatch(r"[A-Za-z0-9_]{3,64}", username):
         return None
-    return f"https://t.me/{username}?start={urllib.parse.quote(safe_start_param(slug))}"
+    clean_prefix = _START_PARAM_RE.sub("_", str(prefix if prefix is not None else "ch_"))
+    return f"https://t.me/{username}?start={urllib.parse.quote(safe_start_param(slug, prefix=clean_prefix))}"
 
 
 def build_url_button_markup(text: str, url: str) -> dict[str, Any]:

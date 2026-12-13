@@ -115,6 +115,29 @@ case "$TASK" in
     yolo_weekly)
         "$APP_DIR/venv/bin/python" yolo_bot_runner.py --dispatch-weekly >> "$LOG_FILE" 2>&1
         ;;
+    channel_brief_am)
+        # Group A 시황 채널 모닝: 08:00 <= now < 08:15 KST 윈도우·15분 stale sweep은 runner가 강제 [PROD-LIVE]
+        "$APP_DIR/venv/bin/python" channel_publisher_runner.py --collect-and-publish --channel brief_ch --slot am --trigger CRON_TICK >> "$LOG_FILE" 2>&1
+        ;;
+    channel_brief_pm)
+        # Group A 시황 채널 마감: 15:40 <= now < 15:55 KST 윈도우 밖 보상 게시 금지 [PROD-LIVE]
+        "$APP_DIR/venv/bin/python" channel_publisher_runner.py --collect-and-publish --channel brief_ch --slot pm --trigger CRON_TICK >> "$LOG_FILE" 2>&1
+        ;;
+    channel_travel_deal)
+        # Group A 트래블 채널: LIVE_SSE + FRESH 실시간 특가만 게시 (추정가·LIVE_PG·STALE 제외)
+        "$APP_DIR/venv/bin/python" channel_publisher_runner.py --collect-and-publish --channel travel_ch --trigger CRON_TICK >> "$LOG_FILE" 2>&1
+        ;;
+    channel_chungyak_daily)
+        # Group A 청약 채널 아침: is_sample=0 공고만, 신규/D-1 네임스페이스 분리
+        "$APP_DIR/venv/bin/python" channel_publisher_runner.py --collect-and-publish --channel chungyak_ch --trigger CRON_TICK >> "$LOG_FILE" 2>&1
+        ;;
+    channel_chungyak_check)
+        "$APP_DIR/venv/bin/python" channel_publisher_runner.py --collect-and-publish --channel chungyak_ch --trigger CRON_TICK >> "$LOG_FILE" 2>&1
+        ;;
+    channel_reactions_poll)
+        # 리액션 수집 전용 (CHANNEL_BOT_TOKEN getUpdates, message_reaction_count만). deleteWebhook·발송 없음
+        "$APP_DIR/venv/bin/python" channel_reaction_poller.py --poll --trigger CRON_TICK >> "$LOG_FILE" 2>&1
+        ;;
     *)
         echo "Unknown task: $TASK" >> "$LOG_FILE"
         exit 1

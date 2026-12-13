@@ -329,11 +329,16 @@ class ChannelHubDatabase:
         is_sample: bool = False,
         source_as_of_kst: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
-        """Create or update an item. A changed `content_hash` bumps `content_revision` (slug is preserved)."""
+        """Create or update an item. A changed `content_hash` bumps `content_revision` (slug is preserved).
+
+        `is_live` / `is_sample` are always synchronized with the caller's latest view, even when the content hash
+        is unchanged, and a sample item is never live (`is_sample=1` forces `is_live=0`)."""
         key = self._require_channel(channel_key)
         ctx_json = json.dumps(item_context or {}, ensure_ascii=False, sort_keys=True, default=str)
         now = utc_iso()
         bumped = False
+        sample_flag = 1 if is_sample else 0
+        live_flag = 1 if (is_live and not sample_flag) else 0
         with self._tx() as conn:
             existing = conn.execute(
                 "SELECT * FROM channel_items WHERE channel_key = ? AND item_id = ?", (key, str(item_id))
@@ -345,7 +350,7 @@ class ChannelHubDatabase:
                         text_html, item_context_json, is_live, is_sample, source_as_of_kst, created_at, updated_at)
                        VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (key, str(item_id), str(slug), str(source_kind), str(source_key), str(content_hash),
-                     str(text_html), ctx_json, 1 if is_live else 0, 1 if is_sample else 0, source_as_of_kst,
+                     str(text_html), ctx_json, live_flag, sample_flag, source_as_of_kst,
                      now, now),
                 )
             elif existing["content_hash"] != str(content_hash):
@@ -356,7 +361,14 @@ class ChannelHubDatabase:
                        is_sample = ?, source_as_of_kst = ?, updated_at = ?
                        WHERE channel_key = ? AND item_id = ?""",
                     (str(content_hash), str(text_html), ctx_json, str(source_kind), str(source_key),
-                     1 if is_live else 0, 1 if is_sample else 0, source_as_of_kst, now, key, str(item_id)),
+                     live_flag, sample_flag, source_as_of_kst, now, key, str(item_id)),
+                )
+            elif int(existing["is_live"]) != live_flag or int(existing["is_sample"]) != sample_flag:
+                # Same content, changed provenance: sync the flags without bumping the revision.
+                conn.execute(
+                    "UPDATE channel_items SET is_live = ?, is_sample = ?, updated_at = ? "
+                    "WHERE channel_key = ? AND item_id = ?",
+                    (live_flag, sample_flag, now, key, str(item_id)),
                 )
             row = conn.execute(
                 "SELECT * FROM channel_items WHERE channel_key = ? AND item_id = ?", (key, str(item_id))
@@ -409,6 +421,9 @@ class ChannelHubDatabase:
             ).fetchone()
             if item is None:
                 raise LookupError(f"item not found: {key}/{item_id}")
+            if mode == "AUTO_LIVE" and (int(item["is_sample"]) != 0 or int(item["is_live"]) != 1):
+                # Fail-closed: sample / non-live items can never enter the live queue.
+                raise ValueError(f"AUTO_LIVE refused for sample/non-live item: {key}/{item_id}")
             delivery_id = uuid.uuid4().hex
             cur = conn.execute(
                 """INSERT OR IGNORE INTO channel_deliveries
@@ -670,9 +685,12 @@ class ChannelHubDatabase:
     # -- reactions / funnel -----------------------------------------------------------------------------
     def record_reaction_snapshot(self, channel_key: str, message_id: int, counts: dict[str, int],
                                  observed_at: datetime | None = None) -> int:
+        """Replace the reaction snapshot of one channel message. An empty `counts` clears stale emoji rows."""
         key = self._require_channel(channel_key)
         ts = utc_iso(observed_at)
         with self._tx() as conn:
+            conn.execute("DELETE FROM channel_reactions WHERE channel_key = ? AND message_id = ?",
+                         (key, int(message_id)))
             for emoji, total in (counts or {}).items():
                 conn.execute(
                     """INSERT INTO channel_reactions (channel_key, message_id, emoji, total_count, observed_at)
@@ -703,6 +721,25 @@ class ChannelHubDatabase:
                 (key, str(slug), day),
             ).fetchone()
         return dict(row)
+
+    # -- reaction poll cursor ----------------------------------------------------------------------------
+    def get_poll_offset(self, poller_name: str) -> int:
+        """Last processed Telegram `update_id` for `poller_name` (0 when never polled)."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT last_update_id FROM channel_hub_poll_state WHERE poller_name = ?",
+                               (str(poller_name),)).fetchone()
+        return int(row["last_update_id"]) if row is not None else 0
+
+    def set_poll_offset(self, poller_name: str, last_update_id: int) -> None:
+        """Atomic upsert of the poll cursor. The cursor never moves backwards."""
+        with self._tx() as conn:
+            conn.execute(
+                """INSERT INTO channel_hub_poll_state (poller_name, last_update_id, updated_at) VALUES (?, ?, ?)
+                   ON CONFLICT(poller_name) DO UPDATE SET
+                     last_update_id = MAX(channel_hub_poll_state.last_update_id, excluded.last_update_id),
+                     updated_at = excluded.updated_at""",
+                (str(poller_name), max(0, int(last_update_id)), utc_iso()),
+            )
 
     # -- hub leases ---------------------------------------------------------------------------------------
     def acquire_hub_lease(self, lease_name: str, lease_owner: str, ttl_seconds: int = 60, *,
