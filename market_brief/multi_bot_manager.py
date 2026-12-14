@@ -950,8 +950,11 @@ class MultiBotInteractionRouter:
         username: str = "",
         text: str | None = None,
         callback_data: str | None = None,
+        start_context: Any = None,
     ) -> dict[str, Any]:
         """Processes either a text message or an inline button callback on `bot_id`.
+        `start_context` (Group A deep link, already resolved/attributed by the caller) only prepends an escaped
+        context banner to an INFO-bot text reply; result codes and the single `attempt_subscribe()` are unchanged.
         Returns: {
             "bot_id": str,
             "reply_html": str,
@@ -975,7 +978,26 @@ class MultiBotInteractionRouter:
         uid = str(telegram_user_id).strip()
         if bot.bot_type == BotType.MENU.value:
             return self._handle_menu_bot(bot, uid, full_name, username, text, callback_data)
-        return self._handle_info_bot(bot, uid, full_name, username, text, callback_data)
+        out = self._handle_info_bot(bot, uid, full_name, username, text, callback_data)
+        if start_context is not None and not callback_data:
+            out = self._apply_start_context_banner(out, start_context)
+        return out
+
+    def _apply_start_context_banner(self, out: dict[str, Any], start_context: Any) -> dict[str, Any]:
+        """Prepends the escaped Group A banner (never on WIP cards). Fail-open: original reply on any error."""
+        try:
+            if out.get("result_code") == BOT_WIP_CODE or not out.get("reply_html"):
+                return out
+            from market_brief.deep_link import render_group_a_context_banner
+
+            banner = render_group_a_context_banner(start_context)
+            if not banner:
+                return out
+            out["reply_html"] = self._enforce_tg01_limits(f"{banner}\n\n{out['reply_html']}")
+            out["start_context_slug"] = str(getattr(start_context, "slug", "") or "")
+        except Exception as exc:
+            logger.warning("Group A banner skipped: %s", type(exc).__name__)
+        return out
 
     # -------------------------------------------------------------------------
     # Menu Hub Bot Handler (Requirement #3)
@@ -2592,6 +2614,11 @@ class DynamicBotManager:
                 subs = portal_db.get_user_subscriptions(user_id)
                 # `/start` first visit -> onboarding; `/menu` & re-visits -> Home (render_main_menu)
                 t_out, m_out = render_start_or_home(text, user, subs)
+                # Group A `/start from_ch_*`: escaped context banner + one-tap `info:sub:<bot_id>` (quota-aware).
+                portal_start_ctx = self._resolve_group_a_start_context(text, None)
+                if portal_start_ctx is not None:
+                    from portal_hub.interactive import apply_group_a_start_context
+                    t_out, m_out = apply_group_a_start_context(portal_start_ctx, t_out, m_out, subs)
             elif action == "SETTINGS":
                 from portal_hub.interactive import render_settings_view
                 subs = portal_db.get_user_subscriptions(user_id)
@@ -2623,7 +2650,9 @@ class DynamicBotManager:
 
         return False, "unsupported_update_type"
 
-    def _dispatch_travel_bot_update(self, bot_token: str, item: dict[str, Any]) -> tuple[bool, str]:
+    def _dispatch_travel_bot_update(
+        self, bot_token: str, item: dict[str, Any], start_context: Any = None
+    ) -> tuple[bool, str]:
         """Dispatches update to travel_brief's interactive on-demand handler."""
         try:
             from travel_brief.interactive import TravelInteractiveHandler, dispatch_travel_update
@@ -2645,7 +2674,10 @@ class DynamicBotManager:
         # Same single entry as `travel_bot_runner --poll` (handler.handle_text_message / handle_callback_query).
         # /stop is delegated back (handled=False) so the router performs the real unsubscribe; the travel
         # recipient topic + every price watch is deactivated first (never revived by /start).
-        handled, reason = dispatch_travel_update(handler, item, on_subscribe=self._travel_subscribe_hook)
+        travel_kwargs: dict[str, Any] = {"start_context": start_context} if start_context is not None else {}
+        handled, reason = dispatch_travel_update(
+            handler, item, on_subscribe=self._travel_subscribe_hook, **travel_kwargs
+        )
         if not handled:
             stop_chat = None
             if reason == "travel_stop_delegated":
@@ -2666,6 +2698,39 @@ class DynamicBotManager:
             return bool(self.engine.is_user_subscribed(str(uid), "brief_bot"))
         except Exception:
             return False
+
+    def _resolve_group_a_start_context(self, text: str | None, target_bot_id: str | None) -> Any:
+        """Group A `/start from_ch_*` context (funnel attributed at most once per call); None for anything else.
+        `target_bot_id=None` (portal) accepts any Group A payload; otherwise the payload must target that bot.
+        Fail-open: never raises, never creates `channel_hub.sqlite3`."""
+        if not text or not str(text).lstrip().lower().startswith("/start"):
+            return None
+        try:
+            from market_brief.deep_link import (
+                parse_start_command,
+                resolve_group_a_context,
+                resolve_start_context_for_bot,
+            )
+
+            db_path = getattr(self, "channel_hub_db_path", None)
+            if target_bot_id is None:
+                parsed = parse_start_command(text)
+                if parsed is None or not parsed.is_valid_payload:
+                    return None
+                return resolve_group_a_context(parsed, db_path=db_path)
+            return resolve_start_context_for_bot(text, target_bot_id, db_path=db_path)
+        except Exception as exc:
+            logger.warning("Group A start context skipped: %s", type(exc).__name__)
+            return None
+
+    def _inbound_start_context(self, bot: BotRecord, item: dict[str, Any]) -> Any:
+        """Resolves the Group A context ONCE for an inbound private `/start <payload>` message on an INFO bot."""
+        if bot.bot_type != BotType.INFO.value or "message" not in item:
+            return None
+        msg = item.get("message") or {}
+        if (msg.get("chat") or {}).get("type", "private") != "private":
+            return None
+        return self._resolve_group_a_start_context(str(msg.get("text") or ""), bot.bot_id)
 
     @staticmethod
     def _extract_update_context(item: dict[str, Any]) -> dict[str, Any] | None:
@@ -2715,7 +2780,7 @@ class DynamicBotManager:
                 transport.send_html(chat_id, extra["html"], extra.get("inline_keyboard"))
 
     def _enforce_info_access_gate(
-        self, bot: BotRecord, transport: "TelegramBotTransport", item: dict[str, Any]
+        self, bot: BotRecord, transport: "TelegramBotTransport", item: dict[str, Any], start_context: Any = None
     ) -> dict[str, Any] | None:
         """[Subscription Access Gate] Runs BEFORE `mbw:` and every domain dispatcher on INFO bots.
         Returns None to continue normal routing (subscribed caller, `gate:` callback, other update types),
@@ -2757,6 +2822,9 @@ class DynamicBotManager:
                 transport.answer_callback(ctx["cq_id"], text=self.router.get_quick_callback_toast(ctx["cb_data"]))
             if access == "STOP" and bot.bot_id == "travel_bot":
                 self._deactivate_travel_for_stop(chat_id, recipient=True)
+            route_kwargs: dict[str, Any] = {}
+            if start_context is not None and not is_callback:
+                route_kwargs["start_context"] = start_context  # single attempt_subscribe; banner prepended
             out = self.router.handle_interaction(
                 bot_id=bot.bot_id,
                 telegram_user_id=chat_id,
@@ -2764,6 +2832,7 @@ class DynamicBotManager:
                 username=ctx["username"],
                 text=None if is_callback else ctx["text"],
                 callback_data=ctx["cb_data"] if is_callback else None,
+                **route_kwargs,
             )
             self._send_router_output(transport, chat_id, out)
             return {"user_id": chat_id, "type": "callback" if is_callback else "message", "code": out["result_code"]}
@@ -3064,7 +3133,9 @@ class DynamicBotManager:
             if yolo_db_path != ":memory:" and not yolo_cached:
                 yolo_db.close()
 
-    def _dispatch_chungyak_bot_update(self, bot_token: str, item: dict[str, Any], opener=None) -> tuple[bool, str]:
+    def _dispatch_chungyak_bot_update(
+        self, bot_token: str, item: dict[str, Any], opener=None, start_context: Any = None
+    ) -> tuple[bool, str]:
         """Dispatches Chungyak Bot callbacks (`cy:`), domain commands and one-line condition text to
         ChungyakInteractiveBot.
 
@@ -3114,7 +3185,11 @@ class DynamicBotManager:
         cy_db, cy_cached = self._domain_db(ChungyakDatabase, cy_db_path)
         try:
             channel = ChungyakTelegramChannel(token=bot_token, opener=opener)
-            ChungyakInteractiveBot(db=cy_db, channel=channel).handle_update(item)
+            cy_bot = ChungyakInteractiveBot(db=cy_db, channel=channel)
+            if start_context is not None:
+                cy_bot.handle_update(item, start_context=start_context)
+            else:
+                cy_bot.handle_update(item)
             return True, "chungyak_callback_handled" if is_callback else "chungyak_message_handled"
         finally:
             if not cy_cached:  # :memory: or uncached wrapper; cached physical-path wrappers stay for reuse
@@ -3311,9 +3386,14 @@ class DynamicBotManager:
         self, bot: BotRecord, transport: "TelegramBotTransport", item: dict[str, Any], opener
     ) -> dict[str, Any] | None:
         """Routes ONE update. Returns its event dict, or None when the update was skipped."""
+        # [Group A deep link] `/start from_ch_<kind>_<slug>`: resolved (and funnel-attributed) ONCE per update,
+        # before the access gate. None for every other update -> routing below is unchanged.
+        start_context = self._inbound_start_context(bot, item)
+        start_kwargs: dict[str, Any] = {"start_context": start_context} if start_context is not None else {}
+
         # [Subscription Access Gate] Un-subscribed callers never reach `mbw:` or the 5 domain dispatchers.
         if bot.bot_type == BotType.INFO.value:
-            gate_event = self._enforce_info_access_gate(bot, transport, item)
+            gate_event = self._enforce_info_access_gate(bot, transport, item, **start_kwargs)
             if gate_event is not None:
                 return gate_event
 
@@ -3384,7 +3464,7 @@ class DynamicBotManager:
                 return {"user_id": str((cq_w.get("from") or {}).get("id") or ""), "type": "watch_callback", "code": cb_w[:16]}
 
         if bot.bot_id == "travel_bot":
-            handled, reason = self._dispatch_travel_bot_update(bot.token, item)
+            handled, reason = self._dispatch_travel_bot_update(bot.token, item, **start_kwargs)
             if handled:
                 return {"user_id": "travel", "type": "travel_integrated", "code": reason}
 
@@ -3409,7 +3489,7 @@ class DynamicBotManager:
                 return {"user_id": "yolo", "type": "yolo_integrated", "code": reason}
 
         if bot.bot_id == "chungyak_bot":
-            handled, reason = self._dispatch_chungyak_bot_update(bot.token, item, opener=opener)
+            handled, reason = self._dispatch_chungyak_bot_update(bot.token, item, opener=opener, **start_kwargs)
             if handled:
                 return {"user_id": "chungyak", "type": "chungyak_integrated", "code": reason}
 
@@ -3466,6 +3546,7 @@ class DynamicBotManager:
                 full_name=full_name,
                 username=uname,
                 text=text,
+                **start_kwargs,
             )
             transport.send_html(chat_id, out["reply_html"], out.get("inline_keyboard"))
             for extra in out.get("extra_messages") or []:

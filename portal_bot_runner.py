@@ -242,6 +242,33 @@ def render_start_or_home(text: str, user: UserProfile, subs) -> tuple[str, dict]
     return render_main_menu(user, subs)
 
 
+def resolve_portal_start_context(text: str, **kwargs):
+    """Group A deep-link context for a portal `/start <from_ch_*>` (None otherwise; never raises).
+    `extract_command()` keeps returning exactly `/start` for such payloads."""
+    if extract_command(text) != "/start":
+        return None
+    try:
+        from market_brief.deep_link import parse_start_command, resolve_group_a_context
+
+        parsed = parse_start_command(text)
+        if parsed is None or not parsed.is_valid_payload:
+            return None
+        return resolve_group_a_context(parsed, **kwargs)
+    except Exception as exc:  # fail-open: plain /start behaviour is preserved
+        logger.warning("portal start context skipped: %s", type(exc).__name__)
+        return None
+
+
+def render_start_view(text: str, user: UserProfile, subs, start_context=None) -> tuple[str, dict]:
+    """`render_start_or_home` + optional Group A context banner / one-tap `info:sub:<bot_id>` button."""
+    reply_text, markup = render_start_or_home(text, user, subs)
+    if start_context is None:
+        return reply_text, markup
+    from portal_hub.interactive import apply_group_a_start_context
+
+    return apply_group_a_start_context(start_context, reply_text, markup, subs)
+
+
 def get_portal_token() -> str:
     token = os.environ.get("PORTAL_TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN", "")
     if not token.strip():
@@ -418,7 +445,8 @@ def run_polling(token: str) -> None:
                     # Handle Fixed Commands & Persistent Keyboard Texts
                     if action == "START":
                         subs = db.get_user_subscriptions(user_id)
-                        reply_text, markup = render_start_or_home(text, user, subs)
+                        start_ctx = resolve_portal_start_context(text)
+                        reply_text, markup = render_start_view(text, user, subs, start_ctx)
                         # Clear any legacy bottom reply keyboard, then render the inline main card
                         client.send_message(chat_id, "🏠 메인 메뉴를 불러옵니다.", reply_markup=reply_kb)
                         client.send_message(chat_id, reply_text, reply_markup=markup)

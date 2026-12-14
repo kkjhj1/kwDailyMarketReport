@@ -982,6 +982,33 @@ def run_info_check(demo: bool = False, dry_run: bool = False, db_path: Optional[
     print(f"ℹ️ travel-info check (dry-run={bool(dry_run or True)}): {engine.run_once()}; Telegram sends=0")
 
 
+def resolve_travel_start_context(text: str, *, channel_hub_db_path=None):
+    """Group A `/start from_ch_travel_<slug>` context (None otherwise). Attribution at most once per
+    update; fail-open (never raises) and never creates `channel_hub.sqlite3`."""
+    try:
+        from market_brief.deep_link import resolve_start_context_for_bot
+
+        return resolve_start_context_for_bot(text, "travel_bot", db_path=channel_hub_db_path)
+    except Exception as exc:
+        logger.warning("travel start context skipped: %s", type(exc).__name__)
+        return None
+
+
+def handle_poll_update(handler, db, item: dict, *, channel_hub_db_path=None):
+    """Single update entry of standalone `--poll` (mirrors `chungyak_bot_runner.handle_poll_update`)."""
+    from travel_brief.interactive import dispatch_travel_update
+
+    text = str(((item or {}).get("message") or {}).get("text") or "")
+    start_context = resolve_travel_start_context(text, channel_hub_db_path=channel_hub_db_path) if text else None
+    return dispatch_travel_update(
+        handler,
+        item,
+        on_subscribe=lambda cid, name: db.add_recipient(cid, name=name, topic="TRAVEL"),
+        on_unsubscribe=make_travel_unsubscribe_hook(db),
+        start_context=start_context,
+    )
+
+
 def run_polling_mode(demo: bool = False, live_naver: bool = True, db_path: Optional[str] = None) -> None:
     """Runs long-polling daemon for on-demand interactive travel queries.
     Equipped with 0.1s callback ACK, Single-Flight caching, and decoupled background workers.
@@ -1035,11 +1062,13 @@ def run_polling_mode(demo: bool = False, live_naver: bool = True, db_path: Optio
 
                     # Single routing entry shared with DynamicBotManager (handle_callback_query /
                     # handle_text_message); subscription hooks bind this runner's recipient DB.
+                    _text = str(((item or {}).get("message") or {}).get("text") or "")
                     dispatch_travel_update(
                         handler,
                         item,
                         on_subscribe=lambda cid, name: db.add_recipient(cid, name=name, topic="TRAVEL"),
                         on_unsubscribe=make_travel_unsubscribe_hook(db),
+                        start_context=resolve_travel_start_context(_text) if _text else None,
                     )
                 except Exception as item_exc:
                     logger.warning("Error processing update item: %s", item_exc)

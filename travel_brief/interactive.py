@@ -563,8 +563,10 @@ def dispatch_travel_update(
     item: dict[str, Any],
     on_subscribe: Optional[Callable[[str, str], Any]] = None,
     on_unsubscribe: Optional[Callable[[str], Any]] = None,
+    start_context: Any = None,
 ) -> tuple[bool, str]:
-    """Single routing entry used by both `travel_bot_runner --poll` and `DynamicBotManager`."""
+    """Single routing entry used by both `travel_bot_runner --poll` and `DynamicBotManager`.
+    `start_context` (Group A deep link, resolved by the caller) only decorates the `/start` card."""
     if "callback_query" in item:
         cq = item["callback_query"]
         cb_data = str(cq.get("data") or "")
@@ -586,6 +588,7 @@ def dispatch_travel_update(
         chat_id, message_id, user_id, text, sender, name = parse_text_update(item["message"] or {})
         if not chat_id or not text:
             return False, "empty_message"
+        extra: dict[str, Any] = {"start_context": start_context} if start_context is not None else {}
         handled, reason = handler.handle_text_message(
             chat_id,
             message_id,
@@ -595,6 +598,7 @@ def dispatch_travel_update(
             sender_name=name,
             on_subscribe=on_subscribe,
             on_unsubscribe=on_unsubscribe,
+            **extra,
         )
         return (True, "travel_message_handled") if handled else (False, reason)
 
@@ -1589,6 +1593,7 @@ class TravelInteractiveHandler:
         sender_name: str = "",
         on_subscribe: Optional[Callable[[str, str], Any]] = None,
         on_unsubscribe: Optional[Callable[[str], Any]] = None,
+        start_context: Any = None,
     ) -> tuple[bool, str]:
         """Common text entry for standalone poller and multi-bot manager.
         Returns (handled, reason); `handled=False` delegates to the caller (e.g. manager /stop handling).
@@ -1610,7 +1615,7 @@ class TravelInteractiveHandler:
                 self._send_card(chat_id, notice, self.build_inline_keyboard("ALL", chat_id=chat_id))
                 return True, "travel_cancel"
             if cmd in START_COMMANDS:
-                return self._handle_start(chat_id, sender_name, on_subscribe)
+                return self._handle_start(chat_id, sender_name, on_subscribe, start_context=start_context)
             if cmd in STOP_COMMANDS:
                 if on_unsubscribe is None:
                     return False, "travel_stop_delegated"
@@ -1718,19 +1723,41 @@ class TravelInteractiveHandler:
         return self._start_text_search(chat_id, user_id, res.code)
 
     def _handle_start(
-        self, chat_id: str, sender_name: str, on_subscribe: Optional[Callable[[str, str], Any]]
+        self,
+        chat_id: str,
+        sender_name: str,
+        on_subscribe: Optional[Callable[[str, str], Any]],
+        start_context: Any = None,
     ) -> tuple[bool, str]:
-        """`/start`: first visit -> onboarding card; configured user (watches / saved prefs) -> menu hub Home."""
+        """`/start`: first visit -> onboarding card; configured user (watches / saved prefs) -> menu hub Home.
+        A Group A `start_context` only prepends an escaped channel banner (never auto-creates a price watch)."""
         configured = self._is_configured_user(chat_id)
         if on_subscribe is not None:
             self._call_subscribe(on_subscribe, chat_id, sender_name)
         self._set_chat_state(chat_id, STATE_IDLE)
+        banner = self._start_context_banner(start_context)
         if configured:
             text, markup = self.build_menu_hub_card(chat_id)
-            self._render_watch_card(chat_id, 0, text, markup, edit=False)
+            self._render_watch_card(chat_id, 0, banner + text, markup, edit=False)
             return True, "travel_start_home"
-        self._send_card(chat_id, self.build_onboarding_card(chat_id=chat_id), self.build_onboarding_keyboard())
+        self._send_card(
+            chat_id, banner + self.build_onboarding_card(chat_id=chat_id), self.build_onboarding_keyboard()
+        )
         return True, "travel_start"
+
+    @staticmethod
+    def _start_context_banner(start_context: Any) -> str:
+        """Escaped Group A banner + blank line, or "" (no context / render failure)."""
+        if start_context is None:
+            return ""
+        try:
+            from market_brief.deep_link import render_group_a_context_banner
+
+            banner = render_group_a_context_banner(start_context)
+        except Exception as exc:
+            logger.warning("Travel start banner skipped: %s", type(exc).__name__)
+            return ""
+        return f"{banner}\n\n" if banner else ""
 
     def _is_configured_user(self, chat_id: str) -> bool:
         """True once the user saved a price watch or delivery preference. Fail-closed -> onboarding."""

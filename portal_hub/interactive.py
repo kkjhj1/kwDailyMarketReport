@@ -819,6 +819,41 @@ def render_onboarding_view(user: UserProfile) -> tuple[str, dict[str, Any]]:
     return text, {"inline_keyboard": keyboard}
 
 
+def apply_group_a_start_context(
+    ctx: Any,
+    base_text: str,
+    base_markup: Optional[dict[str, Any]],
+    subs: Optional[dict[BotServiceType, bool]] = None,
+) -> tuple[str, dict[str, Any]]:
+    """Group A deep-link `/start`: prepends the escaped channel context banner and, for a public bot the caller
+    is not yet subscribed to, a one-tap `info:sub:<bot_id>` row (existing `PortalDatabase.subscribe()` quota
+    path). `ctx=None` returns the base view unchanged."""
+    markup: dict[str, Any] = dict(base_markup or {})
+    if ctx is None:
+        return base_text, markup
+    from market_brief.deep_link import render_group_a_context_banner
+
+    banner = render_group_a_context_banner(ctx)
+    text = f"{banner}\n\n{base_text}" if banner else base_text
+    keyboard = [list(row) for row in (markup.get("inline_keyboard") or [])]
+    try:
+        bot_type = BotServiceType(str(getattr(ctx, "bot_id", "") or ""))
+    except ValueError:
+        bot_type = None
+    if bot_type is not None and bot_type.is_public:
+        cb = f"info:sub:{bot_type.value}"
+        if (subs or {}).get(bot_type, False):
+            row = [tg_url_btn(f"🚀 {_short_chip(bot_type)} 바로가기", _bot_deep_link(bot_type))]
+        elif len(cb.encode("utf-8")) <= 64:
+            row = [tg_btn(f"➕ {_short_chip(bot_type)} 구독하기", cb)]
+        else:
+            row = []
+        if row:
+            keyboard.insert(0, row)
+    markup["inline_keyboard"] = keyboard
+    return text, markup
+
+
 def render_settings_view(
     user: UserProfile, subs: Optional[dict[BotServiceType, bool]] = None
 ) -> tuple[str, dict[str, Any]]:

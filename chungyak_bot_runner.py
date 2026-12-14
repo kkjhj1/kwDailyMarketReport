@@ -375,6 +375,30 @@ def _gate_provider(alerts_db: Path):
     return lambda: load_active_chat_ids(alerts_db)
 
 
+def resolve_update_start_context(update: dict, **kwargs):
+    """Group A `/start from_ch_chungyak_<slug>` context for a private message update (None otherwise).
+    Funnel attribution happens at most once per update; never raises, never creates `channel_hub.sqlite3`.
+    FREE onboarding / subscription stays on the DynamicBotManager path (no access-gate bypass here)."""
+    msg = (update or {}).get("message") or {}
+    if (msg.get("chat") or {}).get("type", "private") != "private":
+        return None
+    try:
+        from market_brief.deep_link import resolve_start_context_for_bot
+
+        return resolve_start_context_for_bot(str(msg.get("text") or ""), "chungyak_bot", **kwargs)
+    except Exception as exc:
+        logging.warning("chungyak start context skipped: %s", type(exc).__name__)
+        return None
+
+
+def handle_poll_update(bot: ChungyakInteractiveBot, update: dict, **kwargs):
+    """Single update entry of `--poll`: plain updates keep `bot.handle_update(update)` unchanged."""
+    start_context = resolve_update_start_context(update, **kwargs)
+    if start_context is not None:
+        return bot.handle_update(update, start_context=start_context)
+    return bot.handle_update(update)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Chungyak Bot (아파트 청약 알림 서비스) Runner")
     parser.add_argument("--demo", action="store_true", help="Token-free :memory: console demo ([TG-06])")
@@ -483,7 +507,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 try:
                     for upd in channel.get_updates(offset=offset, timeout=20):
                         offset = int(upd["update_id"]) + 1
-                        bot.handle_update(upd)
+                        handle_poll_update(bot, upd)
                     if channel.dry_run:
                         logging.info("dry-run poll: no token -> exit")
                         break

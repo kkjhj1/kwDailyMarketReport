@@ -798,7 +798,9 @@ class ChungyakInteractiveBot:
         self.watch_ui = watch_ui or WatchRadarUI(WatchRadar(db))
 
     # ------------------------------------------------------------------ routing
-    def handle_update(self, update: dict[str, Any]) -> Optional[str]:
+    def handle_update(self, update: dict[str, Any], start_context: Any = None) -> Optional[str]:
+        """`start_context` (Group A deep link resolved by the caller) only decorates the `/start` home card,
+        AFTER the unchanged access check; return values and callback ACK ordering are unaffected."""
         if "callback_query" in update:
             return self._handle_callback(update["callback_query"])
         msg = update.get("message") or {}
@@ -828,6 +830,8 @@ class ChungyakInteractiveBot:
         if cmd in COMMANDS_HUB:
             profile = self.db.ensure_profile(chat_id)
             html_text, markup = self.render_home(profile)
+            if cmd == "/start" and start_context is not None:
+                html_text = self._with_start_banner(html_text, start_context)
         elif cmd in COMMANDS_CUSTOM:
             profile = self.db.ensure_profile(chat_id)
             html_text, markup = self.render_custom(profile)
@@ -847,6 +851,19 @@ class ChungyakInteractiveBot:
             return None
         self.channel.send_message(chat_id, html_text, reply_markup=markup)
         return cmd
+
+    @staticmethod
+    def _with_start_banner(html_text: str, start_context: Any) -> str:
+        """Prepends the escaped Group A banner (whitelisted notice_key/kind/receipt dates only; house_name/region
+        are never fabricated). Fail-open: the plain home card on any error."""
+        try:
+            from market_brief.deep_link import render_group_a_context_banner
+
+            banner = render_group_a_context_banner(start_context)
+        except Exception as exc:
+            logger.warning("Chungyak start banner skipped: %s", type(exc).__name__)
+            return html_text
+        return f"{banner}\n\n{html_text}" if banner else html_text
 
     def _handle_callback(self, cq: dict[str, Any]) -> Optional[str]:
         cq_id = str(cq.get("id") or "")
