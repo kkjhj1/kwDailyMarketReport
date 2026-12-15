@@ -3582,3 +3582,66 @@ def test_direct_only_rejects_unknown_arg(handler, mem_db):
         assert "지원하지 않는" in handler.tg.answer_callback.call_args[1]["text"]
     assert mem_db.get_travel_watch("c1", "FUK") is None
     _assert_callbacks_fit(handler)
+
+
+# --- direct_only (직항만) engine wiring -------------------------------------------------------------------
+from dataclasses import dataclass as _dataclass  # noqa: E402
+
+from travel_brief.watch_engine import deal_is_direct, filter_direct_deals  # noqa: E402
+
+
+@_dataclass
+class _StopDeal(FlightDeal):
+    """FlightDeal carrying an explicit stop count (the live pipeline itself is nonstop-only)."""
+    stops: int = 0
+
+
+def _stop_deal(price, stops, dep="2027-01-14", ret="2027-01-17"):
+    base = mk_live("FUK", dep, ret, price)
+    return _StopDeal(**{f: getattr(base, f) for f in base.__dataclass_fields__}, stops=stops)
+
+
+def test_deal_is_direct_reads_explicit_markers_and_unknown_is_none():
+    assert deal_is_direct(mk_live()) is None  # plain FlightDeal: no stop info (pipeline is nonstop-only)
+    assert deal_is_direct(_stop_deal(1, 0)) is True and deal_is_direct(_stop_deal(1, 2)) is False
+    assert deal_is_direct({"is_direct": False}) is False and deal_is_direct({"direct": True}) is True
+    assert deal_is_direct({"stops": "1"}) is False and deal_is_direct({"via_count": 0}) is True
+    assert deal_is_direct({"stops": None, "foo": 1}) is None and deal_is_direct({"stops": "x"}) is None
+
+
+def test_filter_direct_deals_only_when_direct_only_and_keeps_unknown():
+    direct, connecting, unknown = _stop_deal(200_000, 0), _stop_deal(150_000, 1), mk_live(price=180_000)
+    deals = [direct, connecting, unknown]
+    assert filter_direct_deals({"direct_only": 0}, deals) == deals
+    assert filter_direct_deals({}, deals) == deals
+    assert filter_direct_deals({"direct_only": None}, deals) == deals
+    assert filter_direct_deals({"direct_only": 1}, deals) == [direct, unknown]
+    assert filter_direct_deals({"direct_only": True}, [{"stops": 1}, {"stops": 0}]) == [{"stops": 0}]
+
+
+@pytest.mark.parametrize("direct_only, expected_best", [(1, 200_000), (0, 150_000)])
+def test_process_watch_direct_only_skips_connecting_deals(direct_only, expected_best):
+    db = MagicMock()
+    db.set_watch_initial_price_if_null.return_value = False
+    db.recent_blocking_watch_deliveries.return_value = []
+    eng = WatchCheckEngine(db, lambda *a, **k: [], sender=MagicMock())
+    watch = {"watch_id": 7, "chat_id": "c1", "dest_code": "FUK", "target_price_krw": 100_000,
+             "notify_mode": "DROP", "watch_mode": "FLEX", "initial_price_krw": 300_000,
+             "direct_only": direct_only}
+    deals = [_stop_deal(150_000, 1), _stop_deal(200_000, 0)]
+    res = MagicMock()
+    with patch.object(eng, "_try_nudge") as nudge:
+        eng._process_watch(watch, deals, res, datetime(2026, 12, 15, 3, 0, tzinfo=timezone.utc))
+    db.update_watch_observation.assert_called_once()
+    assert db.update_watch_observation.call_args.args[1] == expected_best
+    assert nudge.call_args.args[1].price_krw == expected_best
+
+
+def test_process_watch_direct_only_with_only_connecting_deals_is_silent():
+    db = MagicMock()
+    eng = WatchCheckEngine(db, lambda *a, **k: [], sender=MagicMock())
+    watch = {"watch_id": 8, "chat_id": "c1", "dest_code": "FUK", "target_price_krw": 500_000,
+             "notify_mode": "DROP", "watch_mode": "FLEX", "direct_only": 1}
+    eng._process_watch(watch, [_stop_deal(150_000, 1)], MagicMock(), datetime(2026, 12, 15, 3, 0, tzinfo=timezone.utc))
+    db.update_watch_observation.assert_not_called()
+    eng.sender.assert_not_called()

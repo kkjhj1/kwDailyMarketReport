@@ -1093,3 +1093,35 @@ def test_dispatch_weekly_briefings_applies_weekly_limit() -> None:
     sent = [entry for entry in channel.call_log if entry[0] == "sendMessage"][-1][1]
     guide_row = sent["reply_markup"]["inline_keyboard"][0]
     assert len([b for b in guide_row if b["callback_data"].startswith("yolo:guide:")]) == 1
+
+
+# --- /plan transport_mode wiring (same asymmetric rule as matching.is_transport_compatible) -------------------
+def _transport_pool() -> list[YoloCuration]:
+    arc = (SoloArchetype.URBAN_HIPSTER,)
+    return [
+        _window_curation(id="TR-CAR", archetypes=arc, setting=SettingType.URBAN, solo_tags=("#1인환영", "#드라이브")),
+        _window_curation(id="TR-PUB", archetypes=arc, setting=SettingType.URBAN, solo_tags=("#1인환영", "#지하철")),
+        _window_curation(id="TR-BOTH", archetypes=arc, setting=SettingType.URBAN,
+                         solo_tags=("#1인환영", "#드라이브", "#지하철")),
+        _window_curation(id="TR-NONE", archetypes=arc, setting=SettingType.URBAN),
+        _window_curation(id="TR-HOME", archetypes=arc, setting=SettingType.HOME, solo_tags=("#1인환영", "#드라이브")),
+    ]
+
+
+def _transport_user(mode: str) -> YoloUserProfile:
+    return replace(_active_user(SoloArchetype.URBAN_HIPSTER), transport_mode=mode)
+
+
+def test_plan_transport_public_drops_car_only_and_car_all_keep_everything() -> None:
+    pool = _transport_pool()
+    ids = lambda mode: {c.id for c in plan_curations(_transport_user(mode), pool, PlanQuery(), limit=50).items}
+    everything = {"TR-CAR", "TR-PUB", "TR-BOTH", "TR-NONE", "TR-HOME"}
+    assert ids("PUBLIC") == everything - {"TR-CAR"}
+    assert ids("CAR") == everything
+    assert ids("ALL") == everything
+
+
+def test_plan_transport_default_user_is_backward_compatible() -> None:
+    pool = _transport_pool()
+    legacy = plan_curations(_active_user(SoloArchetype.URBAN_HIPSTER), pool, PlanQuery(), limit=50)
+    assert {c.id for c in legacy.items} == {c.id for c in pool}

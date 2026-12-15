@@ -329,6 +329,9 @@ def plan_curations(
     limit: int = 3,
 ) -> PlanResult:
     """Return a safe, conditionally filtered plan without relaxing its budget."""
+    # Late import: matching.py re-exports this module at import time (circular otherwise).
+    from yolo_brief.matching import is_transport_compatible
+
     query = query if isinstance(query, PlanQuery) else PlanQuery(**dict(query))
     take = max(1, int(limit))
     severe, weather, reason = evaluate_weather_gate(snapshot)
@@ -358,6 +361,9 @@ def plan_curations(
         if severe and curation.activity_mode == ActivityMode.OUTDOOR:
             continue
         if not _setting_matches(curation, effective_setting):
+            continue
+        # Same asymmetric hard gate as matching (PUBLIC drops CAR-only; CAR/ALL keep all); never relaxed.
+        if not is_transport_compatible(curation, user):
             continue
         if not _budget_matches(curation, query):
             continue

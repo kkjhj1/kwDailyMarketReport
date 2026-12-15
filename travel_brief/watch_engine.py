@@ -397,6 +397,45 @@ def _resolve_office_deal(deal: FlightDeal) -> Optional[FlightDeal]:
     return None
 
 
+_DIRECT_BOOL_ATTRS: tuple[str, ...] = ("is_direct", "direct", "nonstop", "is_nonstop")
+_STOP_COUNT_ATTRS: tuple[str, ...] = ("stops", "stop_count", "via_count", "num_stops")
+
+
+def deal_is_direct(deal: Any) -> Optional[bool]:
+    """True/False when the deal (FlightDeal or offer dict) explicitly reports direct vs connecting; None if unknown.
+    `FlightDeal` itself carries no stop field today: every collector (PG `nonstop: true`, SSE `isNonstop` with a
+    strict `len(segments) == 1` check per leg) already yields nonstop itineraries only."""
+    get = deal.get if isinstance(deal, dict) else (lambda k: getattr(deal, k, None))
+    for key in _DIRECT_BOOL_ATTRS:
+        val = get(key)
+        if isinstance(val, bool):
+            return val
+    for key in _STOP_COUNT_ATTRS:
+        val = get(key)
+        if isinstance(val, bool) or val is None:
+            continue
+        try:
+            return int(val) <= 0
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def watch_direct_only(watch: dict[str, Any]) -> bool:
+    try:
+        return bool(int(watch.get("direct_only") or 0))
+    except (TypeError, ValueError):
+        return False
+
+
+def filter_direct_deals(watch: dict[str, Any], deals: list[Any]) -> list[Any]:
+    """`direct_only` watches drop deals that EXPLICITLY report a connection (stops > 0 / is_direct False).
+    Unknown (no stop info) is kept: the collection pipeline is nonstop-only by construction (see `deal_is_direct`)."""
+    if not watch_direct_only(watch):
+        return list(deals)
+    return [d for d in deals if deal_is_direct(d) is not False]
+
+
 def within_horizon(deal: FlightDeal, today: date, horizon_months: int) -> bool:
     dep = _parse_day(deal.departure_date)
     return dep is not None and dep <= add_months(today, int(horizon_months or 6))
@@ -1028,6 +1067,10 @@ class WatchCheckEngine:
         reference: Optional[FlightDeal] = None,
         partial: bool = False,
     ) -> None:
+        deals = filter_direct_deals(watch, deals)
+        neighbors = filter_direct_deals(watch, neighbors or [])
+        if reference is not None and not filter_direct_deals(watch, [reference]):
+            reference = None
         matching = sorted(deals, key=lambda d: (d.price_krw, d.departure_date, d.destination_code))
         notify = _notify_mode(watch)
         in_window = is_daily_window(kst_now)
