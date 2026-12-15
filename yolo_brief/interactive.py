@@ -66,7 +66,7 @@ from yolo_brief.ott import (
     parse_platforms,
     recommend_ott_3slots,
 )
-from yolo_brief.storage.db import YoloDatabase
+from yolo_brief.storage.db import USER_BUDGET_TIERS, YoloDatabase
 from yolo_brief.weather_client import get_default_weather_client, unknown_snapshot
 from yolo_brief.weather_engine import get_iso_week_key, get_kst_season
 
@@ -122,6 +122,38 @@ ALLOWED_PLAN_CALLBACKS = {
     "yolo:plan:10k": PlanQuery(budget_tier=BudgetTier.FREE_OR_10K, budget_cap_krw=10_000),
     "yolo:plan:30k": PlanQuery(budget_tier=BudgetTier.UNDER_30K, budget_cap_krw=30_000),
 }
+
+
+# Budget cap toggle (`yolo:bud:<all|30000|50000|100000>`) inside `⚙️ 설정·더보기`
+BUDGET_LABELS: dict[Optional[int], str] = {
+    None: "제한없음",
+    30_000: "3만원 이하",
+    50_000: "5만원 이하",
+    100_000: "10만원 이하",
+}
+ALLOWED_BUDGET_CALLBACKS: dict[str, Optional[int]] = {
+    f"yolo:bud:{'all' if cap is None else cap}": cap for cap in USER_BUDGET_TIERS
+}
+
+
+def _next_budget_cap(current: Optional[int]) -> Optional[int]:
+    try:
+        return USER_BUDGET_TIERS[(USER_BUDGET_TIERS.index(current) + 1) % len(USER_BUDGET_TIERS)]
+    except ValueError:
+        return None
+
+
+def render_more_card_with_budget(user: YoloUserProfile) -> tuple[str, dict[str, Any]]:
+    """`render_more_card` + budget cap summary line and a 1-col cycle button (ALL→3만→5만→10만)."""
+    card_html, markup = render_more_card(user)
+    label = BUDGET_LABELS.get(user.max_budget_krw, "제한없음")
+    nxt = _next_budget_cap(user.max_budget_krw)
+    row = [tg_btn(f"💰 1인 예산: {label} ▸ 변경", f"yolo:bud:{'all' if nxt is None else nxt}")]
+    rows = list(markup.get("inline_keyboard", []))
+    # Insert before the trailing `◀ 뒤로` + web magazine rows.
+    rows.insert(max(0, len(rows) - 2), row)
+    card_html = card_html + "\n" + f"💰 1인 예산 상한: <b>{label}</b>"
+    return card_html, {**markup, "inline_keyboard": rows}
 
 
 class YoloInteractiveBot:
@@ -265,7 +297,7 @@ class YoloInteractiveBot:
         if command == "/settings":
             # [BOT-STD-02] dedicated settings screen (`⚙️ 설정·더보기`), never the Home/onboarding fallback.
             user = self.db.get_user(chat_id) or self.db.upsert_onboarding_user(chat_id)
-            card_html, markup = render_more_card(user)
+            card_html, markup = render_more_card_with_budget(user)
             return self.channel.send_message(chat_id, card_html, reply_markup=markup)
 
         if command in ("/start", "/menu"):
@@ -478,6 +510,14 @@ class YoloInteractiveBot:
                 chat_id, message_id, card_html, reply_markup=markup
             )
 
+        # 1g. Budget cap toggle (exact whitelist, above unknown rejection) (`yolo:bud:<all|30000|50000|100000>`)
+        if data in ALLOWED_BUDGET_CALLBACKS:
+            user = self.db.set_user_max_budget(chat_id, ALLOWED_BUDGET_CALLBACKS[data])
+            card_html, markup = render_more_card_with_budget(user)
+            return self.channel.safe_edit_or_send(
+                chat_id, message_id, card_html, reply_markup=markup
+            )
+
         if data not in ALLOWED_STATIC_CALLBACKS:
             logger.warning("Rejected unknown callback_data: %r", data)
             return None
@@ -493,7 +533,7 @@ class YoloInteractiveBot:
         # 2a. Settings & more (`yolo:more`)
         if data == "yolo:more":
             user = self.db.get_user(chat_id) or self.db.upsert_onboarding_user(chat_id)
-            card_html, markup = render_more_card(user)
+            card_html, markup = render_more_card_with_budget(user)
             return self.channel.safe_edit_or_send(
                 chat_id, message_id, card_html, reply_markup=markup
             )

@@ -5,6 +5,7 @@ Flow: 메인 메뉴 ➔ [1-클릭] 연령대 (만 65세 이상 / 만 60~64세) �
          ➔ 대리신청 키트 / 통화 대본 / 안심 카톡 / 진행 상태
          ➔ [✖ 해당없음 · 다시 안 보기] 영구 제외 (SC:exc) → 다음 미션
          ➔ [📍 우리 지역 공고도 받기] 시·도(SC:lset) → 생월(SC:bmth) → 출생연도(SC:byr) → 지자체 공고·연령 알림
+         ➔ [🔎 생활·소득 조건 보완] (지역 승격 후 · 미보완 시) 생활 형태(SC:uliv) → 소득·수급(SC:uinc) → 미션
       ➔ [📚 전체 혜택 목록] 후보 리스트 ➔ 혜택 상세 ➔ 통화 대본 / 카톡 전송문 / 찜하기
 
 [TG-04] callback_data = 'SC:<action>[:<args>]' (ASCII, <= 64 bytes). answerCallbackQuery is always
@@ -85,6 +86,19 @@ INCOME_CODES: dict[str, tuple[str, int, int]] = {
     "NO": ("둘 다 아님", 0, 0),
     "UNK": ("잘 모름", -1, -1),
 }
+# 1-클릭 승격 프로필 생활·소득 보완 (SC:uliv / SC:uinc). SKIP은 기존 값을 유지한다.
+REFINE_LIVING_CODES: dict[str, tuple[str, str]] = {
+    # code: (label, LivingType value)
+    "ALONE": ("🏠 혼자 사심", LivingType.ALONE.value),
+    "WITH_FAMILY": ("👨‍👩‍👧 배우자·가족과 함께", LivingType.FAM.value),
+}
+REFINE_INCOME_CODES: dict[str, str] = {
+    # code: INCOME_CODES key (is_pension_receiver, is_low_income 매핑 재사용)
+    "PENSION": "PEN",
+    "LOW": "LOW",
+    "GENERAL": "NO",
+}
+REFINE_SKIP = "SKIP"
 _TAG_RE = re.compile(r"<[^>]*>")
 _SIGUNGU_RE = re.compile(r"[^0-9A-Za-z가-힣 ]")
 
@@ -174,6 +188,7 @@ def build_list_keyboard(parent: ParentProfile, matches: list, page: int) -> dict
 
 EXCLUDE_LABEL = "✖ 해당없음 · 다시 안 보기"
 LOCAL_UPGRADE_LABEL = "📍 우리 지역 공고도 받기"
+REFINE_LABEL = "🔎 생활·소득 조건 보완"
 
 
 def build_detail_keyboard(
@@ -190,7 +205,8 @@ def build_detail_keyboard(
 
 
 def build_mission_keyboard(
-    pid: int, bid: int, index: int, total: int, report_url: str = "", age_only: bool = False
+    pid: int, bid: int, index: int, total: int, report_url: str = "", age_only: bool = False,
+    refine: bool = False,
 ) -> dict[str, Any]:
     rows = [
         [tg_btn("🎒 대리신청 준비물", cb("prx", pid, bid))],
@@ -207,6 +223,8 @@ def build_mission_keyboard(
     rows.append([tg_btn(NAV_LIST, cb("all", pid, 0))])
     if age_only:
         rows.append([tg_btn(LOCAL_UPGRADE_LABEL, cb("loc", pid))])
+    if refine:
+        rows.append([tg_btn(REFINE_LABEL, cb("uliv", pid))])
     rows.append([tg_btn(NAV_SETTINGS, cb("m"))])
     return _kb(rows)
 
@@ -233,6 +251,23 @@ def birth_year_choices(band: int, year: int) -> list[int]:
 def build_birth_year_keyboard(pid: int, band: int, year: int) -> dict[str, Any]:
     rows = tg_fit_rows([tg_btn(str(y), cb("byr", pid, y)) for y in birth_year_choices(band, year)], cols=5)
     rows.append([tg_btn("⏭ 건너뛰기 (생일 알림 끔)", cb("byr", pid, 0))])
+    return _kb(rows)
+
+
+def build_refine_living_keyboard(pid: int) -> dict[str, Any]:
+    rows = [[tg_btn(label, cb("uliv", pid, code))] for code, (label, _) in REFINE_LIVING_CODES.items()]
+    rows.append([tg_btn("⏭ 건너뛰기", cb("uliv", pid, REFINE_SKIP))])
+    rows.append([tg_btn(NAV_BACK, cb("L", pid, 0))])
+    return _kb(rows)
+
+
+def build_refine_income_keyboard(pid: int) -> dict[str, Any]:
+    rows = tg_fit_rows(
+        [tg_btn(INCOME_CODES[key][0], cb("uinc", pid, code)) for code, key in REFINE_INCOME_CODES.items()],
+        cols=2,
+    )
+    rows.append([tg_btn("⏭ 건너뛰기", cb("uinc", pid, REFINE_SKIP))])
+    rows.append([tg_btn(NAV_BACK, cb("L", pid, 0))])
     return _kb(rows)
 
 
@@ -370,6 +405,7 @@ class SilverCareInteractiveBot:
             "b": "⭐ 찜 목록을 업데이트했어요", "xy": "🗑 삭제했어요", "wk": "🔔 알림 설정을 바꿨어요",
             "mss": "📌 진행 상태를 저장했어요", "skp": "✔ 이미 받는 혜택으로 저장했어요",
             "exc": "✖ 다시 추천하지 않을게요", "byr": "📍 지역 맞춤 알림을 켰어요",
+            "uinc": "🔎 생활·소득 조건을 반영했어요",
         }.get(action, "")
 
     def _handle_callback(self, cq: dict[str, Any]) -> None:
@@ -433,6 +469,10 @@ class SilverCareInteractiveBot:
             self._set_birth_month(chat_id, mid, int(args[0]), int(args[1]))
         elif action == "byr":
             self._set_birth_year(chat_id, mid, int(args[0]), int(args[1]))
+        elif action == "uliv":
+            self._refine_living(chat_id, mid, int(args[0]), args[1] if len(args) > 1 else "")
+        elif action == "uinc":
+            self._refine_income(chat_id, mid, int(args[0]), args[1])
         elif action == "prx" or (action in ("t", "k") and len(args) == 2):
             # 2-arg t/k come from the mission card → back button returns to the mission card
             self._show_mission_tool(chat_id, mid, action, int(args[0]), int(args[1]))
@@ -721,6 +761,57 @@ class SilverCareInteractiveBot:
         self.db.save_parent(parent)
         self._show_mission(chat_id, mid, pid, 0, status_notice=self._upgrade_notice(parent))
 
+    # ---------- 🔎 생활·소득 조건 보완 (1-클릭 승격 프로필) ----------
+    @staticmethod
+    def _needs_refine(parent: ParentProfile) -> bool:
+        """지역 승격한 1-클릭 프로필 중 소득·수급이 아직 '모름'인 경우에만 보완 버튼을 노출한다."""
+        return (parent.is_alias_less and not parent.is_age_only
+                and parent.is_pension_receiver == -1 and parent.is_low_income == -1)
+
+    def _refine_living(self, chat_id: int, mid: Optional[int], pid: int, code: str) -> None:
+        """SC:uliv:<pid> → 생활 형태 질문 / SC:uliv:<pid>:<ALONE|WITH_FAMILY|SKIP> → 저장 후 소득 질문."""
+        if code and code != REFINE_SKIP and code not in REFINE_LIVING_CODES:
+            raise ValueError(code)
+        parent = self._upgradable_parent(chat_id, pid)
+        if parent is None:
+            self._show_menu(chat_id, mid)
+            return
+        if not code:
+            text = "\n".join([
+                "🔎 <b>생활·소득 조건 보완</b> (1/2)",
+                "부모님은 지금 어떻게 지내세요?",
+                "<i>'확인 필요' 혜택을 줄여 더 정확히 추천해드려요.</i>",
+            ])
+            self._safe_edit_or_send(chat_id, mid, text, build_refine_living_keyboard(pid))
+            return
+        if code != REFINE_SKIP:
+            parent.living_type = REFINE_LIVING_CODES[code][1]
+            self.db.save_parent(parent)
+        text = "\n".join([
+            "🔎 <b>생활·소득 조건 보완</b> (2/2)",
+            "부모님 소득·수급 상황에 가까운 것을 골라주세요.",
+            "<i>모르시면 건너뛰어도 괜찮아요.</i>",
+        ])
+        self._safe_edit_or_send(chat_id, mid, text, build_refine_income_keyboard(pid))
+
+    def _refine_income(self, chat_id: int, mid: Optional[int], pid: int, code: str) -> None:
+        """SC:uinc:<pid>:<PENSION|LOW|GENERAL|SKIP> → 저장 후 1순위 미션 카드."""
+        if code != REFINE_SKIP and code not in REFINE_INCOME_CODES:
+            raise ValueError(code)
+        parent = self._upgradable_parent(chat_id, pid)
+        if parent is None:
+            self._show_menu(chat_id, mid)
+            return
+        if code == REFINE_SKIP:
+            notice = "🔎 소득·수급 정보는 건너뛰었어요. 추천은 그대로 보여드릴게요."
+        else:
+            label, pension, low = INCOME_CODES[REFINE_INCOME_CODES[code]]
+            parent.is_pension_receiver, parent.is_low_income = pension, low
+            self.db.save_parent(parent)
+            living = LivingType(parent.living_type).label
+            notice = f"🔎 <b>{esc(living)} · {esc(label)}</b> 조건으로 추천을 다시 골랐어요."
+        self._show_mission(chat_id, mid, pid, 0, status_notice=notice)
+
     @staticmethod
     def _upgrade_notice(parent: ParentProfile) -> str:
         notice = f"📍 <b>{esc(sido_name(parent.sido_code))}</b> 지자체 공고까지 함께 찾아드려요."
@@ -762,7 +853,8 @@ class SilverCareInteractiveBot:
         )
         self._safe_edit_or_send(
             chat_id, mid, text,
-            build_mission_keyboard(pid, match.benefit.id, index, len(missions), age_only=parent.is_age_only),
+            build_mission_keyboard(pid, match.benefit.id, index, len(missions), age_only=parent.is_age_only,
+                                   refine=self._needs_refine(parent)),
         )
 
     def _show_mission_status(self, chat_id: int, mid: Optional[int], pid: int, bid: int) -> None:

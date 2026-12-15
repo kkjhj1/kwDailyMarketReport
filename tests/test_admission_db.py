@@ -257,3 +257,25 @@ def test_list_all_events_include_expired_flag():
     # Opt-in filter drops expired rows
     active = db.list_all_events(include_expired=False, now=_NOW)
     assert {e.event_id for e in active} == {"future"}
+
+
+def test_active_child_track_update_survives_grade_change_and_child_switch():
+    from admission_brief.models import ChildProfile
+
+    db = AdmissionDatabase(db_path=":memory:")
+    db.upsert_subscriber(ParentUserProfile(chat_id="777", target_grade=TargetGrade.HIGH_3_N))
+    assert db.get_subscriber("777").get_active_child().track_focus == "ALL"
+    assert db.update_active_child_track("777", "BOGUS") is False
+    assert db.update_active_child_track("missing", "SUSI") is False
+
+    assert db.update_active_child_track("777", "JEONGSI") is True
+    assert db.add_child("777", ChildProfile(alias="둘째", grade=TargetGrade.MIDDLE)) is True
+    profile = db.get_subscriber("777")
+    assert [c.track_focus for c in profile.children] == ["JEONGSI", "ALL"]
+    assert profile.target_grade == TargetGrade.HIGH_3_N
+
+    db.update_subscriber_grade("777", TargetGrade.HIGH_1_2)
+    assert db.get_subscriber("777").children[0].track_focus == "JEONGSI"
+    assert db.set_active_child("777", 1) is True
+    assert db.update_active_child_track("777", "SPECIAL") is True
+    assert [c.track_focus for c in db.get_subscriber("777").children] == ["JEONGSI", "SPECIAL"]

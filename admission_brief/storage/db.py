@@ -12,6 +12,7 @@ from typing import Any, Iterable, Optional
 from zoneinfo import ZoneInfo
 
 from admission_brief.models import (
+    ADMISSION_TRACKS,
     MAX_CHILDREN,
     AdmissionEvent,
     BriefingType,
@@ -575,6 +576,48 @@ class AdmissionDatabase:
             if len(children) >= MAX_CHILDREN:
                 return False
             children.append(child)
+            cursor.execute(
+                """
+                UPDATE admission_subscribers
+                SET children_json = ?, active_child_index = ?, last_active_at = ?
+                WHERE chat_id = ?
+                """,
+                (
+                    json.dumps([c.to_dict() for c in children], ensure_ascii=False),
+                    active_index,
+                    now,
+                    str(chat_id),
+                ),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def update_active_child_track(self, chat_id: str, track: str) -> bool:
+        """Sets the active child's admission track focus (ALL/SUSI/JEONGSI/SPECIAL).
+
+        Stored inside ``children_json`` (no schema change). A legacy single-child
+        subscriber is first seeded as 첫째 from target_grade/target_region.
+        """
+        code = str(track or "").strip().upper()
+        if code not in ADMISSION_TRACKS:
+            return False
+        now = datetime.now().isoformat()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM admission_subscribers WHERE chat_id = ?", (str(chat_id),))
+            row = cursor.fetchone()
+            if not row:
+                return False
+            profile = self._row_to_subscriber(row)
+            children = list(profile.children)
+            active_index = profile.active_child_index
+            if not children:
+                children.append(ChildProfile(
+                    alias="첫째", grade=profile.target_grade, region=profile.target_region,
+                    education_stage=profile.education_stage, grade_level=profile.grade_level,
+                ))
+                active_index = 0
+            children[active_index].track_focus = code
             cursor.execute(
                 """
                 UPDATE admission_subscribers

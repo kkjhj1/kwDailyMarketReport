@@ -329,6 +329,39 @@ class AdmissionBriefing:
 MAX_CHILDREN = 3
 CHILD_ALIASES = ("첫째", "둘째", "셋째")
 
+# Optional per-child admission track focus (additive; "ALL" = no filtering).
+ADMISSION_TRACKS = ("ALL", "SUSI", "JEONGSI", "SPECIAL")
+ADMISSION_TRACK_LABELS = {
+    "ALL": "전체",
+    "SUSI": "수시·학생부",
+    "JEONGSI": "정시·수능",
+    "SPECIAL": "특목·자사고",
+}
+ADMISSION_TRACK_KEYWORDS = {
+    "SUSI": ("수시", "학생부", "학종", "교과전형", "논술", "면접"),
+    "JEONGSI": ("정시", "수능", "모의고사", "표준점수", "백분위"),
+    "SPECIAL": ("특목", "자사고", "외고", "과학고", "국제고", "영재"),
+}
+
+
+def normalize_admission_track(value: Any) -> str:
+    code = str(value or "ALL").strip().upper()
+    return code if code in ADMISSION_TRACKS else "ALL"
+
+
+def admission_track_matches(track: Any, *texts: Any) -> bool:
+    """True unless the text is explicitly tagged with other tracks only.
+
+    Events carry no track metadata, so tracks are inferred from keywords; an
+    event with no track keyword at all is generic and always kept.
+    """
+    code = normalize_admission_track(track)
+    if code == "ALL":
+        return True
+    blob = " ".join(str(t) for t in texts if t)
+    tagged = {k for k, words in ADMISSION_TRACK_KEYWORDS.items() if any(w in blob for w in words)}
+    return not tagged or code in tagged
+
 
 @dataclass
 class ChildProfile:
@@ -341,9 +374,11 @@ class ChildProfile:
     school_entry_year: Optional[int] = None
     grade_mode: GradeMode = GradeMode.MANUAL
     last_promoted_academic_year: Optional[int] = None
+    track_focus: str = "ALL"
     _extended: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        self.track_focus = normalize_admission_track(self.track_focus)
         self._extended = (
             self.education_stage is not None or self.grade_level is not None
             or self.school_entry_year is not None or self.grade_mode != GradeMode.MANUAL
@@ -391,6 +426,8 @@ class ChildProfile:
                 "grade_mode": self.grade_mode.value,
                 "last_promoted_academic_year": self.last_promoted_academic_year,
             })
+        if self.track_focus != "ALL":
+            data["track_focus"] = self.track_focus
         return data
 
     @classmethod
@@ -431,6 +468,7 @@ class ChildProfile:
             alias=str(data.get("alias") or "자녀"), grade=grade, region=region,
             education_stage=stage, grade_level=level, school_entry_year=entry_year,
             grade_mode=mode, last_promoted_academic_year=promoted,
+            track_focus=normalize_admission_track(data.get("track_focus")),
         )
         result._extended = any(key in data for key in (
             "education_stage", "grade_level", "school_entry_year", "grade_mode", "last_promoted_academic_year"

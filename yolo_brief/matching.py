@@ -233,6 +233,15 @@ def _select_with_time_slot(
     return (ranked_primary + supplement)[:take], bool(supplement)
 
 
+def is_within_user_budget(curation: YoloCuration, user: YoloUserProfile) -> bool:
+    """Budget cap gate: drops a curation ONLY when the user set a cap and the curation's
+    cost is known (non-empty `budget_breakdown`) and exceeds it. Unknown cost is kept."""
+    cap = getattr(user, "max_budget_krw", None)
+    if cap is None or not curation.budget_breakdown:
+        return True
+    return curation.total_budget_krw <= cap
+
+
 def match_curations(
     user: YoloUserProfile,
     curations: Sequence[YoloCuration],
@@ -294,6 +303,8 @@ def match_curations(
         if not is_curation_valid_on(c, ref_day):
             continue
         if not is_temp_in_range(c, feels):
+            continue
+        if not is_within_user_budget(c, user):
             continue
         pool.append(c)
 

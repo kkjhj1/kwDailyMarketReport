@@ -5,11 +5,18 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 
+import pytest
+
 import kids_bot_runner
+import kids_compass.interactive_bot as kids_ib
 from kids_compass.channels.telegram import fits_limits, format_combined_milestone_push_html
+from kids_compass.collector import seed_all
 from kids_compass.interactive_bot import (
     KidsCompassInteractiveBot,
+    build_daily_open_dday_push_messages,
+    build_dday_push_messages,
     build_home_play_keyboard,
+    build_weekend_push_messages,
     dispatch_due_dose_timers,
 )
 from kids_compass.models import PushMessage
@@ -141,4 +148,138 @@ def test_food_search_and_merged_milestones_stay_within_limits():
     d14 = "🩺 제목\n" + "\n".join(f"{i}. <b>{'x' * 700}</b>" for i in range(1, 7))
     weekly = "🩺 제목\n" + "\n".join(f"{i}. <b>{'y' * 700}</b>" for i in range(1, 7))
     assert fits_limits(format_combined_milestone_push_html(d14, weekly))
+    db.close()
+
+
+# ---------- no silent 서울 fallback for users without a region ----------
+REGION_TODAY = datetime(2026, 11, 19).date()      # Thursday
+REGION_NOW = datetime(2026, 11, 19, 9, 0)
+
+
+def _region_db():
+    db = KidsCompassDatabase(":memory:")
+    seed_all(db, REGION_TODAY)
+    # Two seeded Seoul reservations open inside the daily D-1/D-Day window.
+    db.conn.execute("UPDATE kids_booking_events SET open_datetime = CASE booking_id "
+                    "WHEN 1 THEN '2026-11-20 10:00' WHEN 2 THEN '2026-11-19 10:00' "
+                    "ELSE '2027-01-15 10:00' END")
+    db.conn.commit()
+    for uid in (7, 8, 9):
+        db.add_child(uid, "콩이", "2021-03-01", 18.0)
+    db.set_default_region(7, "서울")
+    return db
+
+
+def _blank_region_targets(monkeypatch, blank):
+    """uid 8/9 carry an unset region (None or blank); uid 7 keeps 서울 as the positive control."""
+    real = kids_ib._push_targets
+
+    def targets(db, kind):
+        out = []
+        for prof in real(db, kind):
+            prof = dict(prof)
+            if str(prof["telegram_user_id"]) != "7":
+                prof["default_region"] = blank
+            out.append(prof)
+        return out
+
+    monkeypatch.setattr(kids_ib, "_push_targets", targets)
+
+
+@pytest.mark.parametrize("blank", [None, "", "   "])
+def test_weekend_push_skips_users_without_region(monkeypatch, blank):
+    db = _region_db()
+    _blank_region_targets(monkeypatch, blank)
+    calls = []
+
+    def fetcher(region, day):
+        calls.append(region)
+        return []
+
+    msgs = build_weekend_push_messages(db, REGION_TODAY, weather_fetcher=fetcher, now=REGION_NOW)
+    assert [m.chat_id for m in msgs] == ["7"]
+    assert calls == ["서울"]
+    db.close()
+
+
+@pytest.mark.parametrize("blank", [None, ""])
+def test_dday_pushes_skip_users_without_region(monkeypatch, blank):
+    db = _region_db()
+    _blank_region_targets(monkeypatch, blank)
+    daily = build_daily_open_dday_push_messages(db, REGION_NOW)
+    assert daily and {m.chat_id for m in daily} == {"7"}
+    db.close()
+
+    db = _region_db()
+    _blank_region_targets(monkeypatch, blank)
+    weekly = build_dday_push_messages(db, REGION_NOW)
+    assert weekly and {m.chat_id for m in weekly} == {"7"}
+    db.close()
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_settings_shows_unset_region_instead_of_seoul(blank):
+    db = KidsCompassDatabase(":memory:")
+    db.add_child(7, "콩이", "2021-03-01", 18.0)
+    db.conn.execute("UPDATE kids_user_profiles SET default_region = ? WHERE telegram_user_id = '7'", (blank,))
+    db.conn.commit()
+    channel = FakeChannel()
+    bot = KidsCompassInteractiveBot(channel, db)
+    bot._show_settings(7, None)
+    text = channel.sent[-1][1]
+    assert "📍 기본 지역: <b>미설정 (지역 선택 필요)</b>" in text
+    assert "기본 지역: <b>서울</b>" not in text
+
+    db.set_default_region(7, "인천")
+    bot._show_settings(7, None)
+    assert "📍 기본 지역: <b>인천</b>" in channel.sent[-1][1]
+    db.close()
+
+
+def test_hub_without_region_prompts_region_choice_instead_of_seoul():
+    db = KidsCompassDatabase(":memory:")
+    seed_all(db, REGION_TODAY)
+    db.add_child(7, "콩이", "2021-03-01", 18.0)
+    db.conn.execute("UPDATE kids_user_profiles SET default_region = '' WHERE telegram_user_id = '7'")
+    db.conn.commit()
+    channel = FakeChannel()
+    bot = KidsCompassInteractiveBot(channel, db)
+    bot._route_hub(7, None, "out", ["out"])
+    _, text, markup = channel.sent[-1]
+    assert "지역 선택 필요" in text and "서울" not in text
+    datas = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+    assert {"k:set:r:SEL", "k:set:r:GGI", "k:set:r:ICN"} <= set(datas)
+    db.close()
+
+
+# ---------- new interactive users start with an unset region; existing rows are preserved ----------
+def _msg(uid, text):
+    return {"message": {"message_id": 1, "chat": {"id": uid}, "text": text}}
+
+
+def test_start_creates_new_user_without_region_and_preserves_existing_rows():
+    db = KidsCompassDatabase(":memory:")
+    db.set_default_region(8, "부산")          # existing user with a chosen region
+    db.ensure_user(9)                          # legacy row created with the historical 서울 default
+    channel = FakeChannel()
+    bot = KidsCompassInteractiveBot(channel, db)
+    for uid in (7, 8, 9):
+        bot.handle_update(_msg(uid, "/start"))
+    assert db.get_user_profile(7)["default_region"] == ""      # new interactive user: no silent 서울
+    assert db.get_user_profile(8)["default_region"] == "부산"   # INSERT OR IGNORE never overwrites
+    assert db.get_user_profile(9)["default_region"] == "서울"
+    db.close()
+
+
+def test_home_shows_unset_region_label_instead_of_seoul():
+    from kids_compass.channels.telegram import format_home_html
+
+    db = KidsCompassDatabase(":memory:")
+    db.add_child(7, "콩이", "2021-03-01", 18.0)
+    kids = db.list_children(7)
+    today = REGION_TODAY
+    for blank in (None, "", "  "):
+        text = format_home_html(kids, {"default_region": blank}, today=today)
+        assert "📍 기본 지역 <b>미설정</b>" in text and "<b>서울</b>" not in text
+    assert "📍 기본 지역 <b>인천</b>" in format_home_html(kids, {"default_region": "인천"}, today=today)
     db.close()

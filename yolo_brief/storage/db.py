@@ -284,7 +284,12 @@ USER_PHASE_A_COLUMNS: tuple[tuple[str, str], ...] = (
     ("ott_anchor_id", "TEXT NOT NULL DEFAULT ''"),
     ("ott_mood", "TEXT NOT NULL DEFAULT ''"),
     ("ott_runtime", "TEXT NOT NULL DEFAULT 'all'"),
+    # Optional budget cap (KRW); NULL = 제한없음 (additive)
+    ("max_budget_krw", "INTEGER NULL CHECK(max_budget_krw IS NULL OR max_budget_krw >= 0)"),
 )
+
+# Budget cap tiers exposed in `⚙️ 설정·더보기` (None = 제한없음)
+USER_BUDGET_TIERS: tuple[Optional[int], ...] = (None, 30_000, 50_000, 100_000)
 
 # 집콕·OTT feedback actions (`SHOWN` = rendered batch, used for `yo:next` rotation)
 OTT_FEEDBACK_ACTIONS: frozenset[str] = frozenset({"LIKED", "SEEN", "DISLIKED"})
@@ -488,6 +493,11 @@ class YoloDatabase:
             ott_anchor_id=str(row["ott_anchor_id"] or "") if "ott_anchor_id" in keys else "",
             ott_mood=str(row["ott_mood"] or "") if "ott_mood" in keys else "",
             ott_runtime=str(row["ott_runtime"] or "all") if "ott_runtime" in keys else "all",
+            max_budget_krw=(
+                int(row["max_budget_krw"])
+                if "max_budget_krw" in keys and row["max_budget_krw"] is not None
+                else None
+            ),
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
         )
@@ -691,6 +701,21 @@ class YoloDatabase:
                 WHERE chat_id = ?
                 """,
                 (sec.value if sec else None, now, cid),
+            )
+        return self.get_user(cid)  # type: ignore[return-value]
+
+    def set_user_max_budget(self, chat_id: str, max_budget_krw: Optional[int]) -> YoloUserProfile:
+        """Sets the budget cap (one of `USER_BUDGET_TIERS`; None = 제한없음)."""
+        cid = str(chat_id).strip()
+        cap = int(max_budget_krw) if max_budget_krw is not None else None
+        if cap not in USER_BUDGET_TIERS:
+            raise ValueError(f"Invalid max_budget_krw: {max_budget_krw!r}")
+        if self.get_user(cid) is None:
+            self.upsert_onboarding_user(cid)
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE yolo_users SET max_budget_krw = ?, updated_at = ? WHERE chat_id = ?",
+                (cap, _now_iso(), cid),
             )
         return self.get_user(cid)  # type: ignore[return-value]
 

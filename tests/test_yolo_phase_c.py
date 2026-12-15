@@ -870,3 +870,65 @@ def test_l2_platform_previews_have_no_fabricated_clear_20c() -> None:
         assert "feels_like_c=18.0" not in src, rel
     for rel in ("market_brief/briefing_service.py", "market_brief/multi_bot_manager.py"):
         assert "fetch_live_weather_snapshot(" in (root / rel).read_text(encoding="utf-8"), rel
+
+
+# --- Batch B: per-user budget cap (max_budget_krw, default None) ---------------
+
+def test_user_max_budget_defaults_none_and_round_trips_db() -> None:
+    assert _active_user().max_budget_krw is None
+    db = _seeded_db()
+    user = db.set_user_archetype("bud-user", SoloArchetype.URBAN_HIPSTER)
+    assert user.max_budget_krw is None
+    assert db.set_user_max_budget("bud-user", 30_000).max_budget_krw == 30_000
+    assert db.set_user_max_budget("bud-user", None).max_budget_krw is None
+    try:
+        db.set_user_max_budget("bud-user", 12_345)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("non-tier budget must be rejected")
+
+
+def test_match_curations_budget_cap_only_drops_known_costs_over_cap() -> None:
+    cheap = _window_curation(id="BUD-CHEAP", budget_breakdown=(BudgetLine("입장료", 20_000),))
+    pricey = _window_curation(id="BUD-PRICEY", budget_breakdown=(BudgetLine("코스", 40_000), BudgetLine("식사", 15_000)))
+    unknown = _window_curation(id="BUD-UNKNOWN")
+    pool = [cheap, pricey, unknown]
+    snap = WeatherSnapshot(weather_class=WeatherClass.CLEAR)
+    user = _active_user(SoloArchetype.URBAN_HIPSTER)
+
+    ids = {c.id for c in match_curations(user, pool, snapshot=snap, limit=5).items}
+    assert ids == {"BUD-CHEAP", "BUD-PRICEY", "BUD-UNKNOWN"}  # None = no filtering
+
+    capped = replace(user, max_budget_krw=50_000)
+    ids = {c.id for c in match_curations(capped, pool, snapshot=snap, limit=5).items}
+    assert ids == {"BUD-CHEAP", "BUD-UNKNOWN"}  # 55,000 > 50,000 dropped; unknown kept
+
+    ids = {c.id for c in match_curations(replace(user, max_budget_krw=100_000), pool, snapshot=snap, limit=5).items}
+    assert ids == {"BUD-CHEAP", "BUD-PRICEY", "BUD-UNKNOWN"}
+
+
+def test_more_card_budget_toggle_cycles_and_persists() -> None:
+    from yolo_brief.interactive import ALLOWED_BUDGET_CALLBACKS
+
+    assert set(ALLOWED_BUDGET_CALLBACKS) == {"yolo:bud:all", "yolo:bud:30000", "yolo:bud:50000", "yolo:bud:100000"}
+    db = _seeded_db()
+    db.set_user_archetype("phase-d", SoloArchetype.ACTIVE_CHALLENGER)
+    bot, channel = _phase_d_bot(db)
+    bot.handle_update(_cb("phase-d", "yolo:more"))
+    payload = channel.call_log[-1][1]
+    assert "제한없음" in payload["text"]
+    assert "yolo:bud:30000" in _callbacks(payload["reply_markup"])
+    assert payload["reply_markup"]["inline_keyboard"][-2][0]["callback_data"] == "yolo:view:weekend"
+
+    before = len(channel.call_log)
+    bot.handle_update(_cb("phase-d", "yolo:bud:30000", cb_id="cb-bud"))
+    assert channel.call_log[before][0] == "answerCallbackQuery"  # [TG-04] ACK precedes the DB write
+    assert db.get_user("phase-d").max_budget_krw == 30_000
+    payload = channel.call_log[-1][1]
+    assert "3만원 이하" in payload["text"]
+    assert "yolo:bud:50000" in _callbacks(payload["reply_markup"])
+    assert all(len(c.encode("utf-8")) <= MAX_CALLBACK_BYTES for c in _callbacks(payload["reply_markup"]))
+
+    bot.handle_update(_cb("phase-d", "yolo:bud:all", cb_id="cb-bud2"))
+    assert db.get_user("phase-d").max_budget_krw is None

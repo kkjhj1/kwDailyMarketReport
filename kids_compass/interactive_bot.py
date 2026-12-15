@@ -259,6 +259,8 @@ def push_window(day: date) -> str:
 
 HOME_ROW = tg_footer(home_callback=cb("home"))[0]
 CANCEL_ROW = [tg_btn(NAV_CANCEL, cb("ob", "x"))]
+# New interactive users start with NO region (never a silent 서울); existing rows are untouched (INSERT OR IGNORE).
+NEW_USER_REGION = ""
 
 
 # ── Keyboards ─────────────────────────────────────────────────
@@ -597,6 +599,11 @@ def build_pregnancy_delete_confirm_keyboard() -> dict[str, Any]:
                                confirm_label=NAV_DELETE, cancel_label=NAV_CANCEL)])
 
 
+def build_region_prompt_keyboard() -> dict[str, Any]:
+    """Region picker shown when a pull view needs a region the user never chose."""
+    return _kb([[tg_btn(name, cb("set", "r", code)) for code, name in REGION_CODES.items()], HOME_ROW])
+
+
 def build_onboarding_region_keyboard() -> dict[str, Any]:
     return _kb([[tg_btn(name, cb("ob", "r", code)) for code, name in REGION_CODES.items()], CANCEL_ROW])
 
@@ -871,7 +878,9 @@ def build_weekend_push_messages(db: KidsCompassDatabase, today: date, weather_fe
         uid = str(prof["telegram_user_id"])
         if _push_already_claimed(db, uid, STREAM_WEEKEND, "EXPERIENCE", window):
             continue
-        region = prof.get("default_region") or "서울"
+        region = (prof.get("default_region") or "").strip()
+        if not region:  # never push 서울 alerts to users who never chose a region
+            continue
         if region not in weather_cache:
             try:
                 weather_cache[region] = list(fetch(region, today) or [])
@@ -936,7 +945,9 @@ def build_dday_push_messages(db: KidsCompassDatabase, now: datetime) -> list[Pus
         uid = str(prof["telegram_user_id"])
         if _push_already_claimed(db, uid, STREAM_DDAY_OPEN, "BOOKING", window):
             continue
-        region = prof.get("default_region") or "서울"
+        region = (prof.get("default_region") or "").strip()
+        if not region:  # never push 서울 alerts to users who never chose a region
+            continue
         children = db.list_children(uid)
         ages = {c.age_group(now.date()) for c in children}
         if db.get_pregnancy(uid) is not None:
@@ -994,7 +1005,9 @@ def build_daily_open_dday_push_messages(db: KidsCompassDatabase, now: datetime) 
         uid = str(prof["telegram_user_id"])
         if _push_already_claimed(db, uid, STREAM_DDAY_OPEN, "BOOKING", dispatch_window):
             continue
-        region = prof.get("default_region") or "서울"
+        region = (prof.get("default_region") or "").strip()
+        if not region:  # never push 서울 alerts to users who never chose a region
+            continue
         children = db.list_children(uid)
         ages = {c.age_group(today) for c in children}
         if db.get_pregnancy(uid) is not None:
@@ -1090,7 +1103,7 @@ class KidsCompassInteractiveBot:
         cmd = text.split()[0].split("@")[0].lower()
         if cmd == "/cancel":
             self.db.clear_onboarding_state(chat_id)
-            self.db.ensure_user(chat_id)
+            self.db.ensure_user(chat_id, default_region=NEW_USER_REGION)
             self.channel.send_message(chat_id, "❌ 등록을 취소했어요.")
             self._show_home(chat_id, None)
             return
@@ -1114,7 +1127,7 @@ class KidsCompassInteractiveBot:
             else:
                 self._show_food(chat_id, None)
             return
-        self.db.ensure_user(chat_id)
+        self.db.ensure_user(chat_id, default_region=NEW_USER_REGION)
         # [BOT-STD-02] `/start`·`/menu` -> Home (no profile: the register-first onboarding variant of Home),
         # `/settings`·`/help` -> dedicated screens (never the Home fallback).
         screens = {"/start": self._show_home, "/menu": self._show_home,
@@ -1302,7 +1315,7 @@ class KidsCompassInteractiveBot:
         parts = data.split(":")
         if not chat_id or len(parts) < 2 or parts[0] != CB_PREFIX:
             return
-        self.db.ensure_user(chat_id)
+        self.db.ensure_user(chat_id, default_region=NEW_USER_REGION)
         try:
             self._route(chat_id, message_id, parts[1], parts[2:])
         except (ValueError, KeyError, IndexError):
@@ -1636,7 +1649,11 @@ class KidsCompassInteractiveBot:
         title, cats = HUB_MENUS[code]
         together = len(args) > 1 and args[1] == "t"
         today = self._clock().date()
-        region = (self.db.get_user_profile(chat_id) or {}).get("default_region") or "서울"
+        region = ((self.db.get_user_profile(chat_id) or {}).get("default_region") or "").strip()
+        if not region:  # no silent 서울 fallback: ask the user to pick a region first
+            self._safe_edit_or_send(chat_id, mid, "📍 <b>지역 선택 필요</b>\n추천을 보려면 기본 지역을 먼저 골라 주세요.",
+                                    build_region_prompt_keyboard())
+            return
         ages, label = _subjects(self.db, str(chat_id), today, together)
         lists = []
         for age in ages:
@@ -1867,7 +1884,8 @@ class KidsCompassInteractiveBot:
         profile = self.db.get_user_profile(chat_id) or {}
         children = self.db.list_children(chat_id)
         preg = self.db.get_pregnancy(chat_id)
-        lines = ["⚙️ <b>아이·알림 설정</b>", f"📍 기본 지역: <b>{esc(profile.get('default_region', '서울'))}</b>"]
+        region_label = (profile.get("default_region") or "").strip() or "미설정 (지역 선택 필요)"
+        lines = ["⚙️ <b>아이·알림 설정</b>", f"📍 기본 지역: <b>{esc(region_label)}</b>"]
         lines += [f"{'⭐' if c.is_primary else '👧'} {esc(c.nickname)} · {esc(c.birth_date)} · {esc(kg_text(c.weight_kg))}"
                   for c in children]
         if not children:

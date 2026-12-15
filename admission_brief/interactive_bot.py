@@ -34,6 +34,8 @@ from admission_brief.channels.telegram import (
 )
 from admission_brief.fixtures.glossary import GlossaryEntry, get_glossary_entry, list_glossary_entries
 from admission_brief.models import (
+    ADMISSION_TRACK_LABELS,
+    ADMISSION_TRACKS,
     CHILD_ALIASES,
     MAX_CHILDREN,
     AdmissionBriefing,
@@ -409,7 +411,21 @@ def format_child_line(child: ChildProfile, active: bool = False) -> str:
     """'• 첫째: 📕 고3/수험생 (서울)' — one child per line, active child marked."""
     grade_txt = child.grade.badge.replace("[", "").replace("]", "")
     mark = " ✅" if active else ""
-    return f"• <b>{html.escape(child.alias)}</b>: {html.escape(grade_txt)} ({REGION_SHORT.get(child.region, '전국')}){mark}"
+    track = getattr(child, "track_focus", "ALL")
+    track_txt = f" · {ADMISSION_TRACK_LABELS[track]}" if track in ADMISSION_TRACK_LABELS and track != "ALL" else ""
+    return f"• <b>{html.escape(child.alias)}</b>: {html.escape(grade_txt)} ({REGION_SHORT.get(child.region, '전국')}){html.escape(track_txt)}{mark}"
+
+
+# Short button labels for the track cycle button (1-col row, <= 34u)
+TRACK_SHORT = {"ALL": "전체", "SUSI": "수시", "JEONGSI": "정시", "SPECIAL": "특목·자사"}
+
+
+def next_admission_track(current: str) -> str:
+    """ALL -> SUSI -> JEONGSI -> SPECIAL -> ALL (unknown values restart at SUSI)."""
+    try:
+        return ADMISSION_TRACKS[(ADMISSION_TRACKS.index(current) + 1) % len(ADMISSION_TRACKS)]
+    except ValueError:
+        return ADMISSION_TRACKS[1]
 
 
 def build_child_add_keyboard(slot: int) -> dict[str, Any]:
@@ -652,6 +668,7 @@ class AdmissionInteractiveBot:
         active = profile.get_active_child() if profile else None
         current_grade = active.grade.label if active else "미설정"
         current_region = active.region.label if active else "전국 전체"
+        current_track = getattr(active, "track_focus", "ALL") if active else "ALL"
         lines = [f"⚙️ <b>맞춤 알림 설정 현황</b>", ""]
         if notice:
             lines.extend([notice, ""])
@@ -663,6 +680,7 @@ class AdmissionInteractiveBot:
         lines.extend([
             f"• <b>자녀 학년:</b> {html.escape(current_grade)}",
             f"• <b>관심 지역:</b> {html.escape(current_region)}",
+            f"• <b>입시 트랙:</b> {html.escape(ADMISSION_TRACK_LABELS.get(current_track, '전체'))}",
             f"• <b>주간 가이드:</b> {'켜짐' if profile is None or profile.weekly_guide_enabled else '꺼짐'}",
             f"• <b>행사 D-Day:</b> {'켜짐' if profile is None or profile.event_dday_enabled else '꺼짐'}",
             f"• <b>정책·긴급:</b> {'켜짐' if profile is None or profile.policy_breaking_enabled else '꺼짐'}",
@@ -679,6 +697,7 @@ class AdmissionInteractiveBot:
                 tg_btn("⏰ 행사 D-Day", cb("adm:pref:dday")),
             ],
             [tg_btn("🚨 정책·긴급 알림 켜기/끄기", cb("adm:pref:policy"))],
+            [tg_btn(f"🧭 입시 트랙: {TRACK_SHORT.get(current_track, '전체')} ▸ 변경", cb(f"adm:track:{next_admission_track(current_track)}"))],
         ]
         children = profile.children if profile else []
         if len(children) >= 2:
@@ -1107,6 +1126,11 @@ class AdmissionInteractiveBot:
                 return "⚙️ 맞춤 알림 설정을 불러옵니다."
             if data.startswith("adm:pref:"):
                 return "✅ 맞춤 알림 설정을 변경했습니다."
+            if data.startswith("adm:track:"):
+                track = data.split(":", 2)[2]
+                if track in ADMISSION_TRACK_LABELS:
+                    return f"✅ 입시 트랙: {ADMISSION_TRACK_LABELS[track]} 설정 완료!"
+                return "⚠️ 알 수 없는 선택입니다."
             if data.startswith("adm:ack:"):
                 return "✅ 확인했습니다."
         except (ValueError, IndexError):
@@ -1282,6 +1306,15 @@ class AdmissionInteractiveBot:
                 }[preference]
                 self.db.update_alert_preferences(chat_id, **kwargs)
                 self._cmd_settings(chat_id, message_id, notice="✅ 맞춤 알림 설정이 변경되었습니다.")
+
+        # 4-0b. Active child's admission track focus (adm:track:<ALL|SUSI|JEONGSI|SPECIAL>)
+        elif data.startswith("adm:track:"):
+            track = data.split(":", 2)[2]
+            if track in ADMISSION_TRACKS and self.db.update_active_child_track(chat_id, track):
+                notice = f"✅ 입시 트랙이 <b>{html.escape(ADMISSION_TRACK_LABELS[track])}</b>(으)로 변경되었습니다."
+            else:
+                notice = "⚠️ 설정을 찾을 수 없습니다."
+            self._cmd_settings(chat_id, message_id, notice=notice)
 
         # 4-1. Multi-child switch / add (adm:child:toggle[:<IDX>:<GRADE>], adm:child:add, adm:cadd:<GRADE>[:<SLOT>])
         elif data.startswith("adm:child:toggle"):

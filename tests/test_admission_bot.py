@@ -751,3 +751,54 @@ def test_multi_bot_manager_dispatches_admission_message_and_callbacks():
     if db_path.exists():
         db_path.unlink()
 
+
+
+# --- Batch B: admission track focus (track_focus, default "ALL") ---------------
+
+def test_child_track_focus_defaults_all_and_is_backward_compatible():
+    from admission_brief.models import ChildProfile
+
+    child = ChildProfile()
+    assert child.track_focus == "ALL"
+    assert "track_focus" not in child.to_dict()  # legacy serialization unchanged
+    assert ChildProfile.from_dict({"alias": "첫째", "grade": "HIGH_3_N"}).track_focus == "ALL"
+    assert ChildProfile.from_dict({"alias": "첫째", "track_focus": "bogus"}).track_focus == "ALL"
+    tagged = ChildProfile(alias="첫째", track_focus="jeongsi")
+    assert tagged.track_focus == "JEONGSI"
+    assert ChildProfile.from_dict(tagged.to_dict()).track_focus == "JEONGSI"
+
+
+def test_event_matches_child_track_filter_keeps_untagged_events():
+    from admission_brief.models import ChildProfile
+    from admission_brief.push_engine import _event_matches_child
+
+    generic = _future_event("g1", EventCategory.BRIEFING, 5, title="2027 대입 전략 설명회")
+    jeongsi = _future_event("j1", EventCategory.BRIEFING, 5, title="정시 배치표 설명회")
+    susi = _future_event("s1", EventCategory.BRIEFING, 5, title="학생부종합 수시 전략")
+    all_child = ChildProfile(grade=TargetGrade.HIGH_3_N)
+    assert all(_event_matches_child(e, all_child) for e in (generic, jeongsi, susi))
+    jeongsi_child = ChildProfile(grade=TargetGrade.HIGH_3_N, track_focus="JEONGSI")
+    assert _event_matches_child(generic, jeongsi_child)  # no track keyword → never dropped
+    assert _event_matches_child(jeongsi, jeongsi_child)
+    assert not _event_matches_child(susi, jeongsi_child)
+
+
+def test_settings_track_cycle_button_persists_active_child_track():
+    bot, channel = _pillar_bot(chat_id="321")
+    bot.handle_update(_pillar_cb("adm:settings"))
+    markup = channel.edit_message_text.call_args.kwargs["reply_markup"]
+    callbacks = _all_callback_data(markup)
+    assert "adm:track:SUSI" in callbacks
+    assert all(len(c.encode("utf-8")) <= 64 for c in callbacks)
+
+    bot.handle_update(_pillar_cb("adm:track:SUSI"))
+    profile = bot.db.get_subscriber("321")
+    assert profile.get_active_child().track_focus == "SUSI"
+    assert len(profile.children) == 1 and profile.children[0].alias == "첫째"
+    assert profile.target_grade == TargetGrade.HIGH_1_2  # grade untouched
+    text = channel.edit_message_text.call_args.args[2]
+    assert "수시·학생부" in text
+    assert "adm:track:JEONGSI" in _all_callback_data(channel.edit_message_text.call_args.kwargs["reply_markup"])
+
+    bot.handle_update(_pillar_cb("adm:track:NOPE"))
+    assert bot.db.get_subscriber("321").get_active_child().track_focus == "SUSI"

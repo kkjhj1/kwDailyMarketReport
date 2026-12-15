@@ -201,7 +201,7 @@ def format_home_html(children: list[ChildProfile], profile: Optional[dict] = Non
             for c in children[:4]:
                 star = "⭐ " if c.is_primary else "• "
                 lines.append(f"{star}{esc(c.nickname)} · 생후 <b>{c.age_months(today)}개월</b> · {esc(kg_text(c.weight_kg))}")
-        region = (profile or {}).get("default_region") or "서울"
+        region = ((profile or {}).get("default_region") or "").strip() or "미설정"
         lines += ["", f"📍 기본 지역 <b>{esc(region)}</b> · ⭐ 선택된 아이 기준으로 추천해요"]
     if profile:
         lines += [

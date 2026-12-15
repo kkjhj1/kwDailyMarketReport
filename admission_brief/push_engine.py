@@ -22,6 +22,7 @@ from admission_brief.models import (
     ParentUserProfile,
     TargetGrade,
     TargetRegion,
+    admission_track_matches,
 )
 from admission_brief.storage.db import AdmissionDatabase
 
@@ -334,6 +335,11 @@ def build_weekly_personalized_pushes(
 
 def _event_matches_child(event: AdmissionEvent, child: ChildProfile) -> bool:
     if child.grade != TargetGrade.ALL and event.target_grade not in {TargetGrade.ALL, child.grade}:
+        return False
+    # Track focus: "ALL" or events without track keywords are never dropped.
+    if not admission_track_matches(
+        getattr(child, "track_focus", "ALL"), event.title, event.organizer, *(event.summary_3lines or ())
+    ):
         return False
     if child.region == TargetRegion.ALL:
         return True

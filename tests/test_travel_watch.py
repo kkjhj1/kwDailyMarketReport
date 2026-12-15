@@ -3479,3 +3479,34 @@ def test_per_watch_pause_skips_delivery_but_keeps_listing_and_cap(mem_db):
     assert mem_db.deactivate_travel_watch("c1", "FUK")
     assert mem_db.set_watch_paused("c1", "FUK", False) is None  # inactive -> None
     assert mem_db.upsert_travel_watch("c1", "FUK", 190_000)["is_paused"] == 0
+
+
+# ---------- Track A (정기발송 권역·스타일) and Track B (도시 watch) coexistence ----------
+def test_settings_card_lists_active_watches_with_horizon_and_weekday(handler, mem_db):
+    text, _ = handler.build_delivery_settings_card("c1")
+    assert "도시별 맞춤 알림" not in text  # no watches -> unchanged card
+    mem_db.upsert_travel_watch("c1", "KIX", 250_000, horizon_months=3, weekday_option="WEEKEND")
+    text, _ = handler.build_delivery_settings_card("c1")
+    assert "도시별 맞춤 알림 1곳은 위 권역·스타일과 별도로" in text
+    assert "(3개월·주말)" in text and "평일 출발 특가도 포함" not in text
+    mem_db.upsert_travel_watch("c1", "FUK", 200_000, horizon_months=6, weekday_option="ANY")
+    text, _ = handler.build_delivery_settings_card("c1")
+    assert "도시별 맞춤 알림 2곳" in text and "(6개월·전체)" in text
+    assert "평일 출발 특가도 포함" in text
+    assert "맞춤발송:" not in text  # 1:1 split contract: Track B status badge stays on the watch card
+    # rows untouched by rendering
+    assert mem_db.get_travel_watch("c1", "KIX")["weekday_option"] == "WEEKEND"
+    assert mem_db.get_travel_watch("c1", "FUK")["horizon_months"] == 6
+
+
+def test_watch_setup_card_flags_weekday_inclusive_default(handler, mem_db):
+    text, _ = handler.build_watch_setup_card("c1", "u1", "FUK")
+    assert "앞으로 3개월 · 주말+평일 전체" in text  # WATCH_DEFAULT_DRAFT is surfaced explicitly
+    assert "평일 출발 특가도 알려드려요" in text
+    draft = handler._get_draft("c1", "u1", "FUK")
+    draft.weekday_option = "WEEKEND"
+    text, _ = handler.build_watch_setup_card("c1", "u1", "FUK")
+    assert "주말(목~일·금~월)" in text and "평일 출발 특가도 알려드려요" not in text
+    draft.weekday_option, draft.horizon_months = "WEEKDAY", 6
+    text, _ = handler.build_watch_setup_card("c1", "u1", "FUK")
+    assert "앞으로 6개월 · 평일(월~목·화~금)" in text and "평일 출발 특가도 알려드려요" in text

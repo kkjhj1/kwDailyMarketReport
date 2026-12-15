@@ -95,6 +95,7 @@ MORNING_WINDOW_MINUTES = 15
 KST_FMT = "%Y-%m-%d %H:%M:%S"
 DISCLAIMER = "ℹ️ 최종 자격은 입주자모집공고 원문으로 확인하세요."
 DAILY_DIGEST_LIMIT = 8
+CUSTOM_MATCH_LIMIT = 8  # per-chat cap for one CUSTOM_MATCH bundle; overflow stays undelivered (next tick)
 LIST_VIEW_LIMIT = 5  # legacy constant (pre-pagination); `/today` now pages LIST_PAGE_SIZE slim cards
 LIST_PAGE_SIZE = 3
 LIST_PAGE_MAX_DIGITS = 4
@@ -538,16 +539,28 @@ class ChungyakAlertService:
             if chat_id not in active:
                 continue
             # 정기알림 = 순수 시장 다이제스트: RegularSubPrefs 만으로 거른다. UserProfile 자격 판정(INELIGIBLE 제외)이나
-            # 관심지역·예산은 절대 사용하지 않는다 (맞춤알림과 역할 분리). 자격 배지도 붙이지 않는다 (result=None).
+            # 관심지역·예산으로 거르지 않는다 (맞춤알림과 역할 분리). 자격 배지도 붙이지 않는다 (result=None).
+            # 단, 프로필 관심지역/거주지는 '정렬 우선순위'로만 쓴다 (D-1 > 내 지역 > 원래 순서, 타 지역 제외 없음).
             prefs = self.db.get_regular_prefs(chat_id)
             candidates = filter_regular_notices(notices, prefs, today)
-            picked: list[tuple[ChungyakNotice, Any]] = []
-            for notice in candidates:
-                if self.db.is_notice_delivered(chat_id, notice.notice_key, notice.content_hash):
-                    continue  # CUSTOM_MATCH (or earlier digest) already SENT/UNKNOWN/queued -> suppress
-                picked.append((notice, None))
-                if len(picked) >= DAILY_DIGEST_LIMIT:
-                    break
+            unseen = [
+                n for n in candidates
+                # CUSTOM_MATCH (or earlier digest) already SENT/UNKNOWN/queued -> suppress
+                if not self.db.is_notice_delivered(chat_id, n.notice_key, n.content_hash)
+            ]
+            profile = self.db.get_profile(chat_id)
+            my_regions: set[str] = set()
+            if profile is not None:
+                my_regions.update(profile.preferred_regions or [])
+                if profile.residence_sido:
+                    my_regions.add(profile.residence_sido)
+            if my_regions:
+                unseen.sort(key=lambda n: (
+                    0 if (prefs.deadline_d1 and is_deadline_d1(n, today)) else 1,
+                    0 if n.region_sido in my_regions else 1,
+                ))  # stable: keeps original order within each bucket
+            picked: list[tuple[ChungyakNotice, Any]] = [(n, None) for n in unseen[:DAILY_DIGEST_LIMIT]]
+            extra_count = len(unseen) - len(picked)
             if not picked:
                 continue
             if self.dry_run:
@@ -569,6 +582,8 @@ class ChungyakAlertService:
             d1_count = sum(1 for n, _, _ in items if is_deadline_d1(n, today))
             if prefs.deadline_d1 and d1_count:
                 header += f"\n⏰ 내일 마감 <b>{d1_count}</b>건 먼저 보여드려요"
+            if extra_count > 0:
+                header += f"\n📌 외 <b>{extra_count}</b>건 더 있음 · /calendar 에서 전체 확인"
             self._send_bundle(chat_id, header, items, now_utc, bucket)
 
     def _process_custom_matches(
@@ -584,13 +599,19 @@ class ChungyakAlertService:
             chat_id = profile.chat_id
             if chat_id not in active or not profile.alerts_on:
                 continue
-            items = []
+            matched_pairs = []
             for notice in notices:
                 result = self.engine.evaluate(notice, profile)
                 if not should_notify(result, profile):
                     continue
                 if self.db.is_notice_delivered(chat_id, notice.notice_key, notice.content_hash):
                     continue
+                matched_pairs.append((notice, result))
+            # Reserve ONLY the capped slice: overflow notices stay undelivered (never falsely marked delivered).
+            selected_pairs = matched_pairs[:CUSTOM_MATCH_LIMIT]
+            extra_count = len(matched_pairs) - len(selected_pairs)
+            items = []
+            for notice, result in selected_pairs:
                 bucket["matched"] += 1
                 if self.dry_run:
                     stats["planned"].append(("QUEUE" if quiet else "CUSTOM_MATCH", chat_id, notice.notice_key))
@@ -608,6 +629,8 @@ class ChungyakAlertService:
                 items.append((notice, result, lease))
             if items:
                 header = f"🔔 <b>맞춤 청약 알림</b> · <b>{len(items)}</b>건"
+                if extra_count > 0:
+                    header += f"\n📌 외 <b>{extra_count}</b>건 더 있음 · /calendar 에서 전체 확인"
                 self._send_bundle(chat_id, header, items, now_utc, bucket, profile=profile)
 
 

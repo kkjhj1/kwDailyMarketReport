@@ -4099,5 +4099,58 @@ class Tier12MatchingGapTests(unittest.TestCase):
         self.assertEqual(res.status, EligibilityStatus.INELIGIBLE)
 
 
+class DisplayCapOverflowTests(_ServiceBase):
+    """REGULAR_DAILY / CUSTOM_MATCH bundles cap at 8 and show an overflow line instead of silently dropping."""
+
+    def test_regular_digest_caps_at_limit_and_shows_overflow(self):
+        self.db.update_profile("c1", custom_alert_enabled=False, residence_sido="부산", preferred_regions=["부산"])
+        for i in range(10):
+            self.db.upsert_notice(make_notice(f"S{i}", region_sido="서울", receipt_end=date(2026, 12, 20)))
+        self.db.upsert_notice(make_notice("MY", region_sido="부산", receipt_end=date(2026, 12, 30)))
+        self.db.set_regular_sub("c1", True)
+        st = self.service().run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 26, 8, 1))
+        rows = self.db.list_deliveries()
+        self.assertEqual(ib.DAILY_DIGEST_LIMIT, 8)
+        self.assertEqual(len(rows), ib.DAILY_DIGEST_LIMIT)
+        self.assertEqual({r["channel_type"] for r in rows}, {"REGULAR_DAILY"})
+        self.assertEqual(st["regular_daily"]["notices"], 8)
+        # 내 지역(부산) 공고는 정렬 우선 -> 상한 안에 포함; 타 지역은 제외되지 않고 함께 발송
+        keys = {r["notice_key"].split(":")[1] for r in rows}
+        self.assertIn("MY", keys)
+        self.assertTrue(any(k.startswith("S") for k in keys))
+        msgs = sends(self.channel)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("📌 외 <b>4</b>건 더 있음 · /calendar 에서 전체 확인", msgs[0]["text"])  # 12 unseen - 8
+        self.assertTrue(within_limits(msgs[0]["text"]))
+
+    def test_regular_digest_no_overflow_line_when_within_limit(self):
+        self.db.update_profile("c1", custom_alert_enabled=False)
+        self.db.set_regular_sub("c1", True)
+        self.service().run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 26, 8, 1))
+        self.assertNotIn("더 있음", sends(self.channel)[0]["text"])
+
+    def test_custom_match_caps_and_reserves_only_sent_slice(self):
+        for i in range(10):
+            self.db.upsert_notice(make_notice(f"C{i}"))
+        svc = self.service()
+        st = svc.run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 25, 14, 0))
+        self.assertEqual(ib.CUSTOM_MATCH_LIMIT, 8)
+        rows = self.db.list_deliveries()
+        self.assertEqual(len(rows), ib.CUSTOM_MATCH_LIMIT)  # overflow 3 NOT reserved / marked delivered
+        self.assertEqual({r["channel_type"] for r in rows}, {"CUSTOM_MATCH"})
+        self.assertEqual(st["custom"]["matched"], 8)
+        self.assertEqual(st["custom"]["sent"], 1)
+        msgs = sends(self.channel)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("🔔 <b>맞춤 청약 알림</b> · <b>8</b>건", msgs[0]["text"])
+        self.assertIn("📌 외 <b>3</b>건 더 있음 · /calendar 에서 전체 확인", msgs[0]["text"])
+        self.assertTrue(within_limits(msgs[0]["text"]))
+        # 다음 틱에서 남은 3건이 정상 발송된다 (오버플로우가 잘못 delivered 처리되지 않았음)
+        st2 = svc.run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 25, 14, 15))
+        self.assertEqual(st2["custom"]["matched"], 3)
+        self.assertEqual(len(self.db.list_deliveries()), 11)
+        self.assertNotIn("더 있음", sends(self.channel)[1]["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

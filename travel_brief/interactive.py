@@ -815,6 +815,37 @@ class TravelInteractiveHandler:
         ])
         return text, {"inline_keyboard": rows}
 
+    def _watch_coexist_lines(self, chat_id: str) -> list[str]:
+        """Settings-card note: active city watches run on their OWN conditions, independent of the
+        weekly region/theme. Lists each watch's horizon·weekday so weekday-inclusive watches are visible."""
+        if self.db is None:
+            return []
+        try:
+            watches = self.db.list_travel_watches(chat_id=str(chat_id), active_only=True)
+        except Exception as exc:  # noqa: BLE001 - settings must render even if the watch lookup fails
+            logger.warning("Watch coexist lookup failed for %s: %s", chat_id, exc)
+            return []
+        if not watches:
+            return []
+        parts: list[str] = []
+        weekday_noise = False
+        for w in watches[:4]:
+            name = self.label_for(str(w.get("dest_code") or "")).split(" ", 1)[-1]
+            if str(w.get("watch_mode") or "") == "FIXED" and w.get("fixed_dep_date"):
+                cond = "날짜 고정"
+            else:
+                wopt = str(w.get("weekday_option") or "ANY").upper()
+                weekday_noise = weekday_noise or wopt in ("ANY", "WEEKDAY")
+                cond = f"{int(w.get('horizon_months') or 6)}개월·{WATCH_WEEKDAY_SHORT.get(wopt, '전체')}"
+            parts.append(f"{html.escape(name)}({cond})")
+        lines = [
+            f"🔔 도시별 맞춤 알림 {len(watches)}곳은 위 권역·스타일과 별도로 각 조건대로 발송돼요.",
+            f"└ {' · '.join(parts)}",
+        ]
+        if weekday_noise:
+            lines.append("💡 '전체/평일' 알림엔 평일 출발 특가도 포함돼요. 주말만 원하면 맞춤발송 설정에서 '주말'로 바꾸세요.")
+        return lines
+
     def build_delivery_settings_card(self, chat_id: str, notice: str = "") -> tuple[str, dict[str, Any]]:
         """Track A only (1:1 with 🔔 맞춤발송 설정): 📰 주기 / 🧭 관심권역 / 🎯 여행스타일, one button row each."""
         cid = str(chat_id)
@@ -833,6 +864,7 @@ class TravelInteractiveHandler:
             f"🧭 관심권역: <b>{html.escape(region_label(region))}</b>",
             f"🎯 여행스타일: <b>{THEME_LABELS[theme]}</b>",
         ]
+        lines += self._watch_coexist_lines(cid)
 
         def mark(selected: bool, text: str) -> str:
             return f"✅ {text}" if selected else text
@@ -3094,6 +3126,8 @@ class TravelInteractiveHandler:
         else:
             wlabel = WATCH_WEEKDAY_LABELS.get(draft.weekday_option, "주말+평일 전체")
             lines.append(f"📅 기간 탐색: 앞으로 {draft.horizon_months}개월 · {wlabel} (3박)")
+            if draft.weekday_option in ("ANY", "WEEKDAY"):
+                lines.append("💡 평일 출발 특가도 알려드려요. 주말만 원하면 [⚙️ 세부 조건]에서 '주말'을 고르세요.")
             if draft.horizon_months > 6:
                 lines.append("ℹ️ 9~12개월 먼 일정은 LCC 특가가 아직 미오픈일 수 있어요.")
         lines.append(f"🔔 알림: {WATCH_NOTIFY_LABELS.get(draft.notify_mode, WATCH_NOTIFY_LABELS['DROP'])}")

@@ -575,6 +575,8 @@ class YoloUserProfile:
     ott_runtime: str = "all"     # short | series | all
     created_at: str = field(default_factory=lambda: datetime.now(KST).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(KST).isoformat())
+    # Optional per-person budget cap (KRW); None = 제한없음 (additive, backward-compatible)
+    max_budget_krw: Optional[int] = None
 
     @property
     def solo_level_label(self) -> str:
@@ -582,6 +584,11 @@ class YoloUserProfile:
 
     def __post_init__(self) -> None:
         self.preferred_time_slot = TimeSlot(self.preferred_time_slot)
+        if self.max_budget_krw is not None:
+            cap = int(self.max_budget_krw)
+            if cap < 0:
+                raise ValueError(f"max_budget_krw must be >= 0, got {cap}")
+            self.max_budget_krw = cap
         if self.secondary_archetype is not None:
             self.secondary_archetype = SoloArchetype(self.secondary_archetype)
         lvl = int(self.solo_level)

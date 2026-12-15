@@ -1501,3 +1501,95 @@ class TestSmartRunner:
         assert runner.run_dispatch_smart(d, "T", dry_run=False, confirm_live=True, now=in_window) == 0
         assert "Silence Rule" in capsys.readouterr().out
         d.close()
+
+
+class TestRefineLivingIncomeFlow:
+    def _upgraded_bot(self, db):
+        ch = FakeChannel()
+        bot = SilverCareInteractiveBot(ch, db, ref_year=YEAR)
+        _tap(bot, cb("age", 65))
+        pid = db.list_parents(7)[0].id
+        _tap(bot, cb("lset", pid, "11"))
+        _tap(bot, cb("bmth", pid, 0))
+        return ch, bot, pid
+
+    def test_refine_button_only_after_region_upgrade(self, db):
+        ch = FakeChannel()
+        bot = SilverCareInteractiveBot(ch, db, ref_year=YEAR)
+        _tap(bot, cb("age", 65))
+        pid = db.list_parents(7)[0].id
+        assert cb("uliv", pid) not in _all_callbacks(ch.calls[-1][3])  # 순수 1-클릭 카드는 그대로
+        _tap(bot, cb("lset", pid, "11"))
+        _tap(bot, cb("bmth", pid, 0))
+        assert cb("uliv", pid) in _all_callbacks(ch.calls[-1][3])
+        assert "생활·소득 조건 보완" in json.dumps(ch.calls[-1][3], ensure_ascii=False)
+        assert cb("uliv", 1) not in _all_callbacks(build_mission_keyboard(1, 8, 0, 5))
+
+    def test_refine_two_taps_update_profile_and_hide_button(self, db):
+        ch, bot, pid = self._upgraded_bot(db)
+        _tap(bot, cb("uliv", pid))
+        assert "(1/2)" in ch.calls[-1][2]
+        assert cb("uliv", pid, "WITH_FAMILY") in _all_callbacks(ch.calls[-1][3])
+        _tap(bot, cb("uliv", pid, "WITH_FAMILY"))
+        assert db.get_parent(pid, 7).living_type == "FAM"
+        assert "(2/2)" in ch.calls[-1][2]
+        assert cb("uinc", pid, "LOW") in _all_callbacks(ch.calls[-1][3])
+        _tap(bot, cb("uinc", pid, "LOW"), n=3)
+        p = db.get_parent(pid, 7)
+        assert (p.is_pension_receiver, p.is_low_income, p.sido_code) == (1, 1, "11")
+        text, kb = ch.calls[-1][2], ch.calls[-1][3]
+        assert text.startswith("🔎 <b>가족과 함께 · 기초수급·차상위</b> 조건으로 추천을 다시 골랐어요.")
+        assert "1순위 복지" in text and cb("uliv", pid) not in _all_callbacks(kb)
+        assert ("ack", "cb3", "🔎 생활·소득 조건을 반영했어요") in ch.calls
+
+    def test_refine_income_codes_map_like_wizard(self, db):
+        for code, expected in (("PENSION", (1, -1)), ("GENERAL", (0, 0))):
+            d = SilverCareDatabase(":memory:")
+            d.upsert_benefits(SEED_BENEFITS)
+            ch, bot, pid = self._upgraded_bot(d)
+            _tap(bot, cb("uliv", pid, "ALONE"))
+            _tap(bot, cb("uinc", pid, code))
+            p = d.get_parent(pid, 7)
+            assert (p.living_type, p.is_pension_receiver, p.is_low_income) == ("ALONE", *expected)
+            d.close()
+
+    def test_refine_skip_keeps_values(self, db):
+        ch, bot, pid = self._upgraded_bot(db)
+        before = db.get_parent(pid, 7)
+        _tap(bot, cb("uliv", pid, "SKIP"))
+        assert "(2/2)" in ch.calls[-1][2]
+        _tap(bot, cb("uinc", pid, "SKIP"))
+        p = db.get_parent(pid, 7)
+        assert (p.living_type, p.is_pension_receiver, p.is_low_income) == (
+            before.living_type, before.is_pension_receiver, before.is_low_income)
+        assert ch.calls[-1][2].startswith("🔎 소득·수급 정보는 건너뛰었어요.")
+        assert cb("uliv", pid) in _all_callbacks(ch.calls[-1][3])  # 미보완 → 버튼 유지
+
+    def test_refine_ownership_and_invalid_codes(self, db):
+        ch, bot, pid = self._upgraded_bot(db)
+        _tap(bot, cb("uliv", pid, "WITH_FAMILY"), chat_id=8)
+        _tap(bot, cb("uinc", pid, "LOW"), chat_id=8)
+        p = db.get_parent(pid, 7)
+        assert (p.living_type, p.is_pension_receiver, p.is_low_income) == ("ALONE", -1, -1)
+        _tap(bot, cb("uliv", pid, "COUPLEX"))
+        _tap(bot, cb("uinc", pid, "RICH"))
+        p = db.get_parent(pid, 7)
+        assert (p.living_type, p.is_pension_receiver, p.is_low_income) == ("ALONE", -1, -1)
+        wizard = FakeChannel()
+        wbot = SilverCareInteractiveBot(wizard, db, ref_year=YEAR)
+        TestInteractive()._register(wbot, chat_id=9)
+        wp = db.list_parents(9)[0]
+        _tap(wbot, cb("uliv", wp.id, "WITH_FAMILY"), chat_id=9)
+        _tap(wbot, cb("uinc", wp.id, "GENERAL"), chat_id=9)
+        after = db.get_parent(wp.id, 9)
+        assert (after.living_type, after.is_pension_receiver, after.is_low_income) == (
+            wp.living_type, wp.is_pension_receiver, wp.is_low_income)
+
+    def test_refine_keyboards_fit_callback_and_width(self):
+        from silver_care.interactive import build_refine_income_keyboard, build_refine_living_keyboard
+        big = 2_147_483_647
+        for mk in (build_refine_living_keyboard(big), build_refine_income_keyboard(big),
+                   build_mission_keyboard(big, 999999, 4, 5, refine=True)):
+            for data in _all_callbacks(mk):
+                assert len(data.encode("utf-8")) <= MAX_CALLBACK_BYTES and data.isascii()
+            assert all(len(row) <= 2 for row in mk["inline_keyboard"])
