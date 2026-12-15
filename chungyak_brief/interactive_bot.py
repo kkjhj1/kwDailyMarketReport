@@ -529,6 +529,9 @@ class ChungyakAlertService:
                 continue
             bucket["chats"] += 1
             header = f"🌅 <b>밤사이 맞춤 청약 알림</b> · <b>{len(items)}</b>건"
+            rationale = custom_match_rationale_lines(profile, [r for _, r, _ in items])
+            if rationale:
+                header += "\n" + "\n".join(rationale)
             self._send_bundle(chat_id, header, items, now_utc, bucket, profile=profile)
 
     def _send_regular_daily(self, active: set[str], now_utc: datetime, now_kst: datetime, stats: dict[str, Any]) -> None:
@@ -631,7 +634,42 @@ class ChungyakAlertService:
                 header = f"🔔 <b>맞춤 청약 알림</b> · <b>{len(items)}</b>건"
                 if extra_count > 0:
                     header += f"\n📌 외 <b>{extra_count}</b>건 더 있음 · /calendar 에서 전체 확인"
+                rationale = custom_match_rationale_lines(profile, [r for _, r, _ in items])
+                if rationale:
+                    header += "\n" + "\n".join(rationale)
                 self._send_bundle(chat_id, header, items, now_utc, bucket, profile=profile)
+
+
+NATIONWIDE_HINT = "📍 관심지역 미설정(전국) · /custom 에서 지역·면적·예산 설정 추천"
+
+
+def custom_match_rationale_lines(profile: Optional[UserProfile], results: list[Any]) -> list[str]:
+    """CUSTOM_MATCH header lines (HTML-escaped): applied-filter summary + 확인필요 caution + 전국 nudge.
+
+    Line 1 `🧭 적용 조건: 지역 … · 예산 …억↓ · 면적 …㎡ · 자격확정만|확인필요 포함` (only filters actually set).
+    Line 2 (optional) `🟡 확인필요 N건 …` when any result is PARTIAL_UNKNOWN.
+    Line 3 (optional) NATIONWIDE_HINT when no preferred region AND not confirmed_only."""
+    if profile is None:
+        return []
+    regions = [r for r in (profile.preferred_regions or []) if r]
+    region_txt = "·".join(regions[:3]) + (f" 외 {len(regions) - 3}" if len(regions) > 3 else "") if regions else "전국"
+    parts = [f"지역 {region_txt}"]
+    price = to_decimal(profile.max_price_eok)
+    if price is not None and price > 0:
+        parts.append(f"예산 {decimal_text(price)}억↓")
+    area = to_decimal(profile.desired_area_m2)
+    if area is not None and area > 0:
+        parts.append(f"면적 {decimal_text(area)}㎡")
+    parts.append("자격확정만" if profile.confirmed_only is True else "확인필요 포함")
+    lines = ["🧭 적용 조건: " + esc(" · ".join(parts))]
+    unknown = sum(
+        1 for r in results if r is not None and getattr(r, "status", None) == EligibilityStatus.PARTIAL_UNKNOWN
+    )
+    if unknown:
+        lines.append(f"🟡 확인필요 <b>{unknown}</b>건 · 미입력 조건이 있어 공고문으로 최종 확인하세요")
+    if not regions and profile.confirmed_only is not True:
+        lines.append(esc(NATIONWIDE_HINT))
+    return lines
 
 
 # =========================================================================================================
@@ -1716,9 +1754,14 @@ class ChungyakInteractiveBot:
             f"🏢 오피스텔·도시형 포함 <b>{'ON' if ofc_on else 'OFF'}</b>",
             "🌙 22:00~07:30 맞춤 알림은 08:00에 모아 보내요.",
         ])
+        # 맞춤 ON + 관심지역 미설정(전국) + 확인필요 포함 -> 지역 설정 유도 (2탭: 버튼 -> 시·도 선택)
+        nationwide_hint = alert_on and not profile.preferred_regions and not strict_on
+        if nationwide_hint:
+            text += "\n" + esc(NATIONWIDE_HINT)
         kb = [
             [_btn(f"📰 정기 {'끄기' if reg_on else '켜기'}", f"cy:reg:{'off' if reg_on else 'on'}")],
             [_btn(f"🎯 맞춤 {'끄기' if alert_on else '켜기'}", f"cy:alert:{'off' if alert_on else 'on'}")],
+            *([[_btn("🗺 관심지역 설정", "cy:ask:rg")]] if nationwide_hint else []),
             [_btn("🎯 확인필요도 받기" if strict_on else "🎯 자격확정만 받기",
                   f"cy:strict:{'off' if strict_on else 'on'}")],
             [_btn(f"🏢 오피스텔 {'제외' if ofc_on else '포함'}", f"cy:ofc:{'off' if ofc_on else 'on'}")],

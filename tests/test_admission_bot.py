@@ -802,3 +802,91 @@ def test_settings_track_cycle_button_persists_active_child_track():
 
     bot.handle_update(_pillar_cb("adm:track:NOPE"))
     assert bot.db.get_subscriber("321").get_active_child().track_focus == "SUSI"
+
+
+# --- 90+ R1: subject track / 계열 (subject_track, default "ALL") ------------------
+
+def test_child_subject_track_defaults_all_and_is_backward_compatible():
+    from admission_brief.models import ChildProfile
+
+    child = ChildProfile()
+    assert child.subject_track == "ALL"
+    assert "subject_track" not in child.to_dict()  # legacy serialization unchanged
+    assert ChildProfile.from_dict({"alias": "첫째", "grade": "HIGH_3_N"}).subject_track == "ALL"
+    assert ChildProfile.from_dict({"alias": "첫째", "subject_track": "bogus"}).subject_track == "ALL"
+    tagged = ChildProfile(alias="첫째", subject_track="science", track_focus="JEONGSI")
+    assert tagged.subject_track == "SCIENCE"
+    restored = ChildProfile.from_dict(tagged.to_dict())
+    assert (restored.subject_track, restored.track_focus) == ("SCIENCE", "JEONGSI")
+
+
+def test_event_matches_child_subject_filter_keeps_untagged_events():
+    from admission_brief.models import ChildProfile
+    from admission_brief.push_engine import _event_matches_child
+
+    generic = _future_event("g1", EventCategory.BRIEFING, 5, title="2027 대입 전략 설명회")
+    science = _future_event("sc", EventCategory.BRIEFING, 5, title="의대·이공계 진학 설명회")
+    arts = _future_event("ar", EventCategory.BRIEFING, 5, title="예체능 실기 전형 설명회")
+    human = _future_event("hu", EventCategory.BRIEFING, 5, title="인문계열 논술 특강")
+    all_child = ChildProfile(grade=TargetGrade.HIGH_3_N)
+    assert all(_event_matches_child(e, all_child) for e in (generic, science, arts, human))
+    sci_child = ChildProfile(grade=TargetGrade.HIGH_3_N, subject_track="SCIENCE")
+    assert _event_matches_child(generic, sci_child)  # untagged → never dropped
+    assert _event_matches_child(science, sci_child)
+    assert not _event_matches_child(arts, sci_child)
+    assert not _event_matches_child(human, sci_child)
+    # Combined with track_focus: both filters must allow the event.
+    both = ChildProfile(grade=TargetGrade.HIGH_3_N, subject_track="HUMANITIES", track_focus="JEONGSI")
+    assert not _event_matches_child(human, both)  # 논술 → SUSI tagged
+    assert _event_matches_child(generic, both)
+
+
+def test_dday_push_carries_track_and_subject_filter_summary():
+    from admission_brief.models import ChildProfile
+    from admission_brief.push_engine import build_event_dday_pushes, dday_filter_note
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    assert dday_filter_note([ChildProfile()]) == ""
+    assert dday_filter_note([ChildProfile(track_focus="JEONGSI", subject_track="SCIENCE")]) == (
+        "🎯 맞춤 필터: 정시·수능 · 자연계열"
+    )
+    db = AdmissionDatabase(db_path=":memory:")
+    db.upsert_subscriber(ParentUserProfile(
+        chat_id="p", children=[ChildProfile(alias="첫째", grade=TargetGrade.HIGH_1_2, subject_track="SCIENCE")],
+    ))
+    db.save_event(AdmissionEvent(
+        event_id="ev-sci", title="이공계 진학 설명회", organizer="주최", target_grade=TargetGrade.HIGH_1_2,
+        event_type=BriefingType.BRIEFING_RECAP, event_date_str="2026-11-25 10:00",
+    ))
+    db.save_event(AdmissionEvent(
+        event_id="ev-arts", title="미술 실기 설명회", organizer="주최", target_grade=TargetGrade.HIGH_1_2,
+        event_type=BriefingType.BRIEFING_RECAP, event_date_str="2026-11-25 11:00",
+    ))
+    pushes = build_event_dday_pushes(db, datetime(2026, 11, 22, 20, 0, tzinfo=ZoneInfo("Asia/Seoul")))
+    assert len(pushes) == 1
+    assert pushes[0].item_ids == ("ev-sci",)
+    assert pushes[0].briefing.so_what.startswith("🎯 맞춤 필터: 자연계열")
+
+
+def test_settings_subject_cycle_button_persists_active_child_subject():
+    bot, channel = _pillar_bot(chat_id="321")
+    bot.handle_update(_pillar_cb("adm:settings"))
+    text = channel.edit_message_text.call_args.args[2]
+    assert "계열:</b> 전체" in text and "D-Day 필터:</b> 전체" in text
+    callbacks = _all_callback_data(channel.edit_message_text.call_args.kwargs["reply_markup"])
+    assert "adm:subj:HUMANITIES" in callbacks
+    assert all(len(c.encode("utf-8")) <= 64 for c in callbacks)
+
+    bot.handle_update(_pillar_cb("adm:track:JEONGSI"))
+    bot.handle_update(_pillar_cb("adm:subj:HUMANITIES"))
+    profile = bot.db.get_subscriber("321")
+    child = profile.get_active_child()
+    assert (child.subject_track, child.track_focus) == ("HUMANITIES", "JEONGSI")
+    assert profile.target_grade == TargetGrade.HIGH_1_2  # grade untouched
+    text = channel.edit_message_text.call_args.args[2]
+    assert "D-Day 필터:</b> 정시·수능 · 인문계열" in text
+    assert "adm:subj:SCIENCE" in _all_callback_data(channel.edit_message_text.call_args.kwargs["reply_markup"])
+
+    bot.handle_update(_pillar_cb("adm:subj:NOPE"))
+    assert bot.db.get_subscriber("321").get_active_child().subject_track == "HUMANITIES"

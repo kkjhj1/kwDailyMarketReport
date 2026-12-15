@@ -279,3 +279,23 @@ def test_active_child_track_update_survives_grade_change_and_child_switch():
     assert db.set_active_child("777", 1) is True
     assert db.update_active_child_track("777", "SPECIAL") is True
     assert [c.track_focus for c in db.get_subscriber("777").children] == ["JEONGSI", "SPECIAL"]
+
+
+def test_active_child_subject_track_update_is_per_child_and_legacy_safe():
+    from admission_brief.models import ChildProfile
+
+    db = AdmissionDatabase(db_path=":memory:")
+    db.upsert_subscriber(ParentUserProfile(chat_id="778", target_grade=TargetGrade.HIGH_3_N))
+    assert db.get_subscriber("778").get_active_child().subject_track == "ALL"
+    assert db.update_active_child_subject_track("778", "BOGUS") is False
+    assert db.update_active_child_subject_track("missing", "ARTS") is False
+
+    assert db.update_active_child_subject_track("778", "arts") is True
+    assert db.update_active_child_track("778", "SUSI") is True
+    assert db.add_child("778", ChildProfile(alias="둘째", grade=TargetGrade.MIDDLE)) is True
+    profile = db.get_subscriber("778")
+    assert [c.subject_track for c in profile.children] == ["ARTS", "ALL"]
+    assert [c.track_focus for c in profile.children] == ["SUSI", "ALL"]
+    assert db.set_active_child("778", 1) is True
+    assert db.update_active_child_subject_track("778", "SCIENCE") is True
+    assert [c.subject_track for c in db.get_subscriber("778").children] == ["ARTS", "SCIENCE"]

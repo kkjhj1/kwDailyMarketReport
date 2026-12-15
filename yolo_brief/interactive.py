@@ -8,6 +8,7 @@ Enforces:
 from __future__ import annotations
 
 from datetime import date, datetime
+import html
 import logging
 from typing import Any, Callable, Optional
 
@@ -48,8 +49,11 @@ from yolo_brief.models import (
     AREA_SHORT_CODES,
     KST,
     SoloArchetype,
+    TRANSPORT_MODE_LABELS,
+    TRANSPORT_MODES,
     TimeSlot,
     VALID_MBTI_TYPES,
+    WEEKLY_LIMIT_CHOICES,
     WeatherClass,
     WeatherSnapshot,
     YoloUserProfile,
@@ -143,16 +147,69 @@ def _next_budget_cap(current: Optional[int]) -> Optional[int]:
         return None
 
 
+# 이동수단 (`yolo:trn:<all|pub|car>`) / 주간 추천 개수 (`yolo:wk:<1|2|3>`) cycle toggles
+TRANSPORT_CB_CODES: dict[str, str] = {"ALL": "all", "PUBLIC": "pub", "CAR": "car"}
+ALLOWED_TRANSPORT_CALLBACKS: dict[str, str] = {
+    f"yolo:trn:{code}": mode for mode, code in TRANSPORT_CB_CODES.items()
+}
+ALLOWED_WEEKLY_LIMIT_CALLBACKS: dict[str, int] = {f"yolo:wk:{n}": n for n in WEEKLY_LIMIT_CHOICES}
+TRANSPORT_EMOJI: dict[str, str] = {"ALL": "🧭", "PUBLIC": "🚇", "CAR": "🚗"}
+EMPTY_CURATION_LINE = "현재 조건에 맞는 1인 큐레이션이 없습니다. 성향을 변경해 보세요."
+
+
+def _next_transport_mode(current: str) -> str:
+    try:
+        return TRANSPORT_MODES[(TRANSPORT_MODES.index(current) + 1) % len(TRANSPORT_MODES)]
+    except ValueError:
+        return TRANSPORT_MODES[1]
+
+
+def _next_weekly_limit(current: int) -> int:
+    """3 → 2 → 1 → 3 (default first, then fewer)."""
+    order = tuple(reversed(WEEKLY_LIMIT_CHOICES))
+    try:
+        return order[(order.index(int(current)) + 1) % len(order)]
+    except (TypeError, ValueError):
+        return order[0]
+
+
+def render_curation_card_explained(user: YoloUserProfile, match: MatchResult) -> tuple[str, dict[str, Any]]:
+    """`render_curation_card` + the matcher's `empty_reason` instead of a silent generic empty line."""
+    card_html, markup = render_curation_card(user, match)
+    reason = getattr(match, "empty_reason", "")
+    if reason and not match.items and not match.blocked_by_weather_no_fallback:
+        explained = f"☔ {html.escape(reason)}"
+        if EMPTY_CURATION_LINE in card_html:
+            card_html = card_html.replace(EMPTY_CURATION_LINE, explained)
+        else:
+            card_html = f"{card_html}\n{explained}"
+    return card_html, markup
+
+
 def render_more_card_with_budget(user: YoloUserProfile) -> tuple[str, dict[str, Any]]:
-    """`render_more_card` + budget cap summary line and a 1-col cycle button (ALL→3만→5만→10만)."""
+    """`render_more_card` + budget cap / 이동수단 / 주간 추천 개수 summary lines and 1-col cycle buttons."""
     card_html, markup = render_more_card(user)
     label = BUDGET_LABELS.get(user.max_budget_krw, "제한없음")
     nxt = _next_budget_cap(user.max_budget_krw)
-    row = [tg_btn(f"💰 1인 예산: {label} ▸ 변경", f"yolo:bud:{'all' if nxt is None else nxt}")]
+    mode = user.transport_mode if user.transport_mode in TRANSPORT_MODES else "ALL"
+    mode_label = TRANSPORT_MODE_LABELS[mode]
+    nxt_mode = _next_transport_mode(mode)
+    weekly = int(user.weekly_limit)
+    new_rows = [
+        [tg_btn(f"💰 1인 예산: {label} ▸ 변경", f"yolo:bud:{'all' if nxt is None else nxt}")],
+        [tg_btn(f"{TRANSPORT_EMOJI[mode]} 이동수단: {mode_label} ▸ 변경", f"yolo:trn:{TRANSPORT_CB_CODES[nxt_mode]}")],
+        [tg_btn(f"📅 주간 추천: {weekly}개 ▸ 변경", f"yolo:wk:{_next_weekly_limit(weekly)}")],
+    ]
     rows = list(markup.get("inline_keyboard", []))
     # Insert before the trailing `◀ 뒤로` + web magazine rows.
-    rows.insert(max(0, len(rows) - 2), row)
-    card_html = card_html + "\n" + f"💰 1인 예산 상한: <b>{label}</b>"
+    at = max(0, len(rows) - 2)
+    rows[at:at] = new_rows
+    summary = [
+        f"💰 1인 예산 상한: <b>{label}</b>",
+        f"{TRANSPORT_EMOJI[mode]} 이동수단: <b>{mode_label}</b>",
+        f"📅 주간 추천: <b>{weekly}개</b>",
+    ]
+    card_html = card_html + "\n" + "\n".join(summary)
     return card_html, {**markup, "inline_keyboard": rows}
 
 
@@ -332,7 +389,7 @@ class YoloInteractiveBot:
     ) -> Optional[dict[str, Any]]:
         """Home = this week's curation card for a configured archetype (sent as a new message)."""
         match = self._match_for_user(user, weather_override=weather_override, ref_date=ref_date)
-        card_html, markup = render_curation_card(user, match)
+        card_html, markup = render_curation_card_explained(user, match)
         resp = self.channel.send_message(user.chat_id, card_html, reply_markup=markup)
         if resp is not None and resp.get("ok", True):
             self._record_seen_items(user.chat_id, match)
@@ -346,7 +403,7 @@ class YoloInteractiveBot:
         ref_date: Optional[date] = None,
     ) -> Optional[dict[str, Any]]:
         match = self._match_for_user(user, weather_override=weather_override, ref_date=ref_date)
-        card_html, markup = render_curation_card(user, match)
+        card_html, markup = render_curation_card_explained(user, match)
         resp = self.channel.safe_edit_or_send(
             user.chat_id, message_id, card_html, reply_markup=markup
         )
@@ -513,6 +570,20 @@ class YoloInteractiveBot:
         # 1g. Budget cap toggle (exact whitelist, above unknown rejection) (`yolo:bud:<all|30000|50000|100000>`)
         if data in ALLOWED_BUDGET_CALLBACKS:
             user = self.db.set_user_max_budget(chat_id, ALLOWED_BUDGET_CALLBACKS[data])
+            card_html, markup = render_more_card_with_budget(user)
+            return self.channel.safe_edit_or_send(
+                chat_id, message_id, card_html, reply_markup=markup
+            )
+
+        # 1h. 이동수단 / 주간 추천 개수 toggles (exact whitelist, above unknown rejection)
+        if data in ALLOWED_TRANSPORT_CALLBACKS:
+            user = self.db.set_user_transport_mode(chat_id, ALLOWED_TRANSPORT_CALLBACKS[data])
+            card_html, markup = render_more_card_with_budget(user)
+            return self.channel.safe_edit_or_send(
+                chat_id, message_id, card_html, reply_markup=markup
+            )
+        if data in ALLOWED_WEEKLY_LIMIT_CALLBACKS:
+            user = self.db.set_user_weekly_limit(chat_id, ALLOWED_WEEKLY_LIMIT_CALLBACKS[data])
             card_html, markup = render_more_card_with_budget(user)
             return self.channel.safe_edit_or_send(
                 chat_id, message_id, card_html, reply_markup=markup
@@ -898,7 +969,7 @@ class YoloInteractiveBot:
                 user_stats=user_stats,
             )
             user_matches[user.chat_id] = match
-            card_html, markup = render_curation_card(user, match)
+            card_html, markup = render_curation_card_explained(user, match)
             payloads.append((user.chat_id, user.archetype.value, card_html, markup))
 
         before_sent = {

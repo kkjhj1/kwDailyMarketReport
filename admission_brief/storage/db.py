@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from admission_brief.models import (
     ADMISSION_TRACKS,
     MAX_CHILDREN,
+    SUBJECT_TRACKS,
     AdmissionEvent,
     BriefingType,
     ChildProfile,
@@ -601,6 +602,20 @@ class AdmissionDatabase:
         code = str(track or "").strip().upper()
         if code not in ADMISSION_TRACKS:
             return False
+        return self._update_active_child_field(chat_id, "track_focus", code)
+
+    def update_active_child_subject_track(self, chat_id: str, subject: str) -> bool:
+        """Sets the active child's 계열 (ALL/HUMANITIES/SCIENCE/ARTS) inside ``children_json``.
+
+        Same storage contract as ``update_active_child_track``: no schema change, legacy
+        rows (no ``subject_track`` key) read back as "ALL".
+        """
+        code = str(subject or "").strip().upper()
+        if code not in SUBJECT_TRACKS:
+            return False
+        return self._update_active_child_field(chat_id, "subject_track", code)
+
+    def _update_active_child_field(self, chat_id: str, attr: str, code: str) -> bool:
         now = datetime.now().isoformat()
         with self._get_connection() as conn:
             cursor = conn.cursor()
@@ -617,7 +632,7 @@ class AdmissionDatabase:
                     education_stage=profile.education_stage, grade_level=profile.grade_level,
                 ))
                 active_index = 0
-            children[active_index].track_focus = code
+            setattr(children[active_index], attr, code)
             cursor.execute(
                 """
                 UPDATE admission_subscribers

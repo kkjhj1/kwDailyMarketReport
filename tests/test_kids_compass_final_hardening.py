@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -282,4 +283,124 @@ def test_home_shows_unset_region_label_instead_of_seoul():
         text = format_home_html(kids, {"default_region": blank}, today=today)
         assert "📍 기본 지역 <b>미설정</b>" in text and "<b>서울</b>" not in text
     assert "📍 기본 지역 <b>인천</b>" in format_home_html(kids, {"default_region": "인천"}, today=today)
+    db.close()
+
+
+# ---------- 90+ R1: schema default '' + 체험 선호 (exp_pref) ----------
+def test_schema_region_default_is_blank_and_legacy_rows_preserved(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "legacy_kids.sqlite3"
+    legacy = sqlite3.connect(path)
+    legacy.execute("""CREATE TABLE kids_user_profiles (
+        telegram_user_id TEXT PRIMARY KEY, default_region TEXT NOT NULL DEFAULT '서울',
+        alert_weekend_brief INTEGER NOT NULL DEFAULT 1, alert_dday_reserve INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+    legacy.execute("INSERT INTO kids_user_profiles (telegram_user_id, default_region) VALUES ('5', '서울'), ('6', '부산')")
+    legacy.commit()
+    legacy.close()
+    db = KidsCompassDatabase(str(path))
+    assert db.get_user_profile(5)["default_region"] == "서울"     # existing rows untouched
+    assert db.get_user_profile(6)["default_region"] == "부산"
+    assert db.get_user_profile(5)["exp_pref"] == "ALL"            # migrated column: no behaviour change
+    db.close()
+
+    fresh = KidsCompassDatabase(":memory:")
+    fresh.conn.execute("INSERT INTO kids_user_profiles (telegram_user_id) VALUES ('9')")
+    row = fresh.get_user_profile(9)
+    assert row["default_region"] == "" and row["exp_pref"] == "ALL"   # no silent 서울 for raw new rows
+    fresh.ensure_user(10)                                               # API default kept for back-compat
+    assert fresh.get_user_profile(10)["default_region"] == "서울"
+    with pytest.raises(ValueError):
+        fresh.set_exp_pref(9, "BOGUS")
+    fresh.close()
+
+
+def test_exp_pref_helpers_and_free_requires_explicit_fee():
+    db = KidsCompassDatabase(":memory:")
+    seed_all(db, REGION_TODAY)
+    exp = {e.exp_id: e for e in db.list_experiences()}
+    assert kids_ib.profile_exp_pref({}) == "ALL"
+    assert kids_ib.profile_exp_pref({"exp_pref": "free"}) == "FREE"
+    assert kids_ib.profile_exp_pref({"exp_pref": "??"}) == "ALL"
+    assert kids_ib.exp_matches_pref(exp["ncsm_kids"], "INDOOR")
+    assert not kids_ib.exp_matches_pref(exp["ncsm_kids"], "OUTDOOR")
+    assert kids_ib.exp_matches_pref(exp["seoulforest_insect"], "OUTDOOR")
+    assert kids_ib.exp_matches_pref(exp["gwangnaru_119"], "FREE")
+    assert not kids_ib.exp_matches_pref(exp["ncsm_kids"], "FREE")
+    unknown_fee = replace(exp["ncsm_kids"], fee_type="", fee_detail="현장 문의")
+    assert not kids_ib.exp_matches_pref(unknown_fee, "FREE")
+    assert kids_ib.exp_matches_pref(replace(unknown_fee, fee_detail="무료 (예약)"), "FREE")
+    assert kids_ib.exp_matches_pref(None, "ALL") and not kids_ib.exp_matches_pref(None, "FREE")
+    db.close()
+
+
+def test_settings_exp_pref_toggle_cycles_within_limits():
+    class CbChannel(FakeChannel):
+        def answer_callback_query(self, *args, **kwargs):
+            return True
+
+    db = KidsCompassDatabase(":memory:")
+    db.add_child(7, "콩이", "2021-03-01", 18.0)
+    channel = CbChannel()
+    bot = KidsCompassInteractiveBot(channel, db)
+    bot._show_settings(7, None)
+    _, text, markup = channel.sent[-1]
+    assert "🎯 체험 선호: <b>전체</b>" in text
+    buttons = [b for row in markup["inline_keyboard"] for b in row]
+    pref_btn = next(b for b in buttons if b["text"].startswith("🎯 체험 선호"))
+    assert pref_btn["text"] == "🎯 체험 선호: 전체" and pref_btn["callback_data"] == "k:set:e"
+    assert all(len(b["callback_data"].encode()) <= 64 for b in buttons if "callback_data" in b)
+    seen = []
+    for n in range(4):
+        bot.handle_update({"callback_query": {"id": f"cb{n}", "data": "k:set:e",
+                                              "message": {"message_id": 55, "chat": {"id": 7}}}})
+        seen.append(db.get_user_profile(7)["exp_pref"])
+    assert seen == ["INDOOR", "OUTDOOR", "FREE", "ALL"]
+    db.close()
+
+
+def _sunny(region, day):
+    from kids_compass.models import WeatherSnapshot
+    return [WeatherSnapshot(region, "2026-11-21", False, False, "맑음", "open-meteo", "", "")]
+
+
+@pytest.mark.parametrize("pref", ["INDOOR", "OUTDOOR", "FREE"])
+def test_weekend_push_applies_exp_pref(pref):
+    db = _region_db()
+    db.set_exp_pref(7, pref)
+    msgs = build_weekend_push_messages(db, REGION_TODAY, weather_fetcher=_sunny, now=REGION_NOW,
+                                       issue_tokens=False)
+    msg = next(m for m in msgs if m.chat_id == "7")
+    picks = [db.get_experience(eid) for eid in msg.entity_ids]
+    assert picks and all(kids_ib.exp_matches_pref(e, pref) for e in picks), [e.exp_id for e in picks]
+    db.close()
+
+
+def test_weekend_push_outdoor_pref_yields_to_rain_and_all_is_unchanged():
+    db = _region_db()
+    base = {m.chat_id: m.entity_ids for m in build_weekend_push_messages(
+        db, REGION_TODAY, weather_fetcher=_sunny, now=REGION_NOW, issue_tokens=False)}
+    db.set_exp_pref(7, "ALL")   # explicit ALL == legacy (column default)
+    again = {m.chat_id: m.entity_ids for m in build_weekend_push_messages(
+        db, REGION_TODAY, weather_fetcher=_sunny, now=REGION_NOW, issue_tokens=False)}
+    assert again == base
+    db.set_exp_pref(7, "OUTDOOR")
+    rainy = build_weekend_push_messages(db, REGION_TODAY, weather_fetcher=lambda r, d: [], now=REGION_NOW,
+                                        issue_tokens=False)   # unknown forecast -> indoor only
+    msg = next(m for m in rainy if m.chat_id == "7")
+    assert msg.entity_ids and all(db.get_experience(e).is_indoor for e in msg.entity_ids)
+    db.close()
+
+
+def test_daily_dday_push_orders_by_exp_pref():
+    db = _region_db()
+    first = next(m for m in build_daily_open_dday_push_messages(db, REGION_NOW) if m.chat_id == "7")
+    assert first.entity_ids[0].startswith("2@")      # ALL: legacy order (ncsm_kids opens first, 유료)
+    db.close()
+    db = _region_db()
+    db.set_exp_pref(7, "FREE")
+    first = next(m for m in build_daily_open_dday_push_messages(db, REGION_NOW) if m.chat_id == "7")
+    assert first.entity_ids[0].startswith("1@")      # FREE: 무료 광나루 119 first
+    assert len(first.entity_ids) == 2                # soft preference: nothing dropped
     db.close()

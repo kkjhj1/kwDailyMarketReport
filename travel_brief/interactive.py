@@ -108,6 +108,10 @@ WATCH_HORIZON_CHOICES = (1, 3, 6, 12)
 WATCH_MODE_CODES = {"F": "FLEX", "X": "FIXED"}
 WATCH_WEEKDAY_CODES = {"W": "WEEKEND", "D": "WEEKDAY", "A": "ANY", "O": "OFFICE"}
 WATCH_NOTIFY_CODES = {"D": "DROP", "Y": "DAILY"}
+# Flight-type preference (`trv:w:dt:<CODE>:<Y|A>`): Y == 직항만, A == 무관 (경유 포함 허용, default).
+WATCH_DIRECT_CODES = {"Y": True, "A": False}
+WATCH_DIRECT_LABELS = {True: "직항만", False: "무관(경유 포함)"}
+WATCH_DIRECT_NOTE = "ℹ️ 현재 실시간 요금은 인천 출발 직항편 기준으로 수집돼요."
 WATCH_WEEKDAY_LABELS = {
     "WEEKEND": "주말(목~일·금~월)",
     "WEEKDAY": "평일(월~목·화~금)",
@@ -264,6 +268,7 @@ class WatchDraft:
     horizon_months: int = 3
     weekday_option: str = "ANY"
     notify_mode: str = "DROP"
+    direct_only: bool = False
     fixed_dep_date: str = ""
     fixed_ret_date: str = ""
     expires_at: float = 0.0
@@ -1849,6 +1854,7 @@ class TravelInteractiveHandler:
         "d": "",
         "f": "🗓️ 여행 날짜를 채팅창에 입력해 주세요.",
         "n": "",
+        "dt": "",
         "a": "",
         "k": "✅ 알림을 저장하는 중입니다...",
         # Chat-level delivery controls (Track A opt-out / Track B pause / 2-step reset)
@@ -1894,10 +1900,11 @@ class TravelInteractiveHandler:
         "h": tuple(str(h) for h in WATCH_HORIZON_CHOICES),
         "d": tuple(WATCH_WEEKDAY_CODES),
         "n": tuple(WATCH_NOTIFY_CODES),
+        "dt": tuple(WATCH_DIRECT_CODES),
         "k": ("1", "W"),
     }
 
-    _FAST_WATCH_TOGGLES = frozenset({"m2", "h", "d", "n", "a"})
+    _FAST_WATCH_TOGGLES = frozenset({"m2", "h", "d", "n", "dt", "a"})
     # Pure read/navigation subs (no DB write): UI edit submitted first, ack in parallel. Every DB-mutating
     # sub (wb / wp / Z / k / p / t / X / fq / rgn / th ...) keeps the ack-before-work ordering.
     _READ_NAV_WATCH_SUBS = frozenset({"rg", "rgp", "ki"})
@@ -2452,7 +2459,7 @@ class TravelInteractiveHandler:
             elif sub == "f":
                 text, markup = self.build_watch_dates_prompt_card(code)
                 self._render_watch_card(chat_id, message_id, text, markup)
-            elif sub in ("m2", "h", "d", "n"):
+            elif sub in ("m2", "h", "d", "n", "dt"):
                 text, markup = self._apply_draft_option(chat_id, uid, code, sub, arg)
                 self._render_watch_card(chat_id, message_id, text, markup)
             elif sub == "a":
@@ -2597,6 +2604,7 @@ class TravelInteractiveHandler:
             else:
                 v2 = {"watch_mode": "FLEX", "horizon_months": draft.horizon_months,
                       "weekday_option": draft.weekday_option, "notify_mode": draft.notify_mode}
+            v2["direct_only"] = bool(draft.direct_only)
             # The draft is the full truth for the time windows: None explicitly clears the stored pair.
             v2.update({
                 "dep_time_from_min": draft.dep_time_from_min, "dep_time_to_min": draft.dep_time_to_min,
@@ -2659,6 +2667,7 @@ class TravelInteractiveHandler:
                 draft.horizon_months = int(watch.get("horizon_months") or 3)
                 draft.weekday_option = str(watch.get("weekday_option") or "ANY").upper()
                 draft.notify_mode = str(watch.get("notify_mode") or "DROP").upper()
+                draft.direct_only = bool(int(watch.get("direct_only") or 0))
                 draft.fixed_dep_date = watch.get("fixed_dep_date") or ""
                 draft.fixed_ret_date = watch.get("fixed_ret_date") or ""
                 for f_key, t_key in (("dep_time_from_min", "dep_time_to_min"), ("ret_arr_from_min", "ret_arr_to_min")):
@@ -2675,6 +2684,7 @@ class TravelInteractiveHandler:
                     or draft.weekday_option != WATCH_DEFAULT_DRAFT["weekday_option"]
                     or draft.dep_time_from_min is not None
                     or draft.ret_arr_from_min is not None
+                    or draft.direct_only
                     or int(watch.get("nudge_muted") or 0)
                 ):
                     draft.show_advanced = True
@@ -2727,6 +2737,8 @@ class TravelInteractiveHandler:
                 draft.weekday_option = WATCH_WEEKDAY_CODES[arg]
         elif sub == "n":
             draft.notify_mode = WATCH_NOTIFY_CODES[arg]
+        elif sub == "dt":
+            draft.direct_only = WATCH_DIRECT_CODES[arg]
         return self.build_watch_setup_card(chat_id, user_id, code, notice=notice)
 
     def _confirm_draft_watch(self, chat_id: str, user_id: str, code: str, arg: str) -> tuple[str, dict[str, Any]]:
@@ -2821,6 +2833,8 @@ class TravelInteractiveHandler:
         day = WATCH_DAY_LABELS.get(watch.get("day_pattern") or "ANY", "전체 요일")
         peak = "연휴 포함" if watch.get("include_peak") else "연휴 제외"
         daily = " · 매일 브리핑" if str(watch.get("notify_mode") or "") == "DAILY" else ""
+        if int(watch.get("direct_only") or 0):
+            daily += " · ✈️ 직항만"
         time_txt = self._time_summary(watch)
         if time_txt:
             daily += f" · ⏱ {time_txt}"
@@ -2848,6 +2862,7 @@ class TravelInteractiveHandler:
     def _watch_schedule_lines(self, watch: dict[str, Any]) -> list[str]:
         time_txt = self._time_summary(watch)
         extra = [f"⏱ 시간 조건: {html.escape(time_txt)}"] if time_txt else []
+        extra.append(f"✈️ 항공편: {WATCH_DIRECT_LABELS[bool(int(watch.get('direct_only') or 0))]}")
         if str(watch.get("watch_mode") or "") == "FIXED" and watch.get("fixed_dep_date"):
             dep, ret = watch.get("fixed_dep_date"), watch.get("fixed_ret_date")
             return [f"📌 날짜 고정: {_short_iso(dep)}~{_short_iso(ret)} · {_trip_nights_iso(dep, ret)}박 (±1일 비교)"] + extra
@@ -2896,7 +2911,7 @@ class TravelInteractiveHandler:
         if preset_row:
             rows.append(preset_row)
         rows.append([tg_btn("✍️ 목표가 직접 입력", f"trv:w:i:{code}")])
-        rows.append([tg_btn("⚙️ 기간·평일/주말·날짜·매일알림", f"trv:w:s:{code}")])
+        rows.append([tg_btn("⚙️ 요일·직항·기간·날짜·매일알림", f"trv:w:s:{code}")])
         if active:
             day = WATCH_DAY_LABELS.get(watch.get("day_pattern") or "ANY", "전체 요일")
             peak = "포함" if watch.get("include_peak") else "제외"
@@ -3130,6 +3145,9 @@ class TravelInteractiveHandler:
                 lines.append("💡 평일 출발 특가도 알려드려요. 주말만 원하면 [⚙️ 세부 조건]에서 '주말'을 고르세요.")
             if draft.horizon_months > 6:
                 lines.append("ℹ️ 9~12개월 먼 일정은 LCC 특가가 아직 미오픈일 수 있어요.")
+        lines.append(f"✈️ 항공편: {WATCH_DIRECT_LABELS[bool(draft.direct_only)]}")
+        if draft.show_advanced:
+            lines.append(WATCH_DIRECT_NOTE)
         lines.append(f"🔔 알림: {WATCH_NOTIFY_LABELS.get(draft.notify_mode, WATCH_NOTIFY_LABELS['DROP'])}")
         if draft.show_advanced:
             lines.append("⏱ 시간 조건")
@@ -3167,6 +3185,10 @@ class TravelInteractiveHandler:
             else:
                 rows.append([tg_btn("🗓️ 여행 날짜 입력·변경", f"trv:w:f:{code}")])
             rows.append([
+                tg_btn(mark(draft.direct_only, "✈️ 직항만"), f"trv:w:dt:{code}:Y"),
+                tg_btn(mark(not draft.direct_only, "🔁 경유포함"), f"trv:w:dt:{code}:A"),
+            ])
+            rows.append([
                 tg_btn(mark(draft.notify_mode == "DROP", "🔔 하락 시 알림"), f"trv:w:n:{code}:D"),
                 tg_btn(mark(draft.notify_mode == "DAILY", "📰 매일 아침"), f"trv:w:n:{code}:Y"),
             ])
@@ -3190,7 +3212,7 @@ class TravelInteractiveHandler:
         rows.append(input_row)
         if active:
             rows.append([self._watch_pause_button(watch, code)])
-        rows.append([tg_btn("🔼 세부 조건 접기" if show_adv else "⚙️ 세부 조건 (기간·날짜·매일알림)", f"trv:w:a:{code}")])
+        rows.append([tg_btn("🔼 세부 조건 접기" if show_adv else "⚙️ 세부 조건 (요일·직항·기간·날짜)", f"trv:w:a:{code}")])
         rows.append([
             tg_btn("📋 내 알림", "trv:w:l"),
             tg_btn("🌏 대상 바꾸기", "trv:w:g"),

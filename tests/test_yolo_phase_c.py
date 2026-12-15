@@ -932,3 +932,164 @@ def test_more_card_budget_toggle_cycles_and_persists() -> None:
 
     bot.handle_update(_cb("phase-d", "yolo:bud:all", cb_id="cb-bud2"))
     assert db.get_user("phase-d").max_budget_krw is None
+
+
+# --- 90+ R1: transport_mode (ALL|PUBLIC|CAR) & weekly_limit (1..3) ---------------
+
+def test_user_transport_and_weekly_limit_defaults_clamp_and_round_trip_db(tmp_path: _Path) -> None:
+    user = _active_user()
+    assert (user.transport_mode, user.weekly_limit) == ("ALL", 3)
+    assert replace(user, transport_mode="bogus").transport_mode == "ALL"
+    assert replace(user, weekly_limit=9).weekly_limit == 3
+    assert replace(user, weekly_limit=0).weekly_limit == 1
+
+    db = _seeded_db()
+    db.set_user_archetype("trn-user", SoloArchetype.URBAN_HIPSTER)
+    assert db.set_user_transport_mode("trn-user", "public").transport_mode == "PUBLIC"
+    assert db.set_user_weekly_limit("trn-user", 1).weekly_limit == 1
+    for bad_call in (lambda: db.set_user_transport_mode("trn-user", "BIKE"),
+                     lambda: db.set_user_weekly_limit("trn-user", 4)):
+        try:
+            bad_call()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid value must be rejected")
+
+    # Legacy table without the new columns: additive migration with defaults, idempotent.
+    path = tmp_path / "legacy_yolo.sqlite3"
+    first = YoloDatabase(str(path))
+    first.set_user_archetype("legacy", SoloArchetype.ROAD_NOMAD)
+    conn = _sqlite3.connect(path)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(yolo_users)")}
+    conn.close()
+    assert {"transport_mode", "weekly_limit"} <= cols
+    again = YoloDatabase(str(path))
+    loaded = again.get_user("legacy")
+    assert (loaded.transport_mode, loaded.weekly_limit) == ("ALL", 3)
+
+
+def test_match_curations_transport_mode_public_drops_car_only_and_car_is_soft() -> None:
+    from yolo_brief.matching import curation_transport_tags
+
+    urban = SettingType.URBAN
+    public = _window_curation(id="TRN-PUB", setting=urban, solo_tags=("#1인환영", "#지하철직결"))
+    car = _window_curation(id="TRN-CAR", setting=urban, cost_or_duration="자차 · 3시간")
+    both = _window_curation(id="TRN-BOTH", setting=urban, cost_or_duration="따릉이/자차 · 3시간")
+    untagged = _window_curation(id="TRN-NONE", setting=urban)
+    home_car = _window_curation(id="TRN-HOME", setting=SettingType.HOME, solo_tags=("#1인환영", "#드라이브감성"))
+    assert curation_transport_tags(public) == {"PUBLIC"}
+    assert curation_transport_tags(car) == {"CAR"}
+    assert curation_transport_tags(both) == {"PUBLIC", "CAR"}
+    pool = [public, car, both, untagged, home_car]
+    snap = WeatherSnapshot(weather_class=WeatherClass.CLEAR)
+    user = _active_user(SoloArchetype.URBAN_HIPSTER)
+    everything = {"TRN-PUB", "TRN-CAR", "TRN-BOTH", "TRN-NONE", "TRN-HOME"}
+
+    ids = lambda u: {c.id for c in match_curations(u, pool, snapshot=snap, limit=5).items}  # noqa: E731
+    assert ids(user) == everything
+    # PUBLIC: only the explicitly car-only curation is dropped (HOME / untagged / mixed kept).
+    assert ids(replace(user, transport_mode="PUBLIC")) == everything - {"TRN-CAR"}
+    # CAR: nothing is dropped; car-tagged curations get a bounded ranking bonus.
+    car_user = replace(user, transport_mode="CAR")
+    assert ids(car_user) == everything
+    top2 = [c.id for c in match_curations(car_user, pool, snapshot=snap, limit=2).items]
+    assert set(top2) == {"TRN-CAR", "TRN-BOTH"}
+
+
+def test_seed_pool_keeps_public_and_car_users_supplied() -> None:
+    snap = WeatherSnapshot(weather_class=WeatherClass.CLEAR)
+    for arc in SoloArchetype:
+        for mode in ("PUBLIC", "CAR"):
+            user = replace(_active_user(arc), transport_mode=mode)
+            assert len(match_curations(user, SEED_CURATIONS, snapshot=snap, ref_date=_date(2026, 10, 10)).items) == 3
+
+
+def test_match_curations_weekly_limit_defaults_to_user_pref_and_clamps() -> None:
+    pool = [_window_curation(id=f"WK-{i}") for i in range(5)]
+    snap = WeatherSnapshot(weather_class=WeatherClass.CLEAR)
+    user = _active_user(SoloArchetype.URBAN_HIPSTER)
+    assert len(match_curations(user, pool, snapshot=snap).items) == 3  # legacy default
+    assert len(match_curations(replace(user, weekly_limit=1), pool, snapshot=snap).items) == 1
+    assert len(match_curations(replace(user, weekly_limit=2), pool, snapshot=snap).items) == 2
+    # An explicit limit (planner / tests) is still honoured as before.
+    assert len(match_curations(replace(user, weekly_limit=1), pool, snapshot=snap, limit=5).items) == 5
+
+
+def test_severe_weather_budget_empty_result_is_explained_not_silent() -> None:
+    from yolo_brief.interactive import render_curation_card_explained
+
+    pricey_indoor = _window_curation(
+        id="SEV-PRICEY", budget_breakdown=(BudgetLine("전시", 40_000), BudgetLine("식사", 20_000)),
+    )
+    outdoor = _window_curation(id="SEV-OUT", activity_mode=ActivityMode.OUTDOOR, setting=SettingType.OUTDOOR)
+    rain = WeatherSnapshot(weather_class=WeatherClass.RAIN, pop_percent=90, precip_mm=12.0)
+    user = replace(_active_user(SoloArchetype.URBAN_HIPSTER), max_budget_krw=30_000)
+    res = match_curations(user, [pricey_indoor, outdoor], snapshot=rain)
+    assert res.is_severe_weather and res.items == []
+    assert "1인 예산 상한(3만원 이하)" in res.empty_reason
+    card_html, _ = render_curation_card_explained(user, res)
+    assert "3만원 이하" in card_html
+    assert "성향을 변경해 보세요" not in card_html
+
+    # Transport preference removing every indoor alternative is explained as well.
+    car_indoor = _window_curation(id="SEV-CAR", setting=SettingType.URBAN, cost_or_duration="자차 · 2시간")
+    res = match_curations(replace(user, max_budget_krw=None, transport_mode="PUBLIC"), [car_indoor, outdoor], snapshot=rain)
+    assert res.items == [] and "이동수단(대중교통)" in res.empty_reason
+
+    # Without a user-fixable cause the legacy behaviour is unchanged (no reason).
+    res = match_curations(replace(user, max_budget_krw=None), [outdoor], snapshot=rain)
+    assert res.items == [] and res.empty_reason == ""
+    clear = match_curations(user, [pricey_indoor], snapshot=WeatherSnapshot(weather_class=WeatherClass.CLEAR))
+    assert clear.empty_reason == ""
+
+
+def test_more_card_transport_and_weekly_toggles_cycle_persist_and_fit() -> None:
+    from yolo_brief.interactive import ALLOWED_TRANSPORT_CALLBACKS, ALLOWED_WEEKLY_LIMIT_CALLBACKS
+
+    assert set(ALLOWED_TRANSPORT_CALLBACKS) == {"yolo:trn:all", "yolo:trn:pub", "yolo:trn:car"}
+    assert set(ALLOWED_WEEKLY_LIMIT_CALLBACKS) == {"yolo:wk:1", "yolo:wk:2", "yolo:wk:3"}
+    db = _seeded_db()
+    db.set_user_archetype("phase-d", SoloArchetype.ACTIVE_CHALLENGER)
+    bot, channel = _phase_d_bot(db)
+    bot.handle_update(_cb("phase-d", "yolo:more"))
+    payload = channel.call_log[-1][1]
+    assert "이동수단: <b>전체</b>" in payload["text"] and "주간 추천: <b>3개</b>" in payload["text"]
+    cbs = _callbacks(payload["reply_markup"])
+    assert {"yolo:trn:pub", "yolo:wk:2", "yolo:bud:30000"} <= set(cbs)
+    assert payload["reply_markup"]["inline_keyboard"][-2][0]["callback_data"] == "yolo:view:weekend"
+
+    before = len(channel.call_log)
+    bot.handle_update(_cb("phase-d", "yolo:trn:pub", cb_id="cb-trn"))
+    assert channel.call_log[before][0] == "answerCallbackQuery"  # [TG-04] ACK precedes the DB write
+    assert db.get_user("phase-d").transport_mode == "PUBLIC"
+    assert "yolo:trn:car" in _callbacks(channel.call_log[-1][1]["reply_markup"])
+
+    before = len(channel.call_log)
+    bot.handle_update(_cb("phase-d", "yolo:wk:2", cb_id="cb-wk"))
+    assert channel.call_log[before][0] == "answerCallbackQuery"
+    assert db.get_user("phase-d").weekly_limit == 2
+    payload = channel.call_log[-1][1]
+    assert "주간 추천: <b>2개</b>" in payload["text"]
+    assert "yolo:wk:1" in _callbacks(payload["reply_markup"])
+    for row in payload["reply_markup"]["inline_keyboard"]:
+        for b in row:
+            if "callback_data" in b:
+                assert len(b["callback_data"].encode("utf-8")) <= MAX_CALLBACK_BYTES
+
+    # Unknown values stay rejected (no DB write).
+    bot.handle_update(_cb("phase-d", "yolo:wk:9", cb_id="cb-wk9"))
+    bot.handle_update(_cb("phase-d", "yolo:trn:bike", cb_id="cb-trnx"))
+    assert (db.get_user("phase-d").weekly_limit, db.get_user("phase-d").transport_mode) == (2, "PUBLIC")
+
+
+def test_dispatch_weekly_briefings_applies_weekly_limit() -> None:
+    db = _seeded_db()
+    db.set_user_archetype("wk-user", SoloArchetype.URBAN_HIPSTER)
+    db.set_user_weekly_limit("wk-user", 1)
+    bot, channel = _phase_d_bot(db)
+    stats = bot.dispatch_weekly_briefings()
+    assert stats["sent"] == 1
+    sent = [entry for entry in channel.call_log if entry[0] == "sendMessage"][-1][1]
+    guide_row = sent["reply_markup"]["inline_keyboard"][0]
+    assert len([b for b in guide_row if b["callback_data"].startswith("yolo:guide:")]) == 1

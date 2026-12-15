@@ -30,6 +30,9 @@ from yolo_brief.models import (
     SoloArchetype,
     TimeSlot,
     VALID_MBTI_TYPES,
+    DEFAULT_WEEKLY_LIMIT,
+    TRANSPORT_MODES,
+    WEEKLY_LIMIT_CHOICES,
     WeatherClass,
     BudgetLine,
     GalleryImage,
@@ -286,6 +289,9 @@ USER_PHASE_A_COLUMNS: tuple[tuple[str, str], ...] = (
     ("ott_runtime", "TEXT NOT NULL DEFAULT 'all'"),
     # Optional budget cap (KRW); NULL = 제한없음 (additive)
     ("max_budget_krw", "INTEGER NULL CHECK(max_budget_krw IS NULL OR max_budget_krw >= 0)"),
+    # 이동수단 선호 / 주간 추천 개수 (additive; defaults keep legacy behaviour)
+    ("transport_mode", "TEXT NOT NULL DEFAULT 'ALL' CHECK(transport_mode IN ('ALL', 'PUBLIC', 'CAR'))"),
+    ("weekly_limit", "INTEGER NOT NULL DEFAULT 3 CHECK(weekly_limit BETWEEN 1 AND 3)"),
 )
 
 # Budget cap tiers exposed in `⚙️ 설정·더보기` (None = 제한없음)
@@ -497,6 +503,12 @@ class YoloDatabase:
                 int(row["max_budget_krw"])
                 if "max_budget_krw" in keys and row["max_budget_krw"] is not None
                 else None
+            ),
+            transport_mode=str(row["transport_mode"] or "ALL") if "transport_mode" in keys else "ALL",
+            weekly_limit=(
+                int(row["weekly_limit"])
+                if "weekly_limit" in keys and row["weekly_limit"] is not None
+                else DEFAULT_WEEKLY_LIMIT
             ),
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
@@ -716,6 +728,39 @@ class YoloDatabase:
             conn.execute(
                 "UPDATE yolo_users SET max_budget_krw = ?, updated_at = ? WHERE chat_id = ?",
                 (cap, _now_iso(), cid),
+            )
+        return self.get_user(cid)  # type: ignore[return-value]
+
+    def set_user_transport_mode(self, chat_id: str, transport_mode: str) -> YoloUserProfile:
+        """Sets the 이동수단 preference (`ALL` | `PUBLIC` | `CAR`)."""
+        cid = str(chat_id).strip()
+        mode = str(transport_mode or "").strip().upper()
+        if mode not in TRANSPORT_MODES:
+            raise ValueError(f"Invalid transport_mode: {transport_mode!r}")
+        if self.get_user(cid) is None:
+            self.upsert_onboarding_user(cid)
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE yolo_users SET transport_mode = ?, updated_at = ? WHERE chat_id = ?",
+                (mode, _now_iso(), cid),
+            )
+        return self.get_user(cid)  # type: ignore[return-value]
+
+    def set_user_weekly_limit(self, chat_id: str, weekly_limit: int) -> YoloUserProfile:
+        """Sets the weekly briefing item count (one of `WEEKLY_LIMIT_CHOICES`, i.e. 1..3)."""
+        cid = str(chat_id).strip()
+        try:
+            n = int(weekly_limit)
+        except (TypeError, ValueError):
+            raise ValueError(f"Invalid weekly_limit: {weekly_limit!r}") from None
+        if n not in WEEKLY_LIMIT_CHOICES:
+            raise ValueError(f"Invalid weekly_limit: {weekly_limit!r}")
+        if self.get_user(cid) is None:
+            self.upsert_onboarding_user(cid)
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE yolo_users SET weekly_limit = ?, updated_at = ? WHERE chat_id = ?",
+                (n, _now_iso(), cid),
             )
         return self.get_user(cid)  # type: ignore[return-value]
 

@@ -29,13 +29,17 @@ from yolo_brief.models import (
     ActivityMode,
     ProfileState,
     Season,
+    SettingType,
     SoloArchetype,
     TimeSlot,
     WeatherClass,
     WeatherSnapshot,
     YoloCuration,
     YoloUserProfile,
+    TRANSPORT_MODE_LABELS,
+    clamp_weekly_limit,
     is_curation_valid_on,
+    normalize_transport_mode,
     is_temp_in_range,
 )
 from yolo_brief.weather_engine import (
@@ -65,6 +69,8 @@ class MatchResult:
     time_slot_relaxed: bool = False
     # [DATA-01] 체감온도 (None = 미확인; 0.0 은 실제 0°C)
     feels_like_c: Optional[float] = None
+    # Plain-text explanation when the result is empty for a user-fixable reason ("" = none)
+    empty_reason: str = ""
 
 
 def _score_curation(
@@ -178,6 +184,7 @@ def _rank(
         score = (
             _score_curation(item, effective_weather, season, is_severe, feels_like_c)
             + p_adj
+            + transport_bonus(item, user)
             + rotation_adjustment(stat)
         )
         last_seen = str((stat or {}).get("last_seen_iso") or "")
@@ -242,20 +249,78 @@ def is_within_user_budget(curation: YoloCuration, user: YoloUserProfile) -> bool
     return curation.total_budget_krw <= cap
 
 
+# Transport inference keywords (curations carry no structured transport field).
+TRANSPORT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "PUBLIC": ("대중교통", "지하철", "버스", "KTX", "기차", "열차", "따릉이", "역세권"),
+    "CAR": ("자차", "드라이브", "렌터카", "주차"),
+}
+WEATHER_BUDGET_EMPTY_REASON = (
+    "악천후로 실내 대안만 추천할 수 있는데, 설정한 1인 예산 상한({cap}) 안에 맞는 실내 코스가 없어요. "
+    "⚙️ 설정·더보기에서 예산 상한을 넓혀 보세요."
+)
+WEATHER_TRANSPORT_EMPTY_REASON = (
+    "악천후로 실내 대안만 추천할 수 있는데, 선택한 이동수단({mode})으로 갈 수 있는 실내 코스가 없어요. "
+    "⚙️ 설정·더보기에서 이동수단을 '전체'로 바꿔 보세요."
+)
+
+
+def curation_transport_tags(curation: YoloCuration) -> frozenset[str]:
+    """PUBLIC / CAR tags inferred from solo_tags, cost_or_duration and transport budget lines."""
+    texts = [*curation.solo_tags, curation.cost_or_duration]
+    texts += [b.item for b in curation.budget_breakdown if b.category == "transport"]
+    blob = " ".join(str(t) for t in texts if t)
+    return frozenset(mode for mode, words in TRANSPORT_KEYWORDS.items() if any(w in blob for w in words))
+
+
+TRANSPORT_BONUS_MAX = 4.0
+
+
+def is_transport_compatible(curation: YoloCuration, user: YoloUserProfile) -> bool:
+    """Hard gate, asymmetric on purpose:
+    - PUBLIC drops a curation ONLY when it is explicitly tagged CAR-only (needs a car).
+    - CAR / ALL never drop anything (a subway-reachable place is reachable by car as well).
+    HOME curations (no travel) and untagged curations are always kept."""
+    mode = normalize_transport_mode(getattr(user, "transport_mode", "ALL"))
+    if mode != "PUBLIC" or curation.setting == SettingType.HOME:
+        return True
+    tags = curation_transport_tags(curation)
+    return not tags or "PUBLIC" in tags
+
+
+def transport_bonus(curation: YoloCuration, user: Optional[YoloUserProfile]) -> float:
+    """Bounded soft preference (+4.0): a CAR user's drive-friendly (CAR-tagged) curations rank first."""
+    if user is None or normalize_transport_mode(getattr(user, "transport_mode", "ALL")) != "CAR":
+        return 0.0
+    if curation.setting == SettingType.HOME:
+        return 0.0
+    return TRANSPORT_BONUS_MAX if "CAR" in curation_transport_tags(curation) else 0.0
+
+
+def _budget_label(cap: Optional[int]) -> str:
+    if cap is None:
+        return "제한없음"
+    return "무료" if cap == 0 else f"{cap // 10_000}만원 이하" if cap % 10_000 == 0 else f"{cap:,}원 이하"
+
+
 def match_curations(
     user: YoloUserProfile,
     curations: Sequence[YoloCuration],
     snapshot: Optional[WeatherSnapshot] = None,
     target_season: Optional[Season] = None,
     ref_date: Optional[date] = None,
-    limit: int = 3,
+    limit: Optional[int] = None,
     time_slot: Optional[TimeSlot] = None,
     user_stats: Optional[UserStats] = None,
 ) -> MatchResult:
     """Matches up to `limit` solo curations for the user's archetype, season, weather and time slot.
 
+    `limit` defaults to the user's `weekly_limit` (clamped 1..3; legacy users = 3). The user's
+    `transport_mode` drops only curations explicitly tagged with other transport modes.
+
     `time_slot` defaults to `user.preferred_time_slot`; `user_stats` is the output of
     `YoloDatabase.get_user_curation_stats()` (rotation penalties/bonus)."""
+    if limit is None:
+        limit = clamp_weekly_limit(getattr(user, "weekly_limit", 3))
     season = target_season or get_kst_season(ref_date)
     is_severe, eff_weather, reason = evaluate_weather_gate(snapshot)
     slot = TimeSlot(time_slot) if time_slot is not None else TimeSlot(user.preferred_time_slot)
@@ -267,6 +332,7 @@ def match_curations(
         fallback_applied: bool = False,
         blocked: bool = False,
         relaxed: bool = False,
+        empty_reason: str = "",
     ) -> MatchResult:
         return MatchResult(
             items=items,
@@ -279,6 +345,7 @@ def match_curations(
             time_slot=slot,
             time_slot_relaxed=relaxed,
             feels_like_c=feels,
+            empty_reason=empty_reason,
         )
 
     if user.profile_state != ProfileState.ACTIVE or user.archetype is None:
@@ -293,6 +360,9 @@ def match_curations(
     # operating date window and feels-like temperature range. These hard gates are applied BEFORE
     # the weather gate / TimeSlot relaxation and are never relaxed.
     pool: list[YoloCuration] = []
+    # Indoor items that passed every hard gate EXCEPT the budget / transport preference gates;
+    # used only to explain an empty severe-weather result (never shown).
+    pref_dropped_indoor: dict[str, list[YoloCuration]] = {"budget": [], "transport": []}
     for c in curations:
         if not c.is_active or not c.solo_tags:
             continue
@@ -305,6 +375,12 @@ def match_curations(
         if not is_temp_in_range(c, feels):
             continue
         if not is_within_user_budget(c, user):
+            if c.activity_mode == ActivityMode.INDOOR:
+                pref_dropped_indoor["budget"].append(c)
+            continue
+        if not is_transport_compatible(c, user):
+            if c.activity_mode == ActivityMode.INDOOR:
+                pref_dropped_indoor["transport"].append(c)
             continue
         pool.append(c)
 
@@ -332,7 +408,16 @@ def match_curations(
     items, relaxed = _select_with_time_slot(
         gated, slot, limit, eff_weather, season, is_severe, user_stats, user=user, feels_like_c=feels
     )
-    return result(items, fallback_applied=fallback_applied, relaxed=relaxed)
+    empty_reason = ""
+    if is_severe and not items:
+        # Explain instead of a silent empty card when the user's own budget / transport preference
+        # removed every indoor alternative (the weather gate itself is never relaxed).
+        if pref_dropped_indoor["budget"]:
+            empty_reason = WEATHER_BUDGET_EMPTY_REASON.format(cap=_budget_label(user.max_budget_krw))
+        elif pref_dropped_indoor["transport"]:
+            mode = normalize_transport_mode(user.transport_mode)
+            empty_reason = WEATHER_TRANSPORT_EMPTY_REASON.format(mode=TRANSPORT_MODE_LABELS[mode])
+    return result(items, fallback_applied=fallback_applied, relaxed=relaxed, empty_reason=empty_reason)
 
 
 # Phase C public planner exports are kept here as compatibility shims for

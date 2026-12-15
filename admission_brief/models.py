@@ -349,6 +349,50 @@ def normalize_admission_track(value: Any) -> str:
     return code if code in ADMISSION_TRACKS else "ALL"
 
 
+# Subject / major track (계열). Like ADMISSION_TRACKS it lives inside children_json
+# (no schema change) and "ALL" keeps every event.
+SUBJECT_TRACKS = ("ALL", "HUMANITIES", "SCIENCE", "ARTS")
+SUBJECT_TRACK_LABELS = {
+    "ALL": "전체",
+    "HUMANITIES": "인문",
+    "SCIENCE": "자연",
+    "ARTS": "예체능",
+}
+SUBJECT_TRACK_KEYWORDS = {
+    "HUMANITIES": ("인문계", "인문계열", "인문사회", "문과", "사회계열", "어문계열", "상경계열"),
+    "SCIENCE": ("자연계", "자연계열", "이과", "이공계", "공학계열", "공대", "의대", "의예", "약대",
+                "치대", "한의대", "수의대", "메디컬"),
+    "ARTS": ("예체능", "예술계", "미술", "음악", "체육계", "실기", "무용", "연극영화"),
+}
+
+
+def normalize_subject_track(value: Any) -> str:
+    code = str(value or "ALL").strip().upper()
+    return code if code in SUBJECT_TRACKS else "ALL"
+
+
+def subject_track_matches(track: Any, *texts: Any) -> bool:
+    """True unless the text is explicitly tagged with other 계열 only (untagged events are kept)."""
+    code = normalize_subject_track(track)
+    if code == "ALL":
+        return True
+    blob = " ".join(str(t) for t in texts if t)
+    tagged = {k for k, words in SUBJECT_TRACK_KEYWORDS.items() if any(w in blob for w in words)}
+    return not tagged or code in tagged
+
+
+def child_filter_summary(child: Any) -> str:
+    """'수시·학생부 · 자연계열' for the non-ALL track/계열 filters of a child ('' when both are ALL)."""
+    parts: list[str] = []
+    track = normalize_admission_track(getattr(child, "track_focus", "ALL"))
+    if track != "ALL":
+        parts.append(ADMISSION_TRACK_LABELS[track])
+    subject = normalize_subject_track(getattr(child, "subject_track", "ALL"))
+    if subject != "ALL":
+        parts.append(f"{SUBJECT_TRACK_LABELS[subject]}계열")
+    return " · ".join(parts)
+
+
 def admission_track_matches(track: Any, *texts: Any) -> bool:
     """True unless the text is explicitly tagged with other tracks only.
 
@@ -375,10 +419,12 @@ class ChildProfile:
     grade_mode: GradeMode = GradeMode.MANUAL
     last_promoted_academic_year: Optional[int] = None
     track_focus: str = "ALL"
+    subject_track: str = "ALL"
     _extended: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         self.track_focus = normalize_admission_track(self.track_focus)
+        self.subject_track = normalize_subject_track(self.subject_track)
         self._extended = (
             self.education_stage is not None or self.grade_level is not None
             or self.school_entry_year is not None or self.grade_mode != GradeMode.MANUAL
@@ -428,6 +474,8 @@ class ChildProfile:
             })
         if self.track_focus != "ALL":
             data["track_focus"] = self.track_focus
+        if self.subject_track != "ALL":
+            data["subject_track"] = self.subject_track
         return data
 
     @classmethod
@@ -469,6 +517,7 @@ class ChildProfile:
             education_stage=stage, grade_level=level, school_entry_year=entry_year,
             grade_mode=mode, last_promoted_academic_year=promoted,
             track_focus=normalize_admission_track(data.get("track_focus")),
+            subject_track=normalize_subject_track(data.get("subject_track")),
         )
         result._extended = any(key in data for key in (
             "education_stage", "grade_level", "school_entry_year", "grade_mode", "last_promoted_academic_year"

@@ -118,6 +118,8 @@ WATCH_NUDGE_MIN_AGE_DAYS = 7
 _WATCH_NUDGE_COLUMNS: tuple[tuple[str, str], ...] = (("nudge_muted", "INTEGER NOT NULL DEFAULT 0"),)
 # Per-watch pause: stays `is_active = 1` (visible, counts toward the cap) but is skipped by delivery.
 _WATCH_PAUSE_COLUMNS: tuple[tuple[str, str], ...] = (("is_paused", "INTEGER NOT NULL DEFAULT 0"),)
+# Flight-type preference: 0 == 무관 (경유 포함 허용, legacy default) / 1 == 직항만.
+_WATCH_DIRECT_COLUMNS: tuple[tuple[str, str], ...] = (("direct_only", "INTEGER NOT NULL DEFAULT 0"),)
 # Pre-upgrade rows were 6-month weekend-only watches: backfilled once so they keep that exact scope.
 LEGACY_WATCH_BACKFILL = {"horizon_months": 6, "weekday_option": "WEEKEND"}
 _WATCH_V2_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -807,6 +809,8 @@ class TravelBriefDatabase:
         added_watch += _add_missing_columns(conn, "travel_price_watches", _WATCH_NUDGE_COLUMNS)
         # Per-watch pause: default 0 (not paused) for every existing row.
         added_watch += _add_missing_columns(conn, "travel_price_watches", _WATCH_PAUSE_COLUMNS)
+        # Direct-flight preference: default 0 (무관) for every existing row (scope never narrows on upgrade).
+        added_watch += _add_missing_columns(conn, "travel_price_watches", _WATCH_DIRECT_COLUMNS)
         added_delivery = _add_missing_columns(conn, "travel_watch_deliveries", _DELIVERY_V2_COLUMNS)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_travel_watch_deliveries_kind "
@@ -1214,8 +1218,10 @@ class TravelBriefDatabase:
         dep_time_to_min: Any = UNSET,
         ret_arr_from_min: Any = UNSET,
         ret_arr_to_min: Any = UNSET,
+        direct_only: Optional[bool] = None,
     ) -> dict[str, Any]:
         """Creates/updates/re-activates the `(chat_id, dest_code)` watch atomically.
+        `direct_only` (직항만) follows the V2 rule: `None` keeps the stored flag (0 == 무관 for new rows).
         Time windows (`dep_time_*` / `ret_arr_*`, minutes 0..1439) are set per pair: `UNSET` (omitted) keeps the
         stored pair, `None` clears it to NULL (no filter). A pair must be both-None or both-int with from != to.
         `day_pattern` / `include_peak` default to ANY / 1 for new watches and keep existing toggles otherwise.
@@ -1322,6 +1328,8 @@ class TravelBriefDatabase:
                 v2_sets["weekday_option"] = wopt
             if notify is not None:
                 v2_sets["notify_mode"] = notify
+            if direct_only is not None:
+                v2_sets["direct_only"] = 1 if direct_only else 0
             schedule_changed = row is not None and "fixed_dep_date" in v2_sets and (
                 cur_mode != row["watch_mode"] or dep != row["fixed_dep_date"] or ret != row["fixed_ret_date"]
             )

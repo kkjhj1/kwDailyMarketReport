@@ -3510,3 +3510,75 @@ def test_watch_setup_card_flags_weekday_inclusive_default(handler, mem_db):
     draft.weekday_option, draft.horizon_months = "WEEKDAY", 6
     text, _ = handler.build_watch_setup_card("c1", "u1", "FUK")
     assert "앞으로 6개월 · 평일(월~목·화~금)" in text and "평일 출발 특가도 알려드려요" in text
+
+
+# ----------------------------------------------------------------------
+# Direct-flight preference (`direct_only`): additive column, draft toggle, settings summary
+# ----------------------------------------------------------------------
+def test_direct_only_migration_on_legacy_db_defaults_to_any(tmp_path):
+    path = tmp_path / "legacy_direct.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.execute(LEGACY_WATCH_DDL)
+    conn.execute(LEGACY_DELIVERY_DDL)
+    conn.execute("""INSERT INTO travel_price_watches (chat_id, dest_code, target_price_krw, created_at, updated_at)
+                    VALUES ('c1', 'FUK', 250000, '2026-11-01 00:00:00', '2026-11-01 00:00:00')""")
+    conn.commit()
+    conn.close()
+    db = TravelBriefDatabase(db_path=str(path))
+    try:
+        assert db.get_travel_watch("c1", "FUK")["direct_only"] == 0  # legacy row == 무관
+        probe = TravelBriefDatabase(db_path=str(path))._open_file_conn()
+        try:  # idempotent second migration
+            assert TravelBriefDatabase._migrate_travel_watch_schema(probe)["travel_price_watches"] == []
+        finally:
+            probe.close()
+    finally:
+        db.close()
+
+
+def test_direct_only_upsert_none_keeps_stored_flag(mem_db):
+    w = mem_db.upsert_travel_watch("c1", "FUK", 250_000)
+    assert w["direct_only"] == 0
+    w = mem_db.upsert_travel_watch("c1", "FUK", 250_000, direct_only=True)
+    assert w["direct_only"] == 1
+    w = mem_db.upsert_travel_watch("c1", "FUK", 240_000)  # legacy caller: flag untouched
+    assert w["direct_only"] == 1
+    w = mem_db.upsert_travel_watch("c1", "FUK", 240_000, direct_only=False)
+    assert w["direct_only"] == 0
+
+
+def test_direct_only_toggle_in_setup_card_saves_and_reseeds(handler, mem_db):
+    handler._remember_watch_card("c1", 900)
+    _cb(handler, "trv:w:s:FUK", mid=900)
+    text = handler.edits[-1][1]
+    assert "✈️ 항공편: 무관(경유 포함)" in text  # always summarised, even collapsed
+    assert "주말+평일 전체" in text  # weekday option stays visible
+    cbs = set(all_callbacks(handler.edits[-1][2]))
+    assert "trv:w:dt:FUK:Y" not in cbs  # advanced panel collapsed by default
+    _cb(handler, "trv:w:a:FUK", mid=900)
+    cbs = set(all_callbacks(handler.edits[-1][2]))
+    assert {"trv:w:dt:FUK:Y", "trv:w:dt:FUK:A"} <= cbs
+    assert all(len(cb.encode("utf-8")) <= 64 for cb in cbs)
+    _cb(handler, "trv:w:dt:FUK:Y", mid=900)
+    assert "✈️ 항공편: 직항만" in handler.edits[-1][1]
+    assert mem_db.get_travel_watch("c1", "FUK") is None  # draft-only until an explicit save
+    _cb(handler, "trv:w:k:FUK:1", mid=900)
+    watch = mem_db.get_travel_watch("c1", "FUK")
+    assert watch["direct_only"] == 1
+    assert "직항만" in handler._watch_options_line(watch)
+    assert any("✈️ 항공편: 직항만" in ln for ln in handler._watch_schedule_lines(watch))
+    # Re-opening (reset) seeds the draft from the stored row and auto-expands the advanced panel.
+    _cb(handler, "trv:w:e:FUK", mid=900)
+    assert "trv:w:dt:FUK:A" in set(all_callbacks(handler.edits[-1][2]))
+    assert "✅ ✈️ 직항만" in [b["text"] for row in handler.edits[-1][2]["inline_keyboard"] for b in row]
+    _cb(handler, "trv:w:dt:FUK:A", mid=900)
+    _cb(handler, "trv:w:k:FUK:1", mid=900)
+    assert mem_db.get_travel_watch("c1", "FUK")["direct_only"] == 0
+
+
+def test_direct_only_rejects_unknown_arg(handler, mem_db):
+    for bad in ("trv:w:dt:FUK:Z", "trv:w:dt:FUK"):
+        _cb(handler, bad, mid=900)
+        assert "지원하지 않는" in handler.tg.answer_callback.call_args[1]["text"]
+    assert mem_db.get_travel_watch("c1", "FUK") is None
+    _assert_callbacks_fit(handler)

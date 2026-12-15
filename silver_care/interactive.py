@@ -5,7 +5,7 @@ Flow: 메인 메뉴 ➔ [1-클릭] 연령대 (만 65세 이상 / 만 60~64세) �
          ➔ 대리신청 키트 / 통화 대본 / 안심 카톡 / 진행 상태
          ➔ [✖ 해당없음 · 다시 안 보기] 영구 제외 (SC:exc) → 다음 미션
          ➔ [📍 우리 지역 공고도 받기] 시·도(SC:lset) → 생월(SC:bmth) → 출생연도(SC:byr) → 지자체 공고·연령 알림
-         ➔ [🔎 생활·소득 조건 보완] (지역 승격 후 · 미보완 시) 생활 형태(SC:uliv) → 소득·수급(SC:uinc) → 미션
+         ➔ [🔎 생활·소득 조건 보완] (1-클릭 카드·지역 승격 후 모두 · 미보완 시) 생활 형태(SC:uliv) → 소득·수급(SC:uinc) → 미션
       ➔ [📚 전체 혜택 목록] 후보 리스트 ➔ 혜택 상세 ➔ 통화 대본 / 카톡 전송문 / 찜하기
 
 [TG-04] callback_data = 'SC:<action>[:<args>]' (ASCII, <= 64 bytes). answerCallbackQuery is always
@@ -62,6 +62,7 @@ from silver_care.models import (
     LivingType,
     MissionStatus,
     ParentProfile,
+    ReliabilityGrade,
     age_band_birth_year,
     age_band_of,
     normalize_sido_code,
@@ -189,6 +190,18 @@ def build_list_keyboard(parent: ParentProfile, matches: list, page: int) -> dict
 EXCLUDE_LABEL = "✖ 해당없음 · 다시 안 보기"
 LOCAL_UPGRADE_LABEL = "📍 우리 지역 공고도 받기"
 REFINE_LABEL = "🔎 생활·소득 조건 보완"
+
+
+def format_grade_split(matches: list, refine: bool = False) -> str:
+    """미션 카드 하단 요약: 확실(A) vs 확인 필요(B/C) 건수 — UNKNOWN 매칭을 확정으로 오해하지 않게 분리 표기.
+    refine=True 이고 확인 필요 건이 있으면 [🔎 생활·소득 조건 보완] 안내 1줄을 덧붙인다."""
+    sure = sum(1 for m in matches if m.grade == ReliabilityGrade.GRADE_A)
+    check = len(matches) - sure
+    line = (f"{ReliabilityGrade.GRADE_A.badge} 확실(A) <b>{sure}</b>"
+            f" · {ReliabilityGrade.GRADE_B.badge}{ReliabilityGrade.GRADE_C.badge} 확인 필요(B/C) <b>{check}</b>")
+    if refine and check:
+        line += f"\n👉 <b>[{REFINE_LABEL}]</b>로 '확인 필요'를 줄일 수 있어요."
+    return line
 
 
 def build_detail_keyboard(
@@ -764,9 +777,9 @@ class SilverCareInteractiveBot:
     # ---------- 🔎 생활·소득 조건 보완 (1-클릭 승격 프로필) ----------
     @staticmethod
     def _needs_refine(parent: ParentProfile) -> bool:
-        """지역 승격한 1-클릭 프로필 중 소득·수급이 아직 '모름'인 경우에만 보완 버튼을 노출한다."""
-        return (parent.is_alias_less and not parent.is_age_only
-                and parent.is_pension_receiver == -1 and parent.is_low_income == -1)
+        """1-클릭 프로필(지역 승격 전·후 모두) 중 소득·수급이 아직 '모름'인 경우에만 보완 버튼을 노출한다.
+        순수 1-클릭 카드에서도 2탭(생활 → 소득)으로 바로 '확인 필요'를 줄일 수 있게 한다."""
+        return parent.is_alias_less and parent.is_pension_receiver == -1 and parent.is_low_income == -1
 
     def _refine_living(self, chat_id: int, mid: Optional[int], pid: int, code: str) -> None:
         """SC:uliv:<pid> → 생활 형태 질문 / SC:uliv:<pid>:<ALONE|WITH_FAMILY|SKIP> → 저장 후 소득 질문."""
@@ -851,10 +864,12 @@ class SilverCareInteractiveBot:
         text = format_single_mission_card(
             parent, match, mission, index + 1, len(missions), len(matches), self.ref_year, status_notice
         )
+        refine = self._needs_refine(parent)
+        text += "\n" + format_grade_split(matches, refine=refine)
         self._safe_edit_or_send(
             chat_id, mid, text,
             build_mission_keyboard(pid, match.benefit.id, index, len(missions), age_only=parent.is_age_only,
-                                   refine=self._needs_refine(parent)),
+                                   refine=refine),
         )
 
     def _show_mission_status(self, chat_id: int, mid: Optional[int], pid: int, bid: int) -> None:

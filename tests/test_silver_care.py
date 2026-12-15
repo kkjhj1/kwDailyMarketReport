@@ -1513,12 +1513,14 @@ class TestRefineLivingIncomeFlow:
         _tap(bot, cb("bmth", pid, 0))
         return ch, bot, pid
 
-    def test_refine_button_only_after_region_upgrade(self, db):
+    def test_refine_button_on_plain_card_and_after_region_upgrade(self, db):
         ch = FakeChannel()
         bot = SilverCareInteractiveBot(ch, db, ref_year=YEAR)
         _tap(bot, cb("age", 65))
         pid = db.list_parents(7)[0].id
-        assert cb("uliv", pid) not in _all_callbacks(ch.calls[-1][3])  # 순수 1-클릭 카드는 그대로
+        # 90+ R1: 순수 1-클릭 카드에서도 미보완이면 바로 노출 (2탭으로 UNKNOWN 해소)
+        assert cb("uliv", pid) in _all_callbacks(ch.calls[-1][3])
+        assert cb("loc", pid) in _all_callbacks(ch.calls[-1][3])  # 지역 승격 버튼은 그대로 유지
         _tap(bot, cb("lset", pid, "11"))
         _tap(bot, cb("bmth", pid, 0))
         assert cb("uliv", pid) in _all_callbacks(ch.calls[-1][3])
@@ -1593,3 +1595,44 @@ class TestRefineLivingIncomeFlow:
             for data in _all_callbacks(mk):
                 assert len(data.encode("utf-8")) <= MAX_CALLBACK_BYTES and data.isascii()
             assert all(len(row) <= 2 for row in mk["inline_keyboard"])
+
+    def test_plain_card_refine_two_taps_keeps_age_only_profile(self, db):
+        ch = FakeChannel()
+        bot = SilverCareInteractiveBot(ch, db, ref_year=YEAR)
+        _tap(bot, cb("age", 65))
+        pid = db.list_parents(7)[0].id
+        _tap(bot, cb("uliv", pid, "ALONE"))
+        assert "(2/2)" in ch.calls[-1][2]
+        _tap(bot, cb("uinc", pid, "PENSION"))
+        p = db.get_parent(pid, 7)
+        assert p.is_age_only and (p.living_type, p.is_pension_receiver) == ("ALONE", 1)
+        text, kb = ch.calls[-1][2], ch.calls[-1][3]
+        assert "1순위 복지" in text
+        assert cb("uliv", pid) not in _all_callbacks(kb)        # 보완 완료 → 버튼 숨김
+        assert cb("loc", pid) in _all_callbacks(kb)             # 지역 승격은 여전히 가능
+
+
+class TestGradeSplit:
+    def test_format_grade_split_counts_a_vs_bc(self):
+        from silver_care.interactive import REFINE_LABEL, format_grade_split
+        parent = _parent()
+        matches = match_benefits(SEED_BENEFITS, parent, YEAR)
+        sure = sum(1 for m in matches if m.grade == ReliabilityGrade.GRADE_A)
+        check = len(matches) - sure
+        assert check > 0  # UNKNOWN 소득·수급 → 확인 필요 매칭 존재
+        line = format_grade_split(matches)
+        assert line == f"🟢 확실(A) <b>{sure}</b> · 🟡🔵 확인 필요(B/C) <b>{check}</b>"
+        assert REFINE_LABEL in format_grade_split(matches, refine=True)
+        sure_only = [m for m in matches if m.grade == ReliabilityGrade.GRADE_A]
+        assert REFINE_LABEL not in format_grade_split(sure_only, refine=True)  # 확인 필요 0건 → 안내 없음
+        assert format_grade_split([]) == "🟢 확실(A) <b>0</b> · 🟡🔵 확인 필요(B/C) <b>0</b>"
+
+    def test_mission_card_shows_grade_split_within_limits(self, db):
+        ch = FakeChannel()
+        bot = SilverCareInteractiveBot(ch, db, ref_year=YEAR)
+        _tap(bot, cb("age", 65))
+        text = ch.calls[-1][2]
+        assert "확실(A)" in text and "확인 필요(B/C)" in text
+        assert "생활·소득 조건 보완" in text  # 미보완 1-클릭 → 보완 안내 문구
+        html_len, visible_len = measure_message(text)
+        assert html_len <= TG_MAX_HTML_LEN and visible_len <= TG_MAX_VISIBLE_LEN

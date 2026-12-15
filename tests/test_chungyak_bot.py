@@ -4152,5 +4152,61 @@ class DisplayCapOverflowTests(_ServiceBase):
         self.assertNotIn("더 있음", sends(self.channel)[1]["text"])
 
 
+class CustomMatchRationaleTests(_ServiceBase):
+    """90+ R1: CUSTOM_MATCH header carries an applied-filter summary + 전국 nudge; settings shows region CTA."""
+
+    def test_rationale_helper_lines(self):
+        p = eligible_profile(preferred_regions=["서울", "경기"], desired_area_m2=Decimal("84"))
+        lines = ib.custom_match_rationale_lines(p, [])
+        self.assertEqual(lines, ["🧭 적용 조건: 지역 서울·경기 · 예산 6억↓ · 면적 84㎡ · 확인필요 포함"])
+        unk = type("R", (), {"status": EligibilityStatus.PARTIAL_UNKNOWN})()
+        ok = type("R", (), {"status": EligibilityStatus.ELIGIBLE})()
+        lines = ib.custom_match_rationale_lines(p, [unk, ok, unk, None])
+        self.assertIn("🟡 확인필요 <b>2</b>건", lines[1])
+        self.assertNotIn(ib.NATIONWIDE_HINT, "\n".join(lines))
+        # 전국 + 확인필요 포함 -> 지역 설정 유도 / 자격확정만이면 유도 없음
+        nationwide = ib.custom_match_rationale_lines(eligible_profile(), [])
+        self.assertTrue(nationwide[0].startswith("🧭 적용 조건: 지역 전국"))
+        self.assertEqual(nationwide[-1], ib.NATIONWIDE_HINT)
+        strict = ib.custom_match_rationale_lines(eligible_profile(confirmed_only=True), [])
+        self.assertIn("자격확정만", strict[0])
+        self.assertNotIn(ib.NATIONWIDE_HINT, "\n".join(strict))
+        self.assertEqual(ib.custom_match_rationale_lines(None, []), [])
+
+    def test_custom_alert_header_includes_rationale_and_nationwide_hint(self):
+        self.service().run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 25, 14, 0))
+        msgs = sends(self.channel)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("🧭 적용 조건: 지역 전국 · 예산 6억↓ · 확인필요 포함", msgs[0]["text"])
+        self.assertIn(ib.NATIONWIDE_HINT, msgs[0]["text"])
+        self.assertTrue(within_limits(msgs[0]["text"]))
+
+    def test_custom_alert_header_with_regions_has_no_nationwide_hint(self):
+        self.db.update_profile("c1", preferred_regions=["경기"])
+        self.service().run_tick(TriggerContext.CRON_TICK, now=kst(2026, 11, 25, 14, 0))
+        text = sends(self.channel)[0]["text"]
+        self.assertIn("🧭 적용 조건: 지역 경기", text)
+        self.assertNotIn(ib.NATIONWIDE_HINT, text)
+
+    def test_settings_shows_region_cta_only_for_nationwide_alerts_on(self):
+        bot = ChungyakInteractiveBot(db=self.db, channel=self.channel, include_samples=True,
+                                     today_provider=lambda: date(2026, 11, 24))
+
+        def datas(kb):
+            return [b["callback_data"] for row in kb["inline_keyboard"] for b in row if "callback_data" in b]
+
+        text, kb = bot.render_settings(self.db.get_profile("c1"))
+        self.assertIn(ib.NATIONWIDE_HINT, text)
+        self.assertIn("cy:ask:rg", datas(kb))
+        self.assertTrue(all(callback_ok(d) and len(d.encode()) <= 64 for d in datas(kb)))
+        for fields in ({"preferred_regions": ["서울"]}, {"confirmed_only": True}, {"custom_alert_enabled": False}):
+            with self.subTest(fields=fields):
+                prof = self.db.update_profile("c1", **fields)
+                text, kb = bot.render_settings(prof)
+                self.assertNotIn(ib.NATIONWIDE_HINT, text)
+                self.assertNotIn("cy:ask:rg", datas(kb))
+                self.db.update_profile("c1", preferred_regions=None, confirmed_only=False, custom_alert_enabled=True)
+
+
 if __name__ == "__main__":
     unittest.main()

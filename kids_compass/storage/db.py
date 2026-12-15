@@ -35,6 +35,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DONE_STATES = ("SENT", "UNKNOWN", "BLOCKED")
 
 WEEKEND_MODES = ("TOGETHER", "PRIMARY")
+# 체험 선호 (주말추천·D-Day 우선순위): ALL = 필터 없음(기본) / INDOOR / OUTDOOR / FREE
+EXP_PREFS = ("ALL", "INDOOR", "OUTDOOR", "FREE")
 SUBJECT_KINDS = ("CHILD", "PREGNANCY")
 SENT_ENTITY_TYPES = ("BOOKING", "EXPERIENCE", "MILESTONE")
 SENT_STATUSES = ("IN_FLIGHT", "SENT", "UNKNOWN", "FAILED", "BLOCKED")
@@ -50,11 +52,12 @@ When = Union[datetime, date, str]
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS kids_user_profiles (
     telegram_user_id TEXT PRIMARY KEY,
-    default_region TEXT NOT NULL DEFAULT '서울',
+    default_region TEXT NOT NULL DEFAULT '',
     alert_weekend_brief INTEGER NOT NULL DEFAULT 1,
     alert_dday_reserve INTEGER NOT NULL DEFAULT 1,
     alert_health_dday INTEGER NOT NULL DEFAULT 1,
     alert_weekend_mode TEXT NOT NULL DEFAULT 'TOGETHER',
+    exp_pref TEXT NOT NULL DEFAULT 'ALL',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -571,6 +574,8 @@ class KidsCompassDatabase:
             self.conn.execute(
                 "ALTER TABLE kids_user_profiles ADD COLUMN alert_weekend_mode TEXT NOT NULL DEFAULT 'TOGETHER'"
             )
+        if "exp_pref" not in profile_cols:  # existing rows -> 'ALL' (no behaviour change)
+            self.conn.execute("ALTER TABLE kids_user_profiles ADD COLUMN exp_pref TEXT NOT NULL DEFAULT 'ALL'")
         weight = self._columns("kids_children").get("weight_kg")
         if weight is not None and int(weight[3]) == 1:  # legacy `weight_kg REAL NOT NULL`
             self._rebuild_children_nullable_weight()
@@ -766,6 +771,9 @@ class KidsCompassDatabase:
 
     # ── user profiles ─────────────────────────────────────────
     def ensure_user(self, telegram_user_id: int | str, default_region: str = "서울") -> None:
+        """INSERT OR IGNORE (never overwrites). The '서울' parameter default is kept for API/back-compat
+        (db-level helpers & legacy callers); interactive `/start` passes NEW_USER_REGION="" so new chat users
+        start unset. The schema column default is '' (raw inserts never get a silent 서울)."""
         self.conn.execute(
             "INSERT OR IGNORE INTO kids_user_profiles (telegram_user_id, default_region) VALUES (?, ?)",
             (str(telegram_user_id), default_region),
@@ -794,6 +802,17 @@ class KidsCompassDatabase:
         self.conn.execute(
             "UPDATE kids_user_profiles SET default_region = ?, updated_at = ? WHERE telegram_user_id = ?",
             (region, _now(), str(telegram_user_id)),
+        )
+        self.conn.commit()
+
+    def set_exp_pref(self, telegram_user_id: int | str, pref: str) -> None:
+        """체험 선호 저장 (EXP_PREFS). Unknown values raise; creating the row never assigns a silent 서울."""
+        if pref not in EXP_PREFS:
+            raise ValueError(f"invalid exp pref: {pref!r}")
+        self.ensure_user(telegram_user_id, default_region="")
+        self.conn.execute(
+            "UPDATE kids_user_profiles SET exp_pref = ?, updated_at = ? WHERE telegram_user_id = ?",
+            (pref, _now(), str(telegram_user_id)),
         )
         self.conn.commit()
 

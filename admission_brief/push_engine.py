@@ -23,6 +23,8 @@ from admission_brief.models import (
     TargetGrade,
     TargetRegion,
     admission_track_matches,
+    child_filter_summary,
+    subject_track_matches,
 )
 from admission_brief.storage.db import AdmissionDatabase
 
@@ -341,11 +343,27 @@ def _event_matches_child(event: AdmissionEvent, child: ChildProfile) -> bool:
         getattr(child, "track_focus", "ALL"), event.title, event.organizer, *(event.summary_3lines or ())
     ):
         return False
+    # Subject track (계열): same rule — only events explicitly tagged with other 계열 are dropped.
+    if not subject_track_matches(
+        getattr(child, "subject_track", "ALL"), event.title, event.organizer, *(event.summary_3lines or ())
+    ):
+        return False
     if child.region == TargetRegion.ALL:
         return True
     if child.region == TargetRegion.ONLINE:
         return event.is_online_live or event.target_region == TargetRegion.ONLINE
     return event.is_online_live or event.target_region in {TargetRegion.ALL, child.region}
+
+
+def dday_filter_note(children: Iterable[ChildProfile]) -> str:
+    """'🎯 맞춤 필터: 정시·수능 · 자연계열' (per child when several) or '' when every filter is ALL."""
+    kids = list(children)
+    parts: list[str] = []
+    for child in kids:
+        summary = child_filter_summary(child)
+        if summary:
+            parts.append(f"{child.alias} {summary}" if len(kids) > 1 else summary)
+    return f"🎯 맞춤 필터: {' / '.join(parts)}" if parts else ""
 
 
 def _policy_event_matches_child(event: AdmissionEvent, child: ChildProfile) -> bool:
@@ -419,6 +437,10 @@ def build_event_dday_pushes(db: AdmissionDatabase, now_kst: datetime) -> list[Pe
         stream = dday_stream(next(iter(offsets))) if len(offsets) == 1 else "dday"
         matched_events = [event for event, _ in matched]
         briefing = _briefing_from_events(briefing_id, matched_events, now, stream="dday")
+        note = dday_filter_note(children)
+        if note:
+            # Note first: renderers clip so_what (240 chars), the filter context must survive the clip.
+            briefing.so_what = f"{note}\n{briefing.so_what}" if briefing.so_what else note
         pushes.append(PersonalizedPush(
             chat_id=str(profile.chat_id), briefing=briefing,
             item_ids=tuple(event.event_id for event in matched_events), item_kind="EVENT", stream=stream,

@@ -37,6 +37,8 @@ from admission_brief.models import (
     ADMISSION_TRACK_LABELS,
     ADMISSION_TRACKS,
     CHILD_ALIASES,
+    SUBJECT_TRACK_LABELS,
+    SUBJECT_TRACKS,
     MAX_CHILDREN,
     AdmissionBriefing,
     AdmissionEvent,
@@ -48,6 +50,7 @@ from admission_brief.models import (
     ParentUserProfile,
     TargetGrade,
     TargetRegion,
+    child_filter_summary,
 )
 from admission_brief.push_engine import ACK_OWNERSHIP_STREAMS, build_ack_keyboard, is_ackable_id
 from admission_brief.storage.db import AdmissionDatabase
@@ -413,6 +416,9 @@ def format_child_line(child: ChildProfile, active: bool = False) -> str:
     mark = " ✅" if active else ""
     track = getattr(child, "track_focus", "ALL")
     track_txt = f" · {ADMISSION_TRACK_LABELS[track]}" if track in ADMISSION_TRACK_LABELS and track != "ALL" else ""
+    subject = getattr(child, "subject_track", "ALL")
+    if subject in SUBJECT_TRACK_LABELS and subject != "ALL":
+        track_txt += f" · {SUBJECT_TRACK_LABELS[subject]}계열"
     return f"• <b>{html.escape(child.alias)}</b>: {html.escape(grade_txt)} ({REGION_SHORT.get(child.region, '전국')}){html.escape(track_txt)}{mark}"
 
 
@@ -426,6 +432,14 @@ def next_admission_track(current: str) -> str:
         return ADMISSION_TRACKS[(ADMISSION_TRACKS.index(current) + 1) % len(ADMISSION_TRACKS)]
     except ValueError:
         return ADMISSION_TRACKS[1]
+
+
+def next_subject_track(current: str) -> str:
+    """ALL -> HUMANITIES -> SCIENCE -> ARTS -> ALL (unknown values restart at HUMANITIES)."""
+    try:
+        return SUBJECT_TRACKS[(SUBJECT_TRACKS.index(current) + 1) % len(SUBJECT_TRACKS)]
+    except ValueError:
+        return SUBJECT_TRACKS[1]
 
 
 def build_child_add_keyboard(slot: int) -> dict[str, Any]:
@@ -669,6 +683,8 @@ class AdmissionInteractiveBot:
         current_grade = active.grade.label if active else "미설정"
         current_region = active.region.label if active else "전국 전체"
         current_track = getattr(active, "track_focus", "ALL") if active else "ALL"
+        current_subject = getattr(active, "subject_track", "ALL") if active else "ALL"
+        filter_summary = child_filter_summary(active) if active else ""
         lines = [f"⚙️ <b>맞춤 알림 설정 현황</b>", ""]
         if notice:
             lines.extend([notice, ""])
@@ -681,6 +697,8 @@ class AdmissionInteractiveBot:
             f"• <b>자녀 학년:</b> {html.escape(current_grade)}",
             f"• <b>관심 지역:</b> {html.escape(current_region)}",
             f"• <b>입시 트랙:</b> {html.escape(ADMISSION_TRACK_LABELS.get(current_track, '전체'))}",
+            f"• <b>계열:</b> {html.escape(SUBJECT_TRACK_LABELS.get(current_subject, '전체'))}",
+            f"• <b>D-Day 필터:</b> {html.escape(filter_summary or '전체 (트랙·계열 무관)')}",
             f"• <b>주간 가이드:</b> {'켜짐' if profile is None or profile.weekly_guide_enabled else '꺼짐'}",
             f"• <b>행사 D-Day:</b> {'켜짐' if profile is None or profile.event_dday_enabled else '꺼짐'}",
             f"• <b>정책·긴급:</b> {'켜짐' if profile is None or profile.policy_breaking_enabled else '꺼짐'}",
@@ -698,6 +716,7 @@ class AdmissionInteractiveBot:
             ],
             [tg_btn("🚨 정책·긴급 알림 켜기/끄기", cb("adm:pref:policy"))],
             [tg_btn(f"🧭 입시 트랙: {TRACK_SHORT.get(current_track, '전체')} ▸ 변경", cb(f"adm:track:{next_admission_track(current_track)}"))],
+            [tg_btn(f"📚 계열: {SUBJECT_TRACK_LABELS.get(current_subject, '전체')} ▸ 변경", cb(f"adm:subj:{next_subject_track(current_subject)}"))],
         ]
         children = profile.children if profile else []
         if len(children) >= 2:
@@ -1131,6 +1150,11 @@ class AdmissionInteractiveBot:
                 if track in ADMISSION_TRACK_LABELS:
                     return f"✅ 입시 트랙: {ADMISSION_TRACK_LABELS[track]} 설정 완료!"
                 return "⚠️ 알 수 없는 선택입니다."
+            if data.startswith("adm:subj:"):
+                subject = data.split(":", 2)[2]
+                if subject in SUBJECT_TRACK_LABELS:
+                    return f"✅ 계열: {SUBJECT_TRACK_LABELS[subject]} 설정 완료!"
+                return "⚠️ 알 수 없는 선택입니다."
             if data.startswith("adm:ack:"):
                 return "✅ 확인했습니다."
         except (ValueError, IndexError):
@@ -1312,6 +1336,15 @@ class AdmissionInteractiveBot:
             track = data.split(":", 2)[2]
             if track in ADMISSION_TRACKS and self.db.update_active_child_track(chat_id, track):
                 notice = f"✅ 입시 트랙이 <b>{html.escape(ADMISSION_TRACK_LABELS[track])}</b>(으)로 변경되었습니다."
+            else:
+                notice = "⚠️ 설정을 찾을 수 없습니다."
+            self._cmd_settings(chat_id, message_id, notice=notice)
+
+        # 4-0c. Active child's subject track / 계열 (adm:subj:<ALL|HUMANITIES|SCIENCE|ARTS>)
+        elif data.startswith("adm:subj:"):
+            subject = data.split(":", 2)[2]
+            if subject in SUBJECT_TRACKS and self.db.update_active_child_subject_track(chat_id, subject):
+                notice = f"✅ 계열이 <b>{html.escape(SUBJECT_TRACK_LABELS[subject])}</b>(으)로 변경되었습니다."
             else:
                 notice = "⚠️ 설정을 찾을 수 없습니다."
             self._cmd_settings(chat_id, message_id, notice=notice)

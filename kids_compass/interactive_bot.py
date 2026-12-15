@@ -107,6 +107,7 @@ from kids_compass.home_play import (
 )
 from kids_compass.models import AgeGroup, ExperienceCategory, ExperienceItem, IngredientType, PushMessage, WeatherSnapshot
 from kids_compass.storage.db import (
+    EXP_PREFS,
     SENT_BLOCKING_STATES,
     KidsCompassDatabase,
     _platform_active_subscriber_ids,
@@ -561,6 +562,7 @@ def build_settings_keyboard(profile: dict, children: list, pregnancy=None) -> di
         [tg_btn(f"🎈 목 17시 주말추천 {wk}", cb("set", "w"))],
         [tg_btn(f"⏰ 월 9시 예약 D-Day {dd}", cb("set", "d"))],
         [tg_btn("👨‍👩‍👧 주말추천: 형제 함께" if together else "⭐ 주말추천: 대표 아이만", cb("set", "m"))],
+        [tg_btn(f"🎯 체험 선호: {EXP_PREF_LABELS[profile_exp_pref(profile)]}", cb("set", "e"))],
         [tg_btn(("✅ " if profile.get("default_region") == name else "") + name, cb("set", "r", code))
          for code, name in REGION_CODES.items()],
     ]
@@ -636,6 +638,33 @@ def _subjects(db: KidsCompassDatabase, uid: str, today: date, together: bool) ->
     if preg is not None:
         return [AgeGroup.PREGNANCY], f"{preg.nickname} 태교"
     return [AgeGroup.ALL], "전 연령"
+
+
+EXP_PREF_LABELS = {"ALL": "전체", "INDOOR": "실내", "OUTDOOR": "야외", "FREE": "무료"}
+
+
+def profile_exp_pref(profile: Optional[dict]) -> str:
+    """Stored 체험 선호, normalized: missing/legacy/unknown values -> 'ALL' (no filtering)."""
+    pref = str((profile or {}).get("exp_pref") or "ALL").strip().upper()
+    return pref if pref in EXP_PREFS else "ALL"
+
+
+def exp_matches_pref(exp: Optional[ExperienceItem], pref: str) -> bool:
+    """INDOOR/OUTDOOR use `is_indoor`; FREE needs an explicit 무료 fee (unknown fee is NOT treated as free)."""
+    if pref == "ALL":
+        return True
+    if exp is None:
+        return False
+    if pref == "INDOOR":
+        return bool(exp.is_indoor)
+    if pref == "OUTDOOR":
+        return not exp.is_indoor
+    if pref == "FREE":
+        fee_type = (exp.fee_type or "").strip()
+        if fee_type:
+            return fee_type == "무료"
+        return (exp.fee_detail or "").strip().startswith("무료")
+    return True
 
 
 def _push_targets(db: KidsCompassDatabase, kind: str) -> list[dict]:
@@ -897,10 +926,22 @@ def build_weekend_push_messages(db: KidsCompassDatabase, today: date, weather_fe
         together = (prof.get("alert_weekend_mode") or "TOGETHER") == "TOGETHER"
         ages, label = _subjects(db, uid, today, together)
         excluded = db.get_excluded_exp_ids(uid, today)
-        lists = [recommend_weekend_picks(db, age, region, weather_rain=indoor_only,
-                                         is_dispatch=(age == AgeGroup.PRESCHOOL), limit=PUSH_PICK_LIMIT,
-                                         allow_backfill=False, excluded_exp_ids=excluded) for age in ages]
-        picks = _round_robin(lists, PUSH_PICK_LIMIT)
+        pref = profile_exp_pref(prof)
+        if pref == "OUTDOOR" and indoor_only:
+            pref = "ALL"  # rain / unknown forecast: indoor safety wins over an outdoor preference
+
+        def _picks(skip: set[str]) -> list[ExperienceItem]:
+            lists = [recommend_weekend_picks(db, age, region, weather_rain=indoor_only,
+                                             is_dispatch=(age == AgeGroup.PRESCHOOL), limit=PUSH_PICK_LIMIT,
+                                             allow_backfill=False, excluded_exp_ids=skip) for age in ages]
+            return _round_robin(lists, PUSH_PICK_LIMIT)
+
+        picks: list[ExperienceItem] = []
+        if pref != "ALL":  # 선호 = soft filter: non-matching in-region items are skipped first
+            off_pref = {e.exp_id for e in db.list_experiences(region_sido=region) if not exp_matches_pref(e, pref)}
+            picks = _picks(excluded | off_pref)
+        if not picks:  # ALL, or nothing matched the preference -> legacy unfiltered picks
+            picks = _picks(excluded)
         if not picks:
             continue  # Silence: no in-region candidate
         if issue_tokens:
@@ -913,6 +954,14 @@ def build_weekend_push_messages(db: KidsCompassDatabase, today: date, weather_fe
                                stream=STREAM_WEEKEND, entity_type="EXPERIENCE",
                                entity_ids=[p.exp_id for p in picks], content_hash=_content_hash(text)))
     return out
+
+
+def _prefer_matches(matches: list, exp_cache: dict, pref: str) -> list:
+    """D-Day 체험 선호: preferred bookings first (stable), then the rest, capped at DDAY_PUSH_LIMIT.
+    'ALL' keeps the legacy order and cap exactly."""
+    if pref != "ALL":
+        matches = sorted(matches, key=lambda ev: 0 if exp_matches_pref(exp_cache.get(ev.exp_id), pref) else 1)
+    return matches[:DDAY_PUSH_LIMIT]
 
 
 def booking_entity_id(ev) -> str:
@@ -959,6 +1008,7 @@ def build_dday_push_messages(db: KidsCompassDatabase, now: datetime) -> list[Pus
         recent_weekly = db.list_sent_booking_ids_since(
             uid, STREAM_DDAY_OPEN, (now - timedelta(days=28)).strftime("%Y-%m-%d %H:%M:%S")
         )
+        pref = profile_exp_pref(prof)
         matches = []
         for ev in events:
             if ev.booking_id in muted:
@@ -973,8 +1023,9 @@ def build_dday_push_messages(db: KidsCompassDatabase, now: datetime) -> list[Pus
             if ev.booking_id in WEEKLY_BOOKING_IDS and ev.booking_id in recent_weekly:
                 continue
             matches.append(ev)
-            if len(matches) >= DDAY_PUSH_LIMIT:
+            if pref == "ALL" and len(matches) >= DDAY_PUSH_LIMIT:
                 break
+        matches = _prefer_matches(matches, exp_cache, pref)
         if not matches:
             continue  # Silence
         _, label = _subjects(db, uid, now.date(), together=True)
@@ -1016,6 +1067,7 @@ def build_daily_open_dday_push_messages(db: KidsCompassDatabase, now: datetime) 
             ages.add(AgeGroup.ALL)
         sent = _sent_entity_ids(db, uid, STREAM_DDAY_OPEN, "BOOKING")
         muted = db.list_muted_booking_ids(uid)
+        pref = profile_exp_pref(prof)
         matches = []
         for ev in events:
             if ev.booking_id in muted or _booking_entity_aliases(ev) & sent:
@@ -1026,8 +1078,9 @@ def build_daily_open_dday_push_messages(db: KidsCompassDatabase, now: datetime) 
             if exp is None or exp.region_sido != region or exp.age_group not in ages:
                 continue
             matches.append(ev)
-            if len(matches) >= DDAY_PUSH_LIMIT:
+            if pref == "ALL" and len(matches) >= DDAY_PUSH_LIMIT:
                 break
+        matches = _prefer_matches(matches, exp_cache, pref)
         if not matches:
             continue
         _, label = _subjects(db, uid, today, together=True)
@@ -1385,6 +1438,9 @@ class KidsCompassInteractiveBot:
             elif action == "m":
                 together = (profile.get("alert_weekend_mode") or "TOGETHER") == "TOGETHER"
                 self.db.set_weekend_mode(chat_id, "PRIMARY" if together else "TOGETHER")
+            elif action == "e":  # cycle ALL -> INDOOR -> OUTDOOR -> FREE -> ALL
+                cur = profile_exp_pref(profile)
+                self.db.set_exp_pref(chat_id, EXP_PREFS[(EXP_PREFS.index(cur) + 1) % len(EXP_PREFS)])
             elif action == "r":
                 self.db.set_default_region(chat_id, REGION_CODES[args[1]])
             elif action == "":
@@ -1886,6 +1942,7 @@ class KidsCompassInteractiveBot:
         preg = self.db.get_pregnancy(chat_id)
         region_label = (profile.get("default_region") or "").strip() or "미설정 (지역 선택 필요)"
         lines = ["⚙️ <b>아이·알림 설정</b>", f"📍 기본 지역: <b>{esc(region_label)}</b>"]
+        lines.append(f"🎯 체험 선호: <b>{EXP_PREF_LABELS[profile_exp_pref(profile)]}</b> · 주말추천·예약 D-Day에 우선 반영")
         lines += [f"{'⭐' if c.is_primary else '👧'} {esc(c.nickname)} · {esc(c.birth_date)} · {esc(kg_text(c.weight_kg))}"
                   for c in children]
         if not children:

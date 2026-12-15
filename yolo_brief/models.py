@@ -554,6 +554,29 @@ def is_temp_in_range(curation: YoloCuration, feels_like_c: Optional[float]) -> b
     return True
 
 
+# 이동수단 선호 (`ALL` = 무관). Curations carry no structured transport field, so the matcher
+# infers PUBLIC/CAR tags from their text and keeps every untagged curation.
+TRANSPORT_MODES: tuple[str, ...] = ("ALL", "PUBLIC", "CAR")
+TRANSPORT_MODE_LABELS: dict[str, str] = {"ALL": "전체", "PUBLIC": "대중교통", "CAR": "자차"}
+# 주간 브리핑 추천 개수 (1..3, default 3 == legacy behaviour)
+WEEKLY_LIMIT_CHOICES: tuple[int, ...] = (1, 2, 3)
+DEFAULT_WEEKLY_LIMIT = 3
+
+
+def normalize_transport_mode(value: Any) -> str:
+    code = str(value or "ALL").strip().upper()
+    return code if code in TRANSPORT_MODES else "ALL"
+
+
+def clamp_weekly_limit(value: Any) -> int:
+    """Clamps to 1..3; unparsable values fall back to the legacy default (3)."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_WEEKLY_LIMIT
+    return max(WEEKLY_LIMIT_CHOICES[0], min(WEEKLY_LIMIT_CHOICES[-1], n))
+
+
 @dataclass
 class YoloUserProfile:
     """욜로봇 구독 사용자 프로필."""
@@ -577,6 +600,9 @@ class YoloUserProfile:
     updated_at: str = field(default_factory=lambda: datetime.now(KST).isoformat())
     # Optional per-person budget cap (KRW); None = 제한없음 (additive, backward-compatible)
     max_budget_krw: Optional[int] = None
+    # 이동수단 선호 / 주간 추천 개수 (additive, backward-compatible defaults)
+    transport_mode: str = "ALL"
+    weekly_limit: int = DEFAULT_WEEKLY_LIMIT
 
     @property
     def solo_level_label(self) -> str:
@@ -584,6 +610,8 @@ class YoloUserProfile:
 
     def __post_init__(self) -> None:
         self.preferred_time_slot = TimeSlot(self.preferred_time_slot)
+        self.transport_mode = normalize_transport_mode(self.transport_mode)
+        self.weekly_limit = clamp_weekly_limit(self.weekly_limit)
         if self.max_budget_krw is not None:
             cap = int(self.max_budget_krw)
             if cap < 0:
