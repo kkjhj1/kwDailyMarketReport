@@ -369,6 +369,211 @@ class StateMachineTests(WatchdogTestBase):
         self.assertTrue(r["pending_notify"])
 
 
+class ChannelHubAndDuplicateTests(WatchdogTestBase):
+    NOW = kst(*TRADING_DAY, 7, 0)
+    TS = "2026-12-07 05:00:00"
+
+    def sidecar(self, name: str, ddl: list[str], rows: list[tuple[str, tuple]]) -> Path:
+        path = self.tmp / name
+        conn = sqlite3.connect(path)
+        for stmt in ddl:
+            conn.execute(stmt)
+        for stmt, params in rows:
+            conn.execute(stmt, params)
+        conn.commit()
+        conn.close()
+        return path
+
+    def test_channel_hub_auto_live_failed_unknown_only(self):
+        ins = ("INSERT INTO channel_deliveries (delivery_id, dispatch_mode, status, updated_at) VALUES (?,?,?,?)")
+        path = self.sidecar("channel_hub.sqlite3", [
+            "CREATE TABLE channel_deliveries (delivery_id TEXT PRIMARY KEY, dispatch_mode TEXT, status TEXT, "
+            "updated_at TEXT)"], [
+            (ins, ("d1", "AUTO_LIVE", "FAILED", self.TS)),
+            (ins, ("d2", "AUTO_LIVE", "UNKNOWN", self.TS)),
+            (ins, ("d3", "DEMO", "FAILED", self.TS)),
+            (ins, ("d4", "DRY_RUN", "UNKNOWN", self.TS)),
+            (ins, ("d5", "DRY_RUN", "FAILED", self.TS)),
+        ])
+        before = path.read_bytes()
+        incs = {i.dedupe_key: i for i in self.wd().detect(self.NOW)}
+        self.assertEqual(incs["DELIVERY_FAILED:channel_deliveries"].count, 1)
+        self.assertEqual(incs["DELIVERY_UNKNOWN:channel_deliveries"].count, 1)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertIn("channel_hub.sqlite3", ow.SIDECAR_FILES)
+
+    def test_channel_hub_demo_dry_run_never_alarm(self):
+        ins = ("INSERT INTO channel_deliveries (delivery_id, dispatch_mode, status, updated_at) VALUES (?,?,?,?)")
+        self.sidecar("channel_hub.sqlite3", [
+            "CREATE TABLE channel_deliveries (delivery_id TEXT PRIMARY KEY, dispatch_mode TEXT, status TEXT, "
+            "updated_at TEXT)"], [
+            (ins, ("d3", "DEMO", "FAILED", self.TS)),
+            (ins, ("d4", "DRY_RUN", "UNKNOWN", self.TS)),
+        ])
+        keys = self.keys(self.wd().detect(self.NOW))
+        self.assertFalse(any(k.endswith(":channel_deliveries") for k in keys))
+
+    def test_admission_duplicate_sent(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("DROP TABLE IF EXISTS admission_dispatch_logs")
+        conn.execute("CREATE TABLE admission_dispatch_logs (log_id TEXT PRIMARY KEY, briefing_id TEXT, chat_id TEXT, "
+                     "dispatched_at TEXT, status TEXT)")
+        conn.executemany("INSERT INTO admission_dispatch_logs VALUES (?,?,?,?,?)", [
+            ("1", "b1", "c1", "2026-12-07T14:00:00+09:00", "SENT"),
+            ("2", "b1", "c1", "2026-12-07T14:05:00+09:00", "SUCCESS"),
+            ("3", "b2", "c1", "2026-12-07T14:05:00+09:00", "SENT"),
+            ("4", "b2", "c2", "2026-12-07T14:05:00+09:00", "SENT"),
+        ])
+        conn.commit()
+        conn.close()
+        inc = {i.dedupe_key: i for i in self.wd().detect(self.NOW)}["DUPLICATE_SENT:admission_dispatch_logs"]
+        self.assertEqual(inc.evidence["slots"], [["c1", "b1"]])
+
+    def _kids(self, rows, profiles=()):
+        ins = "INSERT INTO kids_notification_deliveries (telegram_user_id, dispatch_key, delivered_at, status) " \
+              "VALUES (?,?,?,?)"
+        pins = "INSERT INTO kids_user_profiles (telegram_user_id, default_region) VALUES (?,?)"
+        return self.sidecar("kids_compass.sqlite3", [
+            "CREATE TABLE kids_notification_deliveries (id INTEGER PRIMARY KEY AUTOINCREMENT, telegram_user_id TEXT, "
+            "dispatch_key TEXT, delivered_at TEXT, status TEXT)",
+            "CREATE TABLE kids_user_profiles (telegram_user_id TEXT PRIMARY KEY, default_region TEXT NOT NULL "
+            "DEFAULT '')"],
+            [(ins, r) for r in rows] + [(pins, p) for p in profiles])
+
+    def test_kids_duplicate_sent(self):
+        self._kids([("u1", "weekend:2026-W50", self.TS, "SENT"), ("u1", "weekend:2026-W50", self.TS, "SENT"),
+                    ("u2", "weekend:2026-W50", self.TS, "SENT")], profiles=[("u1", "서울"), ("u2", "부산")])
+        incs = {i.dedupe_key: i for i in self.wd().detect(self.NOW)}
+        self.assertEqual(incs["DUPLICATE_SENT:kids_notification_deliveries"].evidence["slots"],
+                         [["u1", "weekend:2026-W50"]])
+        self.assertNotIn("KIDS_UNSET_REGION_SENT:kids_notification_deliveries", incs)
+
+    def test_kids_unset_region_regional_stream_misdelivery(self):
+        self._kids([
+            ("u_blank", "weekend:2026-W50", self.TS, "SENT"),
+            ("u_blank", "DDAY_OPEN:b1", self.TS, "SENT"),
+            ("u_blank", "health_dday:x", self.TS, "SENT"),  # non-regional stream -> fine
+            ("u_blank", "weekend:2026-W49", self.TS, "FAILED"),  # not SENT -> fine
+            ("u_seoul", "weekend:2026-W50", self.TS, "SENT"),
+        ], profiles=[("u_blank", "  "), ("u_seoul", "서울")])
+        inc = {i.dedupe_key: i for i in self.wd().detect(self.NOW)}["KIDS_UNSET_REGION_SENT:kids_notification_deliveries"]
+        self.assertEqual(inc.count, 2)
+        self.assertEqual(inc.evidence["slots"], [["u_blank", "DDAY_OPEN:b1"], ["u_blank", "weekend:2026-W50"]])
+
+    def test_silver_duplicate_sent(self):
+        ins = "INSERT INTO silver_dispatch_log VALUES (?,?,?,?)"
+        self.sidecar("silver_care.sqlite3", [
+            "CREATE TABLE silver_dispatch_log (dispatch_key TEXT, chat_id INTEGER, status TEXT, sent_at TEXT)"], [
+            (ins, ("k1", 1, "SENT", "2026-12-07T05:00:00")), (ins, ("k1", 1, "SENT", "2026-12-07T06:00:00")),
+            (ins, ("k1", 2, "SENT", "2026-12-07T06:00:00")), (ins, ("k2", 1, "FAILED", "2026-12-07T06:00:00")),
+        ])
+        inc = {i.dedupe_key: i for i in self.wd().detect(self.NOW)}["DUPLICATE_SENT:silver_dispatch_log"]
+        self.assertEqual(inc.evidence["slots"], [["1", "k1"]])
+
+    def test_yolo_duplicate_sent(self):
+        ins = "INSERT INTO yolo_dispatch_logs VALUES (?,?,?,?,?,?)"
+        ts = "2026-12-07T05:00:00+00:00"
+        self.sidecar("yolo_brief.sqlite3", [
+            "CREATE TABLE yolo_dispatch_logs (dispatch_id TEXT, chat_id TEXT, week_key TEXT, dispatch_type TEXT, "
+            "sent_status TEXT, sent_at TEXT)"], [
+            (ins, ("1", "c1", "2026-W50", "WEEKLY_REGULAR", "SENT", ts)),
+            (ins, ("2", "c1", "2026-W50", "WEEKLY_REGULAR", "SENT", ts)),
+            (ins, ("3", "c1", "2026-W50", "PLANNER", "SENT", ts)),
+            (ins, ("4", "c2", "2026-W50", "WEEKLY_REGULAR", "SENT", ts)),
+        ])
+        inc = {i.dedupe_key: i for i in self.wd().detect(self.NOW)}["DUPLICATE_SENT:yolo_dispatch_logs"]
+        self.assertEqual(inc.evidence["slots"], [["c1", "2026-W50", "WEEKLY_REGULAR"]])
+
+    def test_old_duplicates_outside_window_ignored(self):
+        ins = "INSERT INTO silver_dispatch_log VALUES (?,?,?,?)"
+        self.sidecar("silver_care.sqlite3", [
+            "CREATE TABLE silver_dispatch_log (dispatch_key TEXT, chat_id INTEGER, status TEXT, sent_at TEXT)"], [
+            (ins, ("k1", 1, "SENT", "2026-12-01T05:00:00")), (ins, ("k1", 1, "SENT", "2026-12-01T06:00:00"))])
+        self.assertNotIn("DUPLICATE_SENT:silver_dispatch_log", self.keys(self.wd().detect(self.NOW)))
+
+
+class DailyDigestTests(WatchdogTestBase):
+    DAY = (2026, 12, 12)  # Saturday -> no MISSING_REGULAR noise
+
+    def _digest_msgs(self):
+        return [m for m in self.notifier.messages if "운영 일일 점검" in m]
+
+    def _seed(self):
+        # today (2026-12-12 KST) rows + one yesterday row that must not be counted
+        self.add_job("s1", "MANUAL:a", "SENT", started_at="2026-12-12 01:00:00")
+        self.add_job("s2", "MANUAL:b", "PARTIAL", started_at="2026-12-12 02:00:00")
+        self.add_job("y1", "MANUAL:c", "SENT", started_at="2026-12-11 01:00:00")
+        conn = sqlite3.connect(self.tmp / "channel_hub.sqlite3")
+        conn.execute("CREATE TABLE channel_deliveries (delivery_id TEXT, dispatch_mode TEXT, status TEXT, "
+                     "updated_at TEXT)")
+        conn.executemany("INSERT INTO channel_deliveries VALUES (?,?,?,?)", [
+            ("c1", "AUTO_LIVE", "SENT", "2026-12-12 03:00:00"), ("c2", "DEMO", "SENT", "2026-12-12 03:00:00")])
+        conn.commit()
+        conn.close()
+
+    def test_skipped_before_digest_hour(self):
+        r = self.wd().run_once(kst(*self.DAY, 20, 59))
+        self.assertIsNone(r["daily_digest"])
+        self.assertEqual(self._digest_msgs(), [])
+        self.assertIsNone(self.db.get_watchdog_event("DAILY_AUDIT_DIGEST:2026-12-12"))
+
+    def test_sent_once_and_never_open(self):
+        self._seed()
+        w = self.wd()
+        r = w.run_once(kst(*self.DAY, 21, 0))
+        self.assertEqual(r["daily_digest"], "sent")
+        self.assertEqual(w.get_status()["last_daily_digest_date"], "2026-12-12")
+        msg = self._digest_msgs()[0]
+        self.assertIn("정기 브리핑 잡: 성공 2 · 실패 0 · 미확인 0", msg)
+        self.assertIn("채널 허브 발행: 성공 1 · 실패 0 · 미확인 0", msg)
+        ev = self.db.get_watchdog_event("DAILY_AUDIT_DIGEST:2026-12-12")
+        self.assertEqual(ev["state"], "RESOLVED")
+        self.assertIsNotNone(ev["last_notified_at"])
+        self.assertEqual(self.db.list_open_watchdog_events(), [])
+        # same instance later tick + fresh instance (restart) on the same day -> not resent
+        self.assertEqual(w.run_once(kst(*self.DAY, 22, 0))["daily_digest"], "already_sent")
+        w2 = self.wd()
+        self.assertEqual(w2.run_once(kst(*self.DAY, 23, 59))["daily_digest"], "already_sent")
+        self.assertEqual(w2.get_status()["last_daily_digest_date"], "2026-12-12")
+        self.assertEqual(len(self._digest_msgs()), 1)
+        self.assertEqual(self.db.list_open_watchdog_events(), [])
+        # next day at 21:00 sends again
+        self.assertEqual(self.wd().run_once(kst(2026, 12, 13, 21, 5))["daily_digest"], "sent")
+        self.assertEqual(len(self._digest_msgs()), 2)
+
+    def test_send_failure_not_recorded_then_retried(self):
+        bad = FakeNotifier(ok=False)
+        r = self.wd(notifier=bad).run_once(kst(*self.DAY, 21, 0))
+        self.assertEqual(r["daily_digest"], "send_failed")
+        self.assertIsNone(self.db.get_watchdog_event("DAILY_AUDIT_DIGEST:2026-12-12"))
+        self.assertEqual(self.wd().run_once(kst(*self.DAY, 21, 1))["daily_digest"], "sent")
+
+    def test_network_blocked_real_notifier_never_marks_sent(self):
+        n = AdminTelegramNotifier(lambda: "tok", chat_id_provider=lambda: "1")
+        with patch("urllib.request.urlopen", side_effect=AssertionError("network called")):
+            r = self.wd(notifier=n).run_once(kst(*self.DAY, 21, 0))
+        self.assertEqual(r["daily_digest"], "send_failed")
+        self.assertIsNone(self.db.get_watchdog_event("DAILY_AUDIT_DIGEST:2026-12-12"))
+
+    def test_digest_hour_override_and_open_incident_count(self):
+        w = self.wd(daily_digest_hour_kst=9,
+                    worker_status_provider=lambda: {"travel_bot": {"worker_running": False}})  # live incident
+        self.assertEqual(w.run_once(kst(*self.DAY, 9, 0))["daily_digest"], "sent")
+        self.assertIn("열린 경보 1건", self._digest_msgs()[0])
+
+    def test_digest_within_tg_limits(self):
+        self._seed()
+        msg = self.wd().build_daily_audit_digest(kst(*self.DAY, 21, 0))
+        self.assertLessEqual(len(msg), ow.HTML_LIMIT)
+        self.assertLessEqual(len(visible_text(msg)), ow.VISIBLE_LIMIT)
+        self.assertTrue(msg.startswith("<b>"))
+        # worst case: every ledger present -> all lines still fit
+        lines = [f"{s.label}: 성공 99999 · 실패 99999 · 미확인 99999" for s in ow.LEDGERS] * 3
+        big = fit_message("📊 [운영 일일 점검] " + "x" * 200, lines, max_lines=len(ow.LEDGERS) + 4)
+        self.assertLessEqual(len(big), ow.HTML_LIMIT)
+        self.assertLessEqual(len(visible_text(big)), ow.VISIBLE_LIMIT)
+
+
 class NotifierTests(unittest.TestCase):
     def test_admin_chat_resolution_order_and_multi_id_rejection(self):
         self.assertEqual(resolve_admin_chat_id({"PORTAL_ADMIN_CHAT_ID": "111", "TELEGRAM_CHAT_ID": "333"}), "111")

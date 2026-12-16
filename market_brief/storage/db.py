@@ -1223,6 +1223,25 @@ class MarketBriefDatabase:
             out = db.execute("SELECT * FROM ops_watchdog_events WHERE dedupe_key = ?", (dedupe_key,)).fetchone()
             return dict(out)
 
+    def get_watchdog_event(self, dedupe_key: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM ops_watchdog_events WHERE dedupe_key = ?", (dedupe_key,)).fetchone()
+            return dict(row) if row else None
+
+    def record_watchdog_digest_sent(self, dedupe_key: str, evidence_json: str, now_text: str) -> None:
+        """Informational (non-incident) admin message: written atomically as RESOLVED so it never surfaces as an
+        OPEN incident in `list_open_watchdog_events()` / the admin console."""
+        with self._connect() as db:
+            db.execute(
+                """INSERT INTO ops_watchdog_events (dedupe_key, state, fingerprint, first_seen_at, last_seen_at,
+                       last_notified_at, resolved_at, occurrence_count, evidence_json)
+                   VALUES (?, 'RESOLVED', NULL, ?, ?, ?, ?, 1, ?)
+                   ON CONFLICT(dedupe_key) DO UPDATE SET state = 'RESOLVED', last_seen_at = excluded.last_seen_at,
+                       last_notified_at = excluded.last_notified_at, resolved_at = excluded.resolved_at,
+                       evidence_json = excluded.evidence_json""",
+                (dedupe_key, now_text, now_text, now_text, now_text, evidence_json),
+            )
+
     def mark_watchdog_event_notified(self, dedupe_key: str, now_text: str) -> None:
         with self._connect() as db:
             db.execute(

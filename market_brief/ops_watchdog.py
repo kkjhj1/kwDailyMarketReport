@@ -1,7 +1,7 @@
 """24/7 read-only operations watchdog (admin-only Telegram alerts).
 
 Audits delivery ledgers in `alerts.sqlite3` and the sibling bot sidecars (`chungyak_brief`, `kids_compass`,
-`silver_care`, `yolo_brief`) strictly read-only (`?mode=ro` + `PRAGMA query_only=ON`), plus in-process worker /
+`silver_care`, `yolo_brief`, `channel_hub`) strictly read-only (`?mode=ro` + `PRAGMA query_only=ON`), plus in-process worker /
 scheduler liveness, and notifies ONE admin chat.
 
 Invariants:
@@ -13,6 +13,9 @@ Invariants:
 - Network is blocked under pytest / `--demo` / `OPS_WATCHDOG_DRY_RUN`.
 - State lives in `ops_watchdog_events` (dedupe_key): first notify once, then 6h cooldown; a failed send never
   stamps `last_notified_at`; a resolved incident that was notified gets exactly one recovery message.
+- Daily audit digest (1x/day at >= 21:00 KST): stored directly as RESOLVED (`DAILY_AUDIT_DIGEST:<date>`) so it is
+  never counted as an OPEN incident; a failed/blocked send is not recorded and is retried on the next tick.
+- Channel hub rows count only `dispatch_mode = 'AUTO_LIVE'` (DEMO / DRY_RUN / ADMIN_PREVIEW never alarm).
 """
 from __future__ import annotations
 
@@ -46,6 +49,9 @@ TICK_INTERVAL_SEC = 60.0
 SCHEDULER_STALE_SEC = 120.0
 MAX_NOTIFICATIONS_PER_TICK = 5
 ROW_SCAN_LIMIT = 2000
+DIGEST_ROW_SCAN_LIMIT = 20000
+DAILY_DIGEST_HOUR_KST = 21
+DAILY_DIGEST_KEY_PREFIX = "DAILY_AUDIT_DIGEST"
 
 VISIBLE_LIMIT = 1800
 HTML_LIMIT = 3500
@@ -54,7 +60,9 @@ TG_DIVIDER = "──────────────"
 ADMIN_CHAT_ENV_KEYS = ("PORTAL_ADMIN_CHAT_ID", "PORTAL_TELEGRAM_CHAT_ID", "TELEGRAM_CHAT_ID")
 _CHAT_ID_RE = re.compile(r"^-?\d{1,20}$")
 
-SIDECAR_FILES = ("chungyak_brief.sqlite3", "kids_compass.sqlite3", "silver_care.sqlite3", "yolo_brief.sqlite3")
+SIDECAR_FILES = ("chungyak_brief.sqlite3", "kids_compass.sqlite3", "silver_care.sqlite3", "yolo_brief.sqlite3",
+                 "channel_hub.sqlite3")
+KIDS_REGIONAL_STREAMS = ("WEEKEND", "DDAY_OPEN")
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -69,18 +77,24 @@ class LedgerSpec:
     time_col: str
     failed_values: tuple[str, ...] = ("FAILED",)
     unknown_values: tuple[str, ...] = ("UNKNOWN",)
+    sent_values: tuple[str, ...] = ("SENT",)
+    # (column, value): when the column exists only matching rows are audited (e.g. channel hub AUTO_LIVE only).
+    live_filter: Optional[tuple[str, str]] = None
 
 
 LEDGERS: tuple[LedgerSpec, ...] = (
-    LedgerSpec("정기 브리핑 잡", None, "delivery_jobs", "status", "started_at"),
+    LedgerSpec("정기 브리핑 잡", None, "delivery_jobs", "status", "started_at", sent_values=("SENT", "PARTIAL")),
     LedgerSpec("정기 브리핑 수신자", None, "delivery_job_recipients", "status", "updated_at"),
     LedgerSpec("시황 맞춤 감시", None, "market_watch_deliveries", "status", "updated_at"),
     LedgerSpec("여행 특가 감시", None, "travel_watch_deliveries", "status", "updated_at"),
-    LedgerSpec("입시 맞춤 발송", None, "admission_dispatch_logs", "status", "dispatched_at"),
+    LedgerSpec("입시 맞춤 발송", None, "admission_dispatch_logs", "status", "dispatched_at",
+               sent_values=("SENT", "SUCCESS")),
     LedgerSpec("청약 발송", "chungyak_brief.sqlite3", "chungyak_deliveries", "status", "updated_at"),
     LedgerSpec("자녀 알림", "kids_compass.sqlite3", "kids_notification_deliveries", "status", "delivered_at"),
     LedgerSpec("실버 발송", "silver_care.sqlite3", "silver_dispatch_log", "status", "sent_at"),
     LedgerSpec("여가 발송", "yolo_brief.sqlite3", "yolo_dispatch_logs", "sent_status", "sent_at"),
+    LedgerSpec("채널 허브 발행", "channel_hub.sqlite3", "channel_deliveries", "status", "updated_at",
+               live_filter=("dispatch_mode", "AUTO_LIVE")),
 )
 
 
@@ -143,6 +157,14 @@ def _utc_text(now: datetime) -> str:
     return now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _live_clause(spec: LedgerSpec, cols: set[str]) -> tuple[str, tuple[str, ...]]:
+    """` AND <col> = ?` when the spec has a live filter and the column exists (internal constants only)."""
+    if spec.live_filter is None or spec.live_filter[0] not in cols:
+        return "", ()
+    col, value = spec.live_filter
+    return f" AND UPPER({col}) = ?", (value.upper(),)
+
+
 # ---------------------------------------------------------------------------------------------------------
 # Admin notifier
 # ---------------------------------------------------------------------------------------------------------
@@ -169,11 +191,10 @@ def network_blocked() -> bool:
     return os.environ.get("OPS_WATCHDOG_DRY_RUN", "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def fit_message(title: str, lines: list[str]) -> str:
+def fit_message(title: str, lines: list[str], max_lines: int = 8) -> str:
     """Fixed slim template: escaped bold title + divider + bullet lines, each line capped at a fixed width.
     Guarantees visible <= 1800 and HTML <= 3500 chars ([TG-01]/[TG-02])."""
     per_line = 160
-    max_lines = 8
     safe_title = html.escape(str(title)[:80], quote=True)
     body: list[str] = []
     for raw in lines[:max_lines]:
@@ -259,6 +280,7 @@ class OpsWatchdog:
         scheduler_status_provider: Optional[Callable[[], dict[str, Any]]] = None,
         worker_status_provider: Optional[Callable[[], dict[str, dict[str, Any]]]] = None,
         window_hours: int = WINDOW_HOURS,
+        daily_digest_hour_kst: int = DAILY_DIGEST_HOUR_KST,
     ):
         self.db = db
         self.notifier = notifier
@@ -268,6 +290,8 @@ class OpsWatchdog:
         self.window_hours = window_hours
         self.last_run_kst: Optional[str] = None
         self.last_result: dict[str, Any] = {}
+        self.daily_digest_hour_kst = daily_digest_hour_kst
+        self.last_daily_digest_date: Optional[str] = None
 
     # -------------------------- connections --------------------------
     def _main_db_path(self) -> Optional[Path]:
@@ -304,6 +328,13 @@ class OpsWatchdog:
             if main is not None:
                 incidents += self._safe(self._detect_regular_duplicates, main, since)
                 incidents += self._safe(self._detect_travel_anomalies, main, since)
+                incidents += self._safe(self._detect_admission_anomalies, main, since)
+            for db_file, fn in (("kids_compass.sqlite3", self._detect_kids_anomalies),
+                                ("silver_care.sqlite3", self._detect_silver_anomalies),
+                                ("yolo_brief.sqlite3", self._detect_yolo_anomalies)):
+                side = conns.get(db_file)
+                if side is not None:
+                    incidents += self._safe(fn, side, since)
             chungyak = conns.get("chungyak_brief.sqlite3")
             if chungyak is not None:
                 incidents += self._safe(self._detect_chungyak_anomalies, chungyak, since)
@@ -392,11 +423,12 @@ class OpsWatchdog:
         select_err = ", error_detail" if has_error else ""
         values = spec.failed_values + spec.unknown_values
         marks = ",".join("?" for _ in values)
+        live_sql, live_params = _live_clause(spec, cols)
         rows = self._recent_rows(
             conn,
             f"SELECT UPPER({spec.status_col}) AS st, {spec.time_col} AS ts{select_err} FROM {spec.table} "
-            f"WHERE UPPER({spec.status_col}) IN ({marks}) ORDER BY {spec.time_col} DESC",
-            values, "ts", since,
+            f"WHERE UPPER({spec.status_col}) IN ({marks}){live_sql} ORDER BY {spec.time_col} DESC",
+            values + live_params, "ts", since,
         )
         failed, unknown = [], []
         for r in rows:
@@ -533,6 +565,83 @@ class OpsWatchdog:
                                 {"slots": [list(map(str, s)) for s in dup[:10]]}))
         return out
 
+    def _detect_duplicate_sent(self, conn: sqlite3.Connection, since: datetime, *, table: str, status_col: str,
+                               time_col: str, key_cols: tuple[str, ...], sent_values: tuple[str, ...],
+                               label: str) -> list[Incident]:
+        """Same recipient + same dispatch key confirmed SENT more than once within the window."""
+        if not _table_exists(conn, table):
+            return []
+        cols = _columns(conn, table)
+        if not {status_col, time_col, *key_cols} <= cols:
+            return []
+        marks = ",".join("?" for _ in sent_values)
+        key_sql = ", ".join(f"CAST({c} AS TEXT) AS k{i}" for i, c in enumerate(key_cols))
+        rows = self._recent_rows(
+            conn,
+            f"SELECT {key_sql}, {time_col} AS ts FROM {table} WHERE UPPER({status_col}) IN ({marks}) "
+            f"ORDER BY {time_col} DESC",
+            tuple(v.upper() for v in sent_values), "ts", since,
+        )
+        seen: dict[tuple, int] = {}
+        dup: list[tuple] = []
+        for r in rows:
+            slot = tuple(str(r[f"k{i}"]) for i in range(len(key_cols)))
+            seen[slot] = seen.get(slot, 0) + 1
+            if seen[slot] == 2:
+                dup.append(slot)
+        if not dup:
+            return []
+        return [Incident(f"DUPLICATE_SENT:{table}", f"중복 발송 · {label}",
+                         f"동일 수신자·동일 발송키 중복 SENT {len(dup)}건 ({' / '.join(dup[0])[:60]})",
+                         len(dup), {"table": table, "slots": [list(s) for s in sorted(dup)[:10]]})]
+
+    def _detect_admission_anomalies(self, conn: sqlite3.Connection, since: datetime) -> list[Incident]:
+        return self._detect_duplicate_sent(
+            conn, since, table="admission_dispatch_logs", status_col="status", time_col="dispatched_at",
+            key_cols=("chat_id", "briefing_id"), sent_values=("SENT", "SUCCESS"), label="입시")
+
+    def _detect_silver_anomalies(self, conn: sqlite3.Connection, since: datetime) -> list[Incident]:
+        return self._detect_duplicate_sent(
+            conn, since, table="silver_dispatch_log", status_col="status", time_col="sent_at",
+            key_cols=("chat_id", "dispatch_key"), sent_values=("SENT",), label="실버")
+
+    def _detect_yolo_anomalies(self, conn: sqlite3.Connection, since: datetime) -> list[Incident]:
+        return self._detect_duplicate_sent(
+            conn, since, table="yolo_dispatch_logs", status_col="sent_status", time_col="sent_at",
+            key_cols=("chat_id", "week_key", "dispatch_type"), sent_values=("SENT",), label="여가")
+
+    def _detect_kids_anomalies(self, conn: sqlite3.Connection, since: datetime) -> list[Incident]:
+        out = self._detect_duplicate_sent(
+            conn, since, table="kids_notification_deliveries", status_col="status", time_col="delivered_at",
+            key_cols=("telegram_user_id", "dispatch_key"), sent_values=("SENT",), label="자녀")
+        table = "kids_notification_deliveries"
+        if not _table_exists(conn, table):
+            return out
+        if not {"telegram_user_id", "dispatch_key", "status", "delivered_at"} <= _columns(conn, table):
+            return out
+        users = next((t for t in ("kids_users", "kids_user_profiles")
+                      if _table_exists(conn, t) and {"telegram_user_id", "default_region"} <= _columns(conn, t)), None)
+        if users is None:
+            return out
+        rows = self._recent_rows(
+            conn,
+            f"SELECT d.telegram_user_id AS uid, d.dispatch_key, d.delivered_at AS ts FROM {table} d "
+            f"JOIN {users} u ON CAST(u.telegram_user_id AS TEXT) = CAST(d.telegram_user_id AS TEXT) "
+            f"WHERE UPPER(d.status) = 'SENT' AND TRIM(COALESCE(u.default_region, '')) = '' "
+            f"ORDER BY d.delivered_at DESC",
+            (), "ts", since,
+        )
+        token_re = re.compile(r"(?:^|[^A-Z])(" + "|".join(KIDS_REGIONAL_STREAMS) + r")(?:$|[^A-Z])")
+        bad = [r for r in rows if token_re.search(str(r["dispatch_key"] or "").upper())]
+        if bad:
+            out.append(Incident(
+                "KIDS_UNSET_REGION_SENT:kids_notification_deliveries", "지역 미설정 사용자 지역 알림 발송 · 자녀",
+                f"default_region 미설정 사용자에게 지역 스트림 SENT {len(bad)}건 ({str(bad[0]['dispatch_key'])[:40]})",
+                len(bad),
+                {"slots": sorted([str(r["uid"]), str(r["dispatch_key"])] for r in bad)[:10]},
+            ))
+        return out
+
     def _detect_runtime(self, sched: Optional[dict[str, Any]]) -> list[Incident]:
         out: list[Incident] = []
         if self.worker_status_provider is not None:
@@ -557,6 +666,94 @@ class OpsWatchdog:
                                     f"마지막 tick {int(age)}초 전 (> {int(SCHEDULER_STALE_SEC)}초)", 1,
                                     {"stale": True}))
         return out
+
+    # -------------------------- daily audit digest --------------------------
+    def _today_counts(self, conn: sqlite3.Connection, spec: LedgerSpec, today: date) -> Optional[dict[str, int]]:
+        if not _table_exists(conn, spec.table):
+            return None
+        cols = _columns(conn, spec.table)
+        if spec.status_col not in cols or spec.time_col not in cols:
+            return None
+        values = tuple(v.upper() for v in spec.sent_values + spec.failed_values + spec.unknown_values)
+        marks = ",".join("?" for _ in values)
+        live_sql, live_params = _live_clause(spec, cols)
+        rows = conn.execute(
+            f"SELECT UPPER({spec.status_col}) AS st, {spec.time_col} AS ts FROM {spec.table} "
+            f"WHERE UPPER({spec.status_col}) IN ({marks}){live_sql} ORDER BY {spec.time_col} DESC "
+            f"LIMIT {DIGEST_ROW_SCAN_LIMIT}",
+            values + live_params,
+        ).fetchall()
+        counts = {"sent": 0, "failed": 0, "unknown": 0}
+        for r in rows:
+            if _kst_date_of(r["ts"]) != today:
+                continue
+            if r["st"] in spec.sent_values:
+                counts["sent"] += 1
+            elif r["st"] in spec.failed_values:
+                counts["failed"] += 1
+            elif r["st"] in spec.unknown_values:
+                counts["unknown"] += 1
+        return counts
+
+    def collect_daily_counts(self, now_kst: datetime) -> dict[str, dict[str, int]]:
+        """Read-only per-ledger SENT/FAILED/UNKNOWN counts for today's KST date. Missing DB/table -> omitted."""
+        today = now_kst.astimezone(KST).date()
+        out: dict[str, dict[str, int]] = {}
+        conns: dict[Optional[str], Optional[sqlite3.Connection]] = {}
+        try:
+            for spec in LEDGERS:
+                if spec.db_file not in conns:
+                    conns[spec.db_file] = self._open(spec.db_file)
+                conn = conns[spec.db_file]
+                if conn is None:
+                    continue
+                try:
+                    counts = self._today_counts(conn, spec, today)
+                except sqlite3.Error as exc:
+                    logger.warning(f"[OpsWatchdog] digest {spec.table} skipped: {exc}")
+                    continue
+                if counts is not None:
+                    out[spec.label] = counts
+        finally:
+            for c in conns.values():
+                if c is not None:
+                    c.close()
+        return out
+
+    def build_daily_audit_digest(self, now_kst: datetime) -> str:
+        now_kst = now_kst.astimezone(KST)
+        counts = self.collect_daily_counts(now_kst)
+        open_count = len(self.db.list_open_watchdog_events())
+        tot = {k: sum(c[k] for c in counts.values()) for k in ("sent", "failed", "unknown")}
+        lines = [
+            f"{now_kst.date().isoformat()} KST · 열린 경보 {open_count}건",
+            f"합계 성공 {tot['sent']} · 실패 {tot['failed']} · 미확인 {tot['unknown']}",
+        ]
+        if not counts:
+            lines.append("집계 가능한 발송 원장 없음")
+        for label, c in counts.items():
+            lines.append(f"{label}: 성공 {c['sent']} · 실패 {c['failed']} · 미확인 {c['unknown']}")
+        lines.append("읽기 전용 집계 · 자동 재발송 없음")
+        return fit_message("📊 [운영 일일 점검] 발송 원장 요약", lines, max_lines=len(LEDGERS) + 4)
+
+    def _maybe_send_daily_digest(self, now: datetime) -> Optional[str]:
+        """Returns 'sent' / 'already_sent' / 'send_failed' / None (not due / no notifier)."""
+        now_kst = now.astimezone(KST)
+        if now_kst.hour < self.daily_digest_hour_kst or self.notifier is None:
+            return None
+        today_txt = now_kst.date().isoformat()
+        key = f"{DAILY_DIGEST_KEY_PREFIX}:{today_txt}"
+        if self.last_daily_digest_date == today_txt or self.db.get_watchdog_event(key) is not None:
+            self.last_daily_digest_date = today_txt
+            return "already_sent"
+        msg = self.build_daily_audit_digest(now_kst)
+        if not self.notifier.send(msg):
+            return "send_failed"  # nothing recorded -> retried on a later tick today
+        self.db.record_watchdog_digest_sent(
+            key, json.dumps({"title": "운영 일일 점검", "kind": "DAILY_AUDIT_DIGEST", "scope_date": today_txt},
+                            ensure_ascii=False), _utc_text(now))
+        self.last_daily_digest_date = today_txt
+        return "sent"
 
     # -------------------------- state machine + notify --------------------------
     def run_once(self, now: Optional[datetime] = None) -> dict[str, Any]:
@@ -621,6 +818,8 @@ class OpsWatchdog:
                 self.db.resolve_watchdog_event(key, now_txt)
                 recovered.append(key)
 
+        daily_digest = self._maybe_send_daily_digest(now)
+
         result = {
             "checked_at_kst": now.strftime("%Y-%m-%d %H:%M:%S"),
             "active": sorted(active_keys),
@@ -628,6 +827,7 @@ class OpsWatchdog:
             "recovered": recovered,
             "suppressed": suppressed,
             "pending_notify": send_failed,
+            "daily_digest": daily_digest,
         }
         self.last_run_kst = result["checked_at_kst"]
         self.last_result = result
@@ -641,6 +841,8 @@ class OpsWatchdog:
             "network_blocked": network_blocked(),
             "cooldown_hours": int(COOLDOWN.total_seconds() // 3600),
             "window_hours": self.window_hours,
+            "daily_digest_hour_kst": self.daily_digest_hour_kst,
+            "last_daily_digest_date": self.last_daily_digest_date,
         }
 
 
